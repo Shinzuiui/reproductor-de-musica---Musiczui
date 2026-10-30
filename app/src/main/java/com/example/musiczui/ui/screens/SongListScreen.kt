@@ -72,10 +72,12 @@ import com.example.musiczui.model.SortOrder
 import com.example.musiczui.model.YouTubeSearchResult
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import androidx.compose.runtime.LaunchedEffect
 
 @Composable
 fun SongListScreen(
     songs: List<Song>,
+    favoriteSongs: List<Song> = emptyList(),
     currentPlayingSongId: Long?,
     onSongSelected: (Song, List<Song>) -> Unit,
     onPlayYouTubeWithQueue: (Song, List<YouTubeSearchResult>) -> Unit,
@@ -83,7 +85,7 @@ fun SongListScreen(
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit
 ) {
-    // 0 = Música Local, 1 = YouTube
+    // 0 = Local, 1 = YouTube, 2 = Favoritos
     var selectedTab by remember { mutableIntStateOf(0) }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -93,11 +95,22 @@ fun SongListScreen(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    val filteredSongs = remember(searchQuery, songs, selectedSort, selectedScope) {
+    // Cambia la lista base según la pestaña activa (Local o Favoritos)
+    val sourceSongs = remember(selectedTab, songs, favoriteSongs) {
+        if (selectedTab == 2) favoriteSongs else songs
+    }
+
+    // Reinicia el scroll y el buscador al cambiar de pestaña
+    LaunchedEffect(selectedTab) {
+        searchQuery = ""
+        listState.scrollToItem(0)
+    }
+
+    val filteredSongs = remember(searchQuery, sourceSongs, selectedSort, selectedScope) {
         val base = if (searchQuery.isBlank()) {
-            songs
+            sourceSongs
         } else {
-            songs.filter { song ->
+            sourceSongs.filter { song ->
                 when (selectedScope) {
                     SearchScope.ALL -> song.title.contains(searchQuery, ignoreCase = true) ||
                             song.artist.contains(searchQuery, ignoreCase = true)
@@ -156,6 +169,11 @@ fun SongListScreen(
                 onClick = { selectedTab = 1 },
                 text = { Text("🔴 YouTube", fontWeight = FontWeight.SemiBold) }
             )
+            Tab(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2 },
+                text = { Text("❤️ Favoritos (${favoriteSongs.size})", fontWeight = FontWeight.SemiBold) }
+            )
         }
 
         if (selectedTab == 1) {
@@ -164,7 +182,36 @@ fun SongListScreen(
                 onPlayNext = onPlayNext,
                 onAddToQueue = onAddToQueue
             )
+        } else if (selectedTab == 2 && favoriteSongs.isEmpty()) {
+            // Pantalla limpia cuando la pestaña Favoritos está vacía
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text("🤍", fontSize = 48.sp)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Aún no tienes canciones favoritas",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Toca el corazón en cualquier canción (local o de YouTube) para verla aquí.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            }
         } else {
+            // Renderiza buscador, filtros y lista (sirve tanto para Local como para Favoritos)
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },

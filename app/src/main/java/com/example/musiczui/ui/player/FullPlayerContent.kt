@@ -66,6 +66,7 @@ import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.util.formatTimeMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.material.icons.filled.Favorite
 
 @Composable
 fun FullPlayerContent(
@@ -73,6 +74,8 @@ fun FullPlayerContent(
     isPlaying: Boolean,
     currentPosition: Long,
     totalDuration: Long,
+    isFavorite: Boolean = false,              // <-- Nuevo parámetro
+    onToggleFavorite: (Song) -> Unit = {},
     speed: Float,
     pitchSemiTones: Float,
     reverbWet: Float,
@@ -250,20 +253,38 @@ fun FullPlayerContent(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text(
-                        text = song.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = song.artist,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = song.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = song.artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+
+                        IconButton(onClick = { onToggleFavorite(song) }) {
+                            Icon(
+                                imageVector = Icons.Default.Favorite,
+                                contentDescription = if (isFavorite) "Quitar de favoritos" else "Guardar en favoritos",
+                                tint = if (isFavorite) Color(0xFFE91E63) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(12.dp))
 

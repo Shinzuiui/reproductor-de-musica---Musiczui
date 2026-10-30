@@ -36,6 +36,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.log2
 import kotlin.math.pow
 import kotlinx.coroutines.Job
+import android.net.Uri
+import kotlinx.coroutines.flow.collectLatest
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -135,6 +137,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     var preAmpGainDb by mutableFloatStateOf(0f)
         private set
 
+    // --- FAVORITOS REACTIVOS ---
+    val favoriteSongs = mutableStateListOf<Song>()
+    var isCurrentSongFavorite by mutableStateOf(false)
+        private set
+
+    // --- GESTIÓN DE CACHÉ DE YOUTUBE ---
+    var cacheSizeFormatted by mutableStateOf("0.0 MB")
+        private set
+
+    private var lastSavedTickerSec = 0L
+
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -210,6 +223,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     ?: queueList.find { it.id == nextId }
                 if (found != null) {
                     currentSong = found
+                    isCurrentSongFavorite = favoriteSongs.any { it.id == found.id }
                     clearLoop()
                 }
             }
@@ -243,8 +257,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         loadSavedDspSettings()
         connectMediaController()
         startProgressTicker()
+        observeFavorites()
+        restoreLastSession()
+        refreshCacheSize()
         viewModelScope.launch {
-            delay(500L) // Breve espera a que PlaybackService levante el AudioTrack
+            delay(500L)
             syncEqualizerFromHardware()
         }
     }
@@ -258,14 +275,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             isVinylLinked = saved.isVinylLinked
             isFormantPreserved = saved.isFormantPreserved
 
-            // Aplica los efectos guardados al procesador nativo
-            PlaybackService.rubberBandProcessor?.setTempo(saved.speed)
-            PlaybackService.rubberBandProcessor?.setPitchSemiTones(saved.pitchSemiTones)
-            PlaybackService.rubberBandProcessor?.updateReverb(0.65f, 0.25f, saved.reverbWet)
-            PlaybackService.rubberBandProcessor?.setFormantPreserved(saved.isFormantPreserved)
-
             val savedPreamp = settingsDataStore.preAmpGainFlow.first()
             preAmpGainDb = savedPreamp
+            applyCurrentDspToHardware()
             PlaybackService.preAmpProcessor?.setGain(savedPreamp)
         }
     }
@@ -279,6 +291,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 vinyl = isVinylLinked,
                 formant = isFormantPreserved
             )
+        }
+    }
+
+    private fun prepareRestoredTrackInPlayer() {
+        val controller = mediaController ?: return
+        val song = currentSong ?: return
+        if (controller.mediaItemCount == 0) {
+            controller.setMediaItem(song.toMediaItem(), currentPosition)
+            controller.prepare() // Deja el audio listo en memoria en el segundo guardado sin reproducir
         }
     }
 
@@ -296,6 +317,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         isShuffleEnabled = controller.shuffleModeEnabled
                         repeatMode = controller.repeatMode
                         controller.addListener(playerListener)
+                        applyCurrentDspToHardware()
+                        prepareRestoredTrackInPlayer()
                     }
                 } catch (e: Exception) {
                     Log.e("Musiczui", "Error conectando MediaController en ViewModel", e)
@@ -315,18 +338,56 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     totalDuration = player.duration.coerceAtLeast(0L)
                     currentQueueIndex = player.currentMediaItemIndex.coerceAtLeast(0)
 
-                    // Solo evalúa el looper si está explícitamente encendido
+                    val currentSec = currentPosition / 5000L
+                    if (currentSec != lastSavedTickerSec) {
+                        lastSavedTickerSec = currentSec
+                        settingsDataStore.updateLastPosition(currentPosition)
+                    }
+
                     if (isLoopActive && loopA != null && loopB != null && loopB!! > loopA!!) {
                         if (currentPosition >= loopB!! || currentPosition < loopA!!) {
                             player.seekTo(loopA!!)
                         }
                     }
-                    delay(120) // Polling rápido solo mientras suena
+                    delay(120)
                 } else {
-                    // Si está en pausa, relajamos el hilo a 1 segundo para no despertar la CPU
                     delay(1000)
                 }
             }
+        }
+    }
+
+    private fun observeFavorites() {
+        viewModelScope.launch {
+            settingsDataStore.favoritesFlow.collectLatest { list ->
+                favoriteSongs.clear()
+                favoriteSongs.addAll(list)
+                currentSong?.let { current ->
+                    isCurrentSongFavorite = list.any { it.id == current.id }
+                }
+            }
+        }
+    }
+
+    private fun restoreLastSession() {
+        viewModelScope.launch {
+            val lastTrack = settingsDataStore.lastPlayedTrackFlow.first() ?: return@launch
+            val restoredSong = Song(
+                id = lastTrack.id,
+                title = lastTrack.title,
+                artist = lastTrack.artist,
+                uri = Uri.parse(lastTrack.uriString),
+                albumArtUri = lastTrack.albumArtUriString?.let { Uri.parse(it) },
+                sourceUrl = lastTrack.sourceUrl
+            )
+            currentSong = restoredSong
+            currentPosition = lastTrack.positionMs
+            queueList.clear()
+            queueList.add(restoredSong)
+            isCurrentSongFavorite = favoriteSongs.any { it.id == restoredSong.id }
+
+            // Precarga en ExoPlayer si el MediaController ya conectó
+            prepareRestoredTrackInPlayer()
         }
     }
 
@@ -457,6 +518,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             controller.play()
             isPlaying = true
         }
+
+        viewModelScope.launch {
+            settingsDataStore.saveLastPlayedTrack(
+                id = selectedSong.id,
+                title = selectedSong.title,
+                artist = selectedSong.artist,
+                uri = selectedSong.uri.toString(),
+                albumArtUri = selectedSong.albumArtUri?.toString(),
+                sourceUrl = selectedSong.sourceUrl,
+                positionMs = 0L
+            )
+        }
+        isCurrentSongFavorite = favoriteSongs.any { it.id == selectedSong.id }
     }
 
     fun playYouTubeWithQueue(firstSong: Song, pendingTracks: List<YouTubeSearchResult>) {
@@ -577,14 +651,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun togglePlayPause() {
-        mediaController?.let { controller ->
-            if (controller.isPlaying) {
-                controller.pause()
-                isPlaying = false
-            } else {
-                controller.play()
-                isPlaying = true
-            }
+        val controller = mediaController ?: return
+
+        // Asegura que los filtros y DSP estén activos en el hardware
+        applyCurrentDspToHardware()
+
+        // Si ExoPlayer está vacío pero hay una canción restaurada en pantalla
+        if (controller.mediaItemCount == 0 && currentSong != null) {
+            val song = currentSong!!
+            controller.setMediaItem(song.toMediaItem(), currentPosition)
+            controller.prepare()
+            controller.play()
+            isPlaying = true
+            return
+        }
+
+        if (controller.isPlaying) {
+            controller.pause()
+            isPlaying = false
+        } else {
+            controller.play()
+            isPlaying = true
         }
     }
 
@@ -610,7 +697,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun seekTo(positionMs: Long) {
-        mediaController?.seekTo(positionMs)
+        currentPosition = positionMs
+        val controller = mediaController ?: return
+
+        if (controller.mediaItemCount == 0 && currentSong != null) {
+            controller.setMediaItem(currentSong!!.toMediaItem(), positionMs)
+            controller.prepare()
+        } else {
+            controller.seekTo(positionMs)
+        }
     }
 
     fun toggleShuffle() {
@@ -653,6 +748,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- ACCIONES DSP ---
 
+    fun applyCurrentDspToHardware() {
+        PlaybackService.rubberBandProcessor?.let { dsp ->
+            dsp.setTempo(speed)
+            dsp.setPitchSemiTones(pitchSemiTones)
+            dsp.setFormantPreserved(isFormantPreserved)
+            dsp.updateReverb(0.65f, 0.25f, reverbWet)
+        }
+        PlaybackService.preAmpProcessor?.setGain(preAmpGainDb)
+    }
     fun updateSpeed(newSpeed: Float) {
         speed = newSpeed
         if (isVinylLinked) {
@@ -773,5 +877,41 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         sleepTimerRemainingSeconds = null
         isSleepTimerAtEndOfSong = false
         mediaController?.volume = 1.0f
+    }
+
+    // --- ACCIONES DE FAVORITOS ---
+
+    fun toggleFavorite(song: Song) {
+        viewModelScope.launch {
+            val exists = favoriteSongs.any { it.id == song.id }
+            val updatedList = if (exists) {
+                favoriteSongs.filter { it.id != song.id }
+            } else {
+                favoriteSongs + song
+            }
+            settingsDataStore.saveFavorites(updatedList)
+            if (currentSong?.id == song.id) {
+                isCurrentSongFavorite = !exists
+            }
+            Toast.makeText(
+                context,
+                if (!exists) "❤️ Agregada a favoritos" else "🤍 Eliminada de favoritos",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    // --- ACCIONES DE CACHÉ DE YOUTUBE ---
+
+    fun refreshCacheSize() {
+        val bytes = PlaybackService.getCacheSizeBytes()
+        val mb = bytes / (1024.0 * 1024.0)
+        cacheSizeFormatted = "%.1f MB".format(mb)
+    }
+
+    fun clearYouTubeCache() {
+        PlaybackService.clearCache()
+        refreshCacheSize()
+        Toast.makeText(context, "Caché de YouTube vaciado", Toast.LENGTH_SHORT).show()
     }
 }

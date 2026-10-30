@@ -1,13 +1,14 @@
 package com.example.musiczui.data
 
 import android.content.Context
-import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.floatPreferencesKey
+import android.net.Uri
+import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
-import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.musiczui.model.Song
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.dataStore by preferencesDataStore(name = "user_settings")
 
@@ -19,18 +20,43 @@ data class DspSettings(
     val isFormantPreserved: Boolean = false
 )
 
+data class LastPlayedTrack(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val uriString: String,
+    val albumArtUriString: String?,
+    val sourceUrl: String?,
+    val positionMs: Long
+)
+
 class SettingsDataStore(private val context: Context) {
 
     companion object {
+        // DSP Keys
         val KEY_SPEED = floatPreferencesKey("dsp_speed")
         val KEY_PITCH = floatPreferencesKey("dsp_pitch")
         val KEY_REVERB = floatPreferencesKey("dsp_reverb")
         val KEY_VINYL = booleanPreferencesKey("dsp_vinyl")
         val KEY_FORMANT = booleanPreferencesKey("dsp_formant")
-        val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
-        val KEY_EQ_BANDS = stringPreferencesKey("eq_bands_levels") // Guardado como "0,0,0,0,0"
-        val KEY_BASS_BOOST = floatPreferencesKey("bass_boost_strength")
         val KEY_PREAMP_GAIN = floatPreferencesKey("dsp_preamp_gain_db")
+
+        // EQ Keys
+        val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+        val KEY_EQ_BANDS = stringPreferencesKey("eq_bands_levels")
+        val KEY_BASS_BOOST = floatPreferencesKey("bass_boost_strength")
+
+        // Last Track Keys
+        val KEY_LAST_ID = longPreferencesKey("last_song_id")
+        val KEY_LAST_TITLE = stringPreferencesKey("last_song_title")
+        val KEY_LAST_ARTIST = stringPreferencesKey("last_song_artist")
+        val KEY_LAST_URI = stringPreferencesKey("last_song_uri")
+        val KEY_LAST_ART_URI = stringPreferencesKey("last_song_art_uri")
+        val KEY_LAST_SOURCE_URL = stringPreferencesKey("last_song_source_url")
+        val KEY_LAST_POSITION_MS = longPreferencesKey("last_position_ms")
+
+        // Favorites Key (JSON Array)
+        val KEY_FAVORITES_JSON = stringPreferencesKey("favorite_songs_json")
     }
 
     val dspSettingsFlow: Flow<DspSettings> = context.dataStore.data.map { prefs ->
@@ -43,13 +69,58 @@ class SettingsDataStore(private val context: Context) {
         )
     }
 
-    suspend fun saveDspSettings(
-        speed: Float,
-        pitch: Float,
-        reverb: Float,
-        vinyl: Boolean,
-        formant: Boolean
-    ) {
+    val preAmpGainFlow: Flow<Float> = context.dataStore.data.map { prefs ->
+        prefs[KEY_PREAMP_GAIN] ?: 0.0f
+    }
+
+    val eqEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[KEY_EQ_ENABLED] ?: false
+    }
+
+    val eqBandsFlow: Flow<List<Int>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_EQ_BANDS] ?: ""
+        if (raw.isNotBlank()) raw.split(",").mapNotNull { it.toIntOrNull() } else emptyList()
+    }
+
+    val bassBoostFlow: Flow<Float> = context.dataStore.data.map { prefs ->
+        prefs[KEY_BASS_BOOST] ?: 0.0f
+    }
+
+    val lastPlayedTrackFlow: Flow<LastPlayedTrack?> = context.dataStore.data.map { prefs ->
+        val id = prefs[KEY_LAST_ID] ?: return@map null
+        val title = prefs[KEY_LAST_TITLE] ?: ""
+        val artist = prefs[KEY_LAST_ARTIST] ?: ""
+        val uri = prefs[KEY_LAST_URI] ?: ""
+        val artUri = prefs[KEY_LAST_ART_URI]
+        val sourceUrl = prefs[KEY_LAST_SOURCE_URL]
+        val position = prefs[KEY_LAST_POSITION_MS] ?: 0L
+
+        LastPlayedTrack(id, title, artist, uri, artUri, sourceUrl, position)
+    }
+
+    val favoritesFlow: Flow<List<Song>> = context.dataStore.data.map { prefs ->
+        val rawJson = prefs[KEY_FAVORITES_JSON] ?: "[]"
+        val list = mutableListOf<Song>()
+        try {
+            val jsonArray = JSONArray(rawJson)
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    Song(
+                        id = obj.getLong("id"),
+                        title = obj.getString("title"),
+                        artist = obj.getString("artist"),
+                        uri = Uri.parse(obj.getString("uri")),
+                        albumArtUri = obj.optString("albumArtUri").takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
+                        sourceUrl = obj.optString("sourceUrl").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        list
+    }
+
+    suspend fun saveDspSettings(speed: Float, pitch: Float, reverb: Float, vinyl: Boolean, formant: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[KEY_SPEED] = speed
             prefs[KEY_PITCH] = pitch
@@ -59,21 +130,8 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    val eqEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[KEY_EQ_ENABLED] ?: false
-    }
-
-    val eqBandsFlow: Flow<List<Int>> = context.dataStore.data.map { prefs ->
-        val raw = prefs[KEY_EQ_BANDS] ?: ""
-        if (raw.isNotBlank()) {
-            raw.split(",").mapNotNull { it.toIntOrNull() }
-        } else {
-            emptyList()
-        }
-    }
-
-    val bassBoostFlow: Flow<Float> = context.dataStore.data.map { prefs ->
-        prefs[KEY_BASS_BOOST] ?: 0.0f
+    suspend fun savePreAmpGain(gainDb: Float) {
+        context.dataStore.edit { prefs -> prefs[KEY_PREAMP_GAIN] = gainDb }
     }
 
     suspend fun saveEqSettings(enabled: Boolean, bands: List<Int>, bassBoost: Float) {
@@ -84,13 +142,49 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    val preAmpGainFlow: Flow<Float> = context.dataStore.data.map { prefs ->
-        prefs[KEY_PREAMP_GAIN] ?: 0.0f
+    suspend fun saveLastPlayedTrack(
+        id: Long,
+        title: String,
+        artist: String,
+        uri: String,
+        albumArtUri: String?,
+        sourceUrl: String?,
+        positionMs: Long
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_LAST_ID] = id
+            prefs[KEY_LAST_TITLE] = title
+            prefs[KEY_LAST_ARTIST] = artist
+            prefs[KEY_LAST_URI] = uri
+            if (albumArtUri != null) prefs[KEY_LAST_ART_URI] = albumArtUri else prefs.remove(KEY_LAST_ART_URI)
+            if (sourceUrl != null) prefs[KEY_LAST_SOURCE_URL] = sourceUrl else prefs.remove(KEY_LAST_SOURCE_URL)
+            prefs[KEY_LAST_POSITION_MS] = positionMs
+        }
     }
 
-    suspend fun savePreAmpGain(gainDb: Float) {
+    suspend fun updateLastPosition(positionMs: Long) {
         context.dataStore.edit { prefs ->
-            prefs[KEY_PREAMP_GAIN] = gainDb
+            if (prefs.contains(KEY_LAST_ID)) {
+                prefs[KEY_LAST_POSITION_MS] = positionMs
+            }
+        }
+    }
+
+    suspend fun saveFavorites(favorites: List<Song>) {
+        context.dataStore.edit { prefs ->
+            val jsonArray = JSONArray()
+            for (song in favorites) {
+                val obj = JSONObject().apply {
+                    put("id", song.id)
+                    put("title", song.title)
+                    put("artist", song.artist)
+                    put("uri", song.uri.toString())
+                    put("albumArtUri", song.albumArtUri?.toString() ?: "")
+                    put("sourceUrl", song.sourceUrl ?: "")
+                }
+                jsonArray.put(obj)
+            }
+            prefs[KEY_FAVORITES_JSON] = jsonArray.toString()
         }
     }
 }

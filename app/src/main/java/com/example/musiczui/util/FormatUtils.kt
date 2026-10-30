@@ -14,6 +14,7 @@ fun Song.toMediaItem(): MediaItem {
     return MediaItem.Builder()
         .setMediaId(id.toString())
         .setUri(uri)
+        .setTag(sourceUrl)
         .setMediaMetadata(metadata)
         .build()
 }

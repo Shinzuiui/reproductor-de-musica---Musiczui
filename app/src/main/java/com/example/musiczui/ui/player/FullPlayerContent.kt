@@ -106,7 +106,13 @@ fun FullPlayerContent(
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
-    onSeek: (Long) -> Unit
+    onSeek: (Long) -> Unit,
+    sleepTimerRemainingSeconds: Long? = null,
+    isSleepTimerAtEndOfSong: Boolean = false,
+    onOpenSleepTimer: () -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
+    preAmpGainDb: Float = 0f,
+    onPreAmpChange: (Float) -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -169,23 +175,41 @@ fun FullPlayerContent(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Selector superior con scroll horizontal para que no corte botones
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
                     selected = !showQueueTab,
                     onClick = { showQueueTab = false },
-                    label = { Text("🎛️ Reproductor y Efectos") }
+                    label = { Text("🎛️ Controles", style = MaterialTheme.typography.bodySmall) }
                 )
-                Spacer(modifier = Modifier.width(10.dp))
                 FilterChip(
                     selected = showQueueTab,
                     onClick = { showQueueTab = true },
-                    label = { Text("📋 Cola (${queueList.size})") }
+                    label = { Text("📋 Cola (${queueList.size})", style = MaterialTheme.typography.bodySmall) }
+                )
+                FilterChip(
+                    selected = sleepTimerRemainingSeconds != null || isSleepTimerAtEndOfSong,
+                    onClick = onOpenSleepTimer,
+                    label = {
+                        val timerLabel = when {
+                            sleepTimerRemainingSeconds != null -> "🌙 ${formatTimeMs(sleepTimerRemainingSeconds * 1000L)}"
+                            isSleepTimerAtEndOfSong -> "🌙 Fin tema"
+                            else -> "🌙"
+                        }
+                        Text(timerLabel, style = MaterialTheme.typography.bodySmall)
+                    }
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenEqualizer,
+                    label = { Text("🎚️ EQ", style = MaterialTheme.typography.bodySmall) }
                 )
             }
 
@@ -270,12 +294,18 @@ fun FullPlayerContent(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     val displayTime = if (isScrubbing) scrubPosition.toLong() else currentPosition
+                    val formattedCurrentTime = remember(displayTime / 1000) {
+                        formatTimeMs(displayTime)
+                    }
+                    val formattedTotalDuration = remember(totalDuration / 1000) {
+                        formatTimeMs(totalDuration)
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(text = formatTimeMs(displayTime), style = MaterialTheme.typography.bodySmall)
-                        Text(text = formatTimeMs(totalDuration), style = MaterialTheme.typography.bodySmall)
+                        Text(text = formattedCurrentTime, style = MaterialTheme.typography.bodySmall)
+                        Text(text = formattedTotalDuration, style = MaterialTheme.typography.bodySmall)
                     }
 
                     Slider(
@@ -419,6 +449,31 @@ fun FullPlayerContent(
                         value = reverbWet,
                         onValueChange = onReverbChange,
                         valueRange = 0f..0.8f
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Pre-Amp / Ganancia (+/- 10 dB)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Ganancia Pre-Amp: ${if (preAmpGainDb > 0) "+" else ""}${"%.1f".format(preAmpGainDb)} dB",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { onPreAmpChange(0f) }
+                        )
+                        TextButton(onClick = { onPreAmpChange(0f) }) {
+                            Text("0 dB", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    Slider(
+                        value = preAmpGainDb,
+                        onValueChange = onPreAmpChange,
+                        valueRange = -10.0f..10.0f
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))

@@ -1,0 +1,777 @@
+package com.example.musiczui.viewmodel
+
+import android.app.Application
+import android.content.ComponentName
+import android.util.Log
+import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.HttpDataSource
+import com.example.musiczui.PlaybackService
+import com.example.musiczui.YouTubeHelper
+import com.example.musiczui.model.Song
+import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.util.toMediaItem
+import com.example.musiczui.data.SettingsDataStore
+import kotlinx.coroutines.flow.first
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.log2
+import kotlin.math.pow
+import kotlinx.coroutines.Job
+
+class PlayerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val settingsDataStore = SettingsDataStore(context)
+
+    private val context get() = getApplication<Application>()
+
+    // Controlador Media3 y token
+    private var mediaController: MediaController? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+
+    private var isRecoveringStream = false
+
+    // --- ESTADOS DEL TEMPORIZADOR DE APAGADO ---
+    var sleepTimerRemainingSeconds by mutableStateOf<Long?>(null)
+        private set
+
+    var isSleepTimerAtEndOfSong by mutableStateOf(false)
+        private set
+
+    val isSleepTimerActive: Boolean
+        get() = sleepTimerRemainingSeconds != null || isSleepTimerAtEndOfSong
+
+    private var sleepTimerJob: Job? = null
+
+    // Estados reactivos de reproducción
+    var currentSong by mutableStateOf<Song?>(null)
+        private set
+
+    var isPlaying by mutableStateOf(false)
+        private set
+
+    var currentPosition by mutableLongStateOf(0L)
+        private set
+
+    var totalDuration by mutableLongStateOf(0L)
+        private set
+
+    // Cola, Aleatorio y Repetición
+    val queueList = mutableStateListOf<Song>()
+    var currentQueueIndex by mutableIntStateOf(0)
+        private set
+
+    var isShuffleEnabled by mutableStateOf(false)
+        private set
+
+    var repeatMode by mutableIntStateOf(Player.REPEAT_MODE_OFF)
+        private set
+
+    val pendingYouTubeQueue = mutableStateListOf<YouTubeSearchResult>()
+    private var isPrefetchingYouTube = false
+
+    // Efectos DSP nativos (RubberBand / Freeverb)
+    var speed by mutableFloatStateOf(1f)
+        private set
+
+    var pitchSemiTones by mutableFloatStateOf(0f)
+        private set
+
+    var reverbWet by mutableFloatStateOf(0f)
+        private set
+
+    var isVinylLinked by mutableStateOf(false)
+        private set
+
+    var isFormantPreserved by mutableStateOf(false)
+        private set
+
+    // Bucles A-B
+    var loopA by mutableStateOf<Long?>(null)
+        private set
+
+    var loopB by mutableStateOf<Long?>(null)
+        private set
+
+    var isLoopActive by mutableStateOf(false)
+        private set
+
+    // Caché de color de carátulas
+    val paletteCache = mutableStateMapOf<Long, Color>()
+
+    // --- ESTADOS DEL ECUALIZADOR NATIVO ---
+    var isEqEnabled by mutableStateOf(false)
+        private set
+
+    var eqBandFrequencies = mutableStateListOf<Int>() // Frecuencias en Hz (ej: 60, 230, 910, 3600, 14000)
+    var eqBandLevels = mutableStateListOf<Int>()      // Niveles en mB (-1500 a 1500)
+    var eqMinLevel by mutableIntStateOf(-1500)
+    var eqMaxLevel by mutableIntStateOf(1500)
+
+    var bassBoostStrength by mutableFloatStateOf(0f)  // 0.0 a 1.0 (0% a 100%)
+        private set
+
+    var eqPresets = mutableStateListOf<String>()
+        private set
+
+    var preAmpGainDb by mutableFloatStateOf(0f)
+        private set
+
+
+    private val playerListener = object : Player.Listener {
+        override fun onPlayerError(error: PlaybackException) {
+            val controller = mediaController ?: return
+            val songToFix = currentSong ?: return
+            val originalUrl = songToFix.sourceUrl
+
+            // Detecta si es un error de URL expirada (403 Forbidden) o fallo de enlace HTTP
+            val isExpiredOrNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                    || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                    || error.cause is HttpDataSource.InvalidResponseCodeException
+                    || error.cause?.message?.contains("403") == true
+
+            if (originalUrl != null && isExpiredOrNetworkError && !isRecoveringStream) {
+                isRecoveringStream = true
+                val resumePosition = currentPosition.coerceAtLeast(controller.currentPosition).coerceAtLeast(0L)
+                Toast.makeText(context, "Renovando enlace de YouTube expirado...", Toast.LENGTH_SHORT).show()
+
+                viewModelScope.launch {
+                    val result = YouTubeHelper.extractSongFromUrl(originalUrl, fetchRelated = false)
+                    isRecoveringStream = false
+
+                    result.onSuccess { (refreshedSong, _) ->
+                        val updatedSong = songToFix.copy(uri = refreshedSong.uri)
+                        currentSong = updatedSong
+
+                        val idx = currentQueueIndex
+                        if (idx in queueList.indices) {
+                            queueList[idx] = updatedSong
+                        }
+
+                        val refreshedMediaItem = updatedSong.toMediaItem()
+                        try {
+                            controller.replaceMediaItem(idx, refreshedMediaItem)
+                        } catch (_: NoSuchMethodError) {
+                            controller.removeMediaItem(idx)
+                            controller.addMediaItem(idx, refreshedMediaItem)
+                        }
+
+                        controller.seekTo(idx, resumePosition)
+                        controller.prepare()
+                        controller.play()
+                    }.onFailure { err ->
+                        Log.e("Musiczui", "Fallo al renovar stream de YouTube", err)
+                        Toast.makeText(context, "No se pudo reconectar el audio de YouTube", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } else {
+                Log.e("Musiczui", "Error de ExoPlayer: ${error.errorCodeName}", error)
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // Si estaba configurado apagar al terminar la canción actual:
+            if (isSleepTimerAtEndOfSong && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                mediaController?.pause()
+                cancelSleepTimer()
+                Toast.makeText(context, "🌙 Temporizador: Reproducción finalizada", Toast.LENGTH_SHORT).show()
+                return
+            }
+
+            mediaController?.let { controller ->
+                currentQueueIndex = controller.currentMediaItemIndex.coerceAtLeast(0)
+                val remainingInPlayer = controller.mediaItemCount - (currentQueueIndex + 1)
+                if (pendingYouTubeQueue.isNotEmpty() && remainingInPlayer < 2) {
+                    prefetchNextYouTubeTrack()
+                }
+            }
+
+            val nextId = mediaItem?.mediaId?.toLongOrNull()
+            if (nextId != null) {
+                val found = queueList.getOrNull(currentQueueIndex)?.takeIf { it.id == nextId }
+                    ?: queueList.find { it.id == nextId }
+                if (found != null) {
+                    currentSong = found
+                    clearLoop()
+                }
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+                if (pendingYouTubeQueue.isNotEmpty()) {
+                    playPendingYouTubeTrack(0)
+                } else if (repeatMode == Player.REPEAT_MODE_ALL && queueList.isNotEmpty()) {
+                    mediaController?.seekToDefaultPosition(0)
+                    mediaController?.play()
+                }
+            }
+        }
+
+        override fun onIsPlayingChanged(playing: Boolean) {
+            isPlaying = playing
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleEnabled: Boolean) {
+            isShuffleEnabled = shuffleEnabled
+        }
+
+        override fun onRepeatModeChanged(mode: Int) {
+            repeatMode = mode
+        }
+    }
+
+    init {
+        loadSavedDspSettings()
+        connectMediaController()
+        startProgressTicker()
+        viewModelScope.launch {
+            delay(500L) // Breve espera a que PlaybackService levante el AudioTrack
+            syncEqualizerFromHardware()
+        }
+    }
+
+    private fun loadSavedDspSettings() {
+        viewModelScope.launch {
+            val saved = settingsDataStore.dspSettingsFlow.first()
+            speed = saved.speed
+            pitchSemiTones = saved.pitchSemiTones
+            reverbWet = saved.reverbWet
+            isVinylLinked = saved.isVinylLinked
+            isFormantPreserved = saved.isFormantPreserved
+
+            // Aplica los efectos guardados al procesador nativo
+            PlaybackService.rubberBandProcessor?.setTempo(saved.speed)
+            PlaybackService.rubberBandProcessor?.setPitchSemiTones(saved.pitchSemiTones)
+            PlaybackService.rubberBandProcessor?.updateReverb(0.65f, 0.25f, saved.reverbWet)
+            PlaybackService.rubberBandProcessor?.setFormantPreserved(saved.isFormantPreserved)
+
+            val savedPreamp = settingsDataStore.preAmpGainFlow.first()
+            preAmpGainDb = savedPreamp
+            PlaybackService.preAmpProcessor?.setGain(savedPreamp)
+        }
+    }
+
+    private fun persistDspSettings() {
+        viewModelScope.launch {
+            settingsDataStore.saveDspSettings(
+                speed = speed,
+                pitch = pitchSemiTones,
+                reverb = reverbWet,
+                vinyl = isVinylLinked,
+                formant = isFormantPreserved
+            )
+        }
+    }
+
+    private fun connectMediaController() {
+        try {
+            val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+            val future = MediaController.Builder(context, sessionToken).buildAsync()
+            controllerFuture = future
+
+            future.addListener({
+                try {
+                    if (future.isDone && !future.isCancelled) {
+                        val controller = future.get()
+                        mediaController = controller
+                        isShuffleEnabled = controller.shuffleModeEnabled
+                        repeatMode = controller.repeatMode
+                        controller.addListener(playerListener)
+                    }
+                } catch (e: Exception) {
+                    Log.e("Musiczui", "Error conectando MediaController en ViewModel", e)
+                }
+            }, ContextCompat.getMainExecutor(context))
+        } catch (e: Exception) {
+            Log.e("Musiczui", "Error inicializando SessionToken", e)
+        }
+    }
+
+    private fun startProgressTicker() {
+        viewModelScope.launch {
+            while (isActive) {
+                val player = mediaController
+                if (player != null && isPlaying) {
+                    currentPosition = player.currentPosition
+                    totalDuration = player.duration.coerceAtLeast(0L)
+                    currentQueueIndex = player.currentMediaItemIndex.coerceAtLeast(0)
+
+                    // Solo evalúa el looper si está explícitamente encendido
+                    if (isLoopActive && loopA != null && loopB != null && loopB!! > loopA!!) {
+                        if (currentPosition >= loopB!! || currentPosition < loopA!!) {
+                            player.seekTo(loopA!!)
+                        }
+                    }
+                    delay(120) // Polling rápido solo mientras suena
+                } else {
+                    // Si está en pausa, relajamos el hilo a 1 segundo para no despertar la CPU
+                    delay(1000)
+                }
+            }
+        }
+    }
+
+    fun updatePreAmpGain(newGainDb: Float) {
+        preAmpGainDb = newGainDb
+        PlaybackService.preAmpProcessor?.setGain(newGainDb)
+        viewModelScope.launch {
+            settingsDataStore.savePreAmpGain(newGainDb)
+        }
+    }
+
+    fun syncEqualizerFromHardware() {
+        val eq = PlaybackService.equalizer ?: return
+        val bb = PlaybackService.bassBoost
+
+        viewModelScope.launch {
+            try {
+                val numBands = eq.numberOfBands.toInt()
+                val range = eq.bandLevelRange
+                if (range.size >= 2) {
+                    eqMinLevel = range[0].toInt()
+                    eqMaxLevel = range[1].toInt()
+                }
+
+                // Carga frecuencias si aún no están inicializadas
+                if (eqBandFrequencies.isEmpty()) {
+                    for (i in 0 until numBands) {
+                        eqBandFrequencies.add(eq.getCenterFreq(i.toShort()) / 1000)
+                        eqBandLevels.add(eq.getBandLevel(i.toShort()).toInt())
+                    }
+
+                    // Presets nativos (Rock, Pop, Jazz, etc.)
+                    val presetCount = eq.numberOfPresets.toInt()
+                    eqPresets.clear()
+                    for (p in 0 until presetCount) {
+                        eqPresets.add(eq.getPresetName(p.toShort()))
+                    }
+                }
+
+                // Carga valores guardados en DataStore si existen
+                val savedEnabled = settingsDataStore.eqEnabledFlow.first()
+                val savedBands = settingsDataStore.eqBandsFlow.first()
+                val savedBass = settingsDataStore.bassBoostFlow.first()
+
+                isEqEnabled = savedEnabled
+                eq.enabled = savedEnabled
+
+                if (savedBands.size == numBands) {
+                    for (i in 0 until numBands) {
+                        eqBandLevels[i] = savedBands[i]
+                        eq.setBandLevel(i.toShort(), savedBands[i].toShort())
+                    }
+                }
+
+                bassBoostStrength = savedBass
+                bb?.enabled = savedEnabled && savedBass > 0f
+                bb?.setStrength((savedBass * 1000f).toInt().coerceIn(0, 1000).toShort())
+            } catch (e: Exception) {
+                Log.e("Musiczui", "Error sincronizando Equalizer nativo", e)
+            }
+        }
+    }
+
+    fun setEqualizerEnabled(enabled: Boolean) {
+        isEqEnabled = enabled
+        PlaybackService.equalizer?.enabled = enabled
+        PlaybackService.bassBoost?.enabled = enabled && bassBoostStrength > 0f
+        persistEqSettings()
+    }
+
+    fun setBandLevel(bandIndex: Int, level: Int) {
+        if (bandIndex in eqBandLevels.indices) {
+            eqBandLevels[bandIndex] = level
+            PlaybackService.equalizer?.setBandLevel(bandIndex.toShort(), level.toShort())
+            persistEqSettings()
+        }
+    }
+
+    fun setBassBoost(strength: Float) {
+        bassBoostStrength = strength
+        PlaybackService.bassBoost?.apply {
+            enabled = isEqEnabled && strength > 0f
+            setStrength((strength * 1000f).toInt().coerceIn(0, 1000).toShort())
+        }
+        persistEqSettings()
+    }
+
+    fun applyEqPreset(presetIndex: Int) {
+        val eq = PlaybackService.equalizer ?: return
+        if (presetIndex in 0 until eq.numberOfPresets.toInt()) {
+            eq.usePreset(presetIndex.toShort())
+            for (i in 0 until eq.numberOfBands.toInt()) {
+                eqBandLevels[i] = eq.getBandLevel(i.toShort()).toInt()
+            }
+            persistEqSettings()
+        }
+    }
+
+    private fun persistEqSettings() {
+        viewModelScope.launch {
+            settingsDataStore.saveEqSettings(
+                enabled = isEqEnabled,
+                bands = eqBandLevels.toList(),
+                bassBoost = bassBoostStrength
+            )
+        }
+    }
+
+    // --- ACCIONES DE REPRODUCCIÓN Y COLA ---
+
+    fun playSongQueue(selectedSong: Song, queue: List<Song>, shuffleStart: Boolean = false) {
+        currentSong = selectedSong
+        clearLoop()
+
+        queueList.clear()
+        queueList.addAll(queue)
+
+        mediaController?.let { controller ->
+            val mediaItems = queue.map { it.toMediaItem() }
+            val startIndex = queue.indexOfFirst { it.id == selectedSong.id }.coerceAtLeast(0)
+            currentQueueIndex = startIndex
+
+            controller.shuffleModeEnabled = shuffleStart
+            isShuffleEnabled = shuffleStart
+
+            controller.setMediaItems(mediaItems, startIndex, 0L)
+            controller.prepare()
+            controller.play()
+            isPlaying = true
+        }
+    }
+
+    fun playYouTubeWithQueue(firstSong: Song, pendingTracks: List<YouTubeSearchResult>) {
+        pendingYouTubeQueue.clear()
+        pendingYouTubeQueue.addAll(pendingTracks)
+        playSongQueue(firstSong, listOf(firstSong), false)
+        prefetchNextYouTubeTrack()
+        prefetchNextYouTubeTrack()
+    }
+
+    fun prefetchNextYouTubeTrack() {
+        if (pendingYouTubeQueue.isNotEmpty() && !isPrefetchingYouTube) {
+            val nextTrack = pendingYouTubeQueue.removeAt(0)
+            isPrefetchingYouTube = true
+            viewModelScope.launch {
+                val res = YouTubeHelper.extractSongFromUrl(nextTrack.url, fetchRelated = false)
+                isPrefetchingYouTube = false
+                res.onSuccess { (song, _) ->
+                    mediaController?.let { controller ->
+                        controller.addMediaItem(song.toMediaItem())
+                        queueList.add(song)
+                    }
+                }
+            }
+        }
+    }
+
+    fun playPendingYouTubeTrack(pendingIndex: Int) {
+        if (pendingIndex in pendingYouTubeQueue.indices && !isPrefetchingYouTube) {
+            val targetTrack = pendingYouTubeQueue.removeAt(pendingIndex)
+            isPrefetchingYouTube = true
+            Toast.makeText(context, "Cargando: ${targetTrack.title}", Toast.LENGTH_SHORT).show()
+            viewModelScope.launch {
+                val res = YouTubeHelper.extractSongFromUrl(targetTrack.url, fetchRelated = false)
+                isPrefetchingYouTube = false
+                res.onSuccess { (song, _) ->
+                    mediaController?.let { controller ->
+                        val insertIndex = controller.mediaItemCount
+                        controller.addMediaItem(song.toMediaItem())
+                        queueList.add(song)
+                        controller.seekToDefaultPosition(insertIndex)
+                        controller.play()
+                        currentQueueIndex = insertIndex
+                        currentSong = song
+                    }
+                    prefetchNextYouTubeTrack()
+                }.onFailure { err ->
+                    Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    fun playNextInQueue(songToInsert: Song) {
+        val controller = mediaController
+        if (controller == null || controller.mediaItemCount == 0 || currentSong == null) {
+            playSongQueue(songToInsert, listOf(songToInsert), false)
+        } else {
+            val insertIndex = (controller.currentMediaItemIndex + 1).coerceAtMost(controller.mediaItemCount)
+            controller.addMediaItem(insertIndex, songToInsert.toMediaItem())
+            if (insertIndex <= queueList.size) {
+                queueList.add(insertIndex, songToInsert)
+            } else {
+                queueList.add(songToInsert)
+            }
+            Toast.makeText(context, "⏭ Siguiente: ${songToInsert.title}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun addToEndOfQueue(songToAdd: Song) {
+        val controller = mediaController
+        if (controller == null || controller.mediaItemCount == 0 || currentSong == null) {
+            playSongQueue(songToAdd, listOf(songToAdd), false)
+        } else {
+            controller.addMediaItem(songToAdd.toMediaItem())
+            queueList.add(songToAdd)
+            Toast.makeText(context, "➕ En cola: ${songToAdd.title}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun skipToQueueIndex(targetIndex: Int) {
+        mediaController?.let { controller ->
+            if (targetIndex in 0 until controller.mediaItemCount) {
+                controller.seekToDefaultPosition(targetIndex)
+                controller.play()
+                currentQueueIndex = targetIndex
+                queueList.getOrNull(targetIndex)?.let { currentSong = it }
+            }
+        }
+    }
+
+    fun moveQueueItemToNext(fromIndex: Int) {
+        mediaController?.let { controller ->
+            val currentIdx = controller.currentMediaItemIndex
+            if (fromIndex in 0 until controller.mediaItemCount && fromIndex != currentIdx) {
+                val targetIndex = if (fromIndex < currentIdx) currentIdx else (currentIdx + 1).coerceAtMost(controller.mediaItemCount - 1)
+                controller.moveMediaItem(fromIndex, targetIndex)
+                if (fromIndex in queueList.indices) {
+                    val movedSong = queueList.removeAt(fromIndex)
+                    queueList.add(targetIndex.coerceIn(0, queueList.size), movedSong)
+                }
+                currentQueueIndex = controller.currentMediaItemIndex
+                Toast.makeText(context, "Movida a siguiente", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun removeQueueItem(indexToRemove: Int) {
+        mediaController?.let { controller ->
+            if (indexToRemove in 0 until controller.mediaItemCount && indexToRemove != controller.currentMediaItemIndex) {
+                controller.removeMediaItem(indexToRemove)
+                if (indexToRemove in queueList.indices) {
+                    queueList.removeAt(indexToRemove)
+                }
+                currentQueueIndex = controller.currentMediaItemIndex
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        mediaController?.let { controller ->
+            if (controller.isPlaying) {
+                controller.pause()
+                isPlaying = false
+            } else {
+                controller.play()
+                isPlaying = true
+            }
+        }
+    }
+
+    fun skipToNextTrack() {
+        val controller = mediaController ?: return
+        if (controller.hasNextMediaItem()) {
+            controller.seekToNextMediaItem()
+        } else if (pendingYouTubeQueue.isNotEmpty()) {
+            playPendingYouTubeTrack(0)
+        } else if (repeatMode == Player.REPEAT_MODE_ALL && queueList.isNotEmpty()) {
+            controller.seekToDefaultPosition(0)
+            controller.play()
+        }
+    }
+
+    fun skipToPreviousTrack() {
+        val controller = mediaController ?: return
+        if (controller.currentPosition > 3000L || !controller.hasPreviousMediaItem()) {
+            controller.seekTo(0L)
+        } else {
+            controller.seekToPreviousMediaItem()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        mediaController?.seekTo(positionMs)
+    }
+
+    fun toggleShuffle() {
+        val newShuffle = !isShuffleEnabled
+        isShuffleEnabled = newShuffle
+
+        mediaController?.let { controller ->
+            if (pendingYouTubeQueue.isNotEmpty()) {
+                controller.shuffleModeEnabled = false
+                if (newShuffle) {
+                    pendingYouTubeQueue.shuffle()
+                    Toast.makeText(context, "🔀 Playlist barajada", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                controller.shuffleModeEnabled = newShuffle
+            }
+        }
+    }
+
+    fun toggleRepeat() {
+        val newMode = when (repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        repeatMode = newMode
+
+        mediaController?.let { controller ->
+            if (pendingYouTubeQueue.isNotEmpty()) {
+                controller.repeatMode = if (newMode == Player.REPEAT_MODE_ONE) {
+                    Player.REPEAT_MODE_ONE
+                } else {
+                    Player.REPEAT_MODE_OFF
+                }
+            } else {
+                controller.repeatMode = newMode
+            }
+        }
+    }
+
+    // --- ACCIONES DSP ---
+
+    fun updateSpeed(newSpeed: Float) {
+        speed = newSpeed
+        if (isVinylLinked) {
+            pitchSemiTones = (12.0 * log2(newSpeed.toDouble())).toFloat()
+            PlaybackService.rubberBandProcessor?.setPitchSemiTones(pitchSemiTones)
+        }
+        PlaybackService.rubberBandProcessor?.setTempo(newSpeed)
+        persistDspSettings()
+    }
+
+    fun updatePitch(newPitch: Float) {
+        pitchSemiTones = newPitch
+        if (isVinylLinked) {
+            speed = (2.0.pow(newPitch.toDouble() / 12.0)).toFloat().coerceIn(0.5f, 2.0f)
+            PlaybackService.rubberBandProcessor?.setTempo(speed)
+        }
+        PlaybackService.rubberBandProcessor?.setPitchSemiTones(newPitch)
+        persistDspSettings()
+    }
+
+    fun updateReverb(newReverb: Float) {
+        reverbWet = newReverb
+        PlaybackService.rubberBandProcessor?.updateReverb(0.65f, 0.25f, newReverb)
+        persistDspSettings()
+    }
+
+    fun toggleVinylLinked() {
+        isVinylLinked = !isVinylLinked
+        persistDspSettings()
+    }
+
+    fun toggleFormant() {
+        isFormantPreserved = !isFormantPreserved
+        PlaybackService.rubberBandProcessor?.setFormantPreserved(isFormantPreserved)
+        persistDspSettings()
+    }
+
+    fun applyPreset(newSpeed: Float, newPitch: Float, newReverb: Float) {
+        speed = newSpeed
+        pitchSemiTones = newPitch
+        reverbWet = newReverb
+        isVinylLinked = false
+        PlaybackService.rubberBandProcessor?.setTempo(newSpeed)
+        PlaybackService.rubberBandProcessor?.setPitchSemiTones(newPitch)
+        PlaybackService.rubberBandProcessor?.updateReverb(0.65f, 0.25f, newReverb)
+        persistDspSettings()
+    }
+
+    // --- ACCIONES LOOPER A-B ---
+
+    fun setLoopA() {
+        loopA = currentPosition
+    }
+
+    fun setLoopB() {
+        loopB = currentPosition
+        isLoopActive = (loopA != null && currentPosition > loopA!!)
+    }
+
+    fun toggleLoop() {
+        isLoopActive = !isLoopActive
+    }
+
+    fun clearLoop() {
+        loopA = null
+        loopB = null
+        isLoopActive = false
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        mediaController?.removeListener(playerListener)
+        mediaController = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+    }
+
+    // --- ACCIONES DEL TEMPORIZADOR DE APAGADO ---
+
+    fun setSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        val totalSeconds = minutes * 60L
+        sleepTimerRemainingSeconds = totalSeconds
+        isSleepTimerAtEndOfSong = false
+        Toast.makeText(context, "🌙 Apagado en $minutes minutos", Toast.LENGTH_SHORT).show()
+
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = totalSeconds
+            while (remaining > 0 && isActive) {
+                delay(1000L)
+                remaining--
+                sleepTimerRemainingSeconds = remaining
+
+                // Fade-out suave en los últimos 10 segundos
+                if (remaining <= 10L) {
+                    val volumeFraction = (remaining.toFloat() / 10f).coerceIn(0f, 1f)
+                    mediaController?.volume = volumeFraction
+                }
+            }
+
+            if (isActive) {
+                mediaController?.pause()
+                mediaController?.volume = 1.0f // Restaura el volumen para la próxima reproducción
+                cancelSleepTimer()
+                Toast.makeText(context, "🌙 Música pausada por temporizador", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun setSleepTimerEndOfSong() {
+        cancelSleepTimer()
+        isSleepTimerAtEndOfSong = true
+        Toast.makeText(context, "🌙 Se apagará al terminar esta canción", Toast.LENGTH_SHORT).show()
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepTimerRemainingSeconds = null
+        isSleepTimerAtEndOfSong = false
+        mediaController?.volume = 1.0f
+    }
+}

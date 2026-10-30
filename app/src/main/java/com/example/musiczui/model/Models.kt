@@ -9,7 +9,8 @@ data class Song(
     val title: String,
     val artist: String,
     val uri: Uri,
-    val albumArtUri: Uri?
+    val albumArtUri: Uri?,
+    val sourceUrl: String? = null
 )
 
 enum class SortOrder(val label: String) {

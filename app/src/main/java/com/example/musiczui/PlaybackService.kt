@@ -3,36 +3,91 @@ package com.example.musiczui
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.datasource.DefaultDataSource
+import java.io.File
 
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
 
     companion object {
         var rubberBandProcessor: RubberBandAudioProcessor? = null
+        var preAmpProcessor: PreAmpAudioProcessor? = null
+        private var downloadCache: SimpleCache? = null
+
+        var equalizer: Equalizer? = null
+            private set
+        var bassBoost: BassBoost? = null
+            private set
+
+        @Synchronized
+        fun getCache(context: Context): SimpleCache {
+            if (downloadCache == null) {
+                val cacheDir = File(context.cacheDir, "youtube_media_cache")
+                val evictor = LeastRecentlyUsedCacheEvictor(250 * 1024 * 1024L) // 250 MB
+                val databaseProvider = StandaloneDatabaseProvider(context)
+                downloadCache = SimpleCache(cacheDir, evictor, databaseProvider)
+            }
+            return downloadCache!!
+        }
+
+        fun initAudioEffects(audioSessionId: Int) {
+            if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
+            try {
+                equalizer?.release()
+                bassBoost?.release()
+
+                equalizer = Equalizer(0, audioSessionId).apply {
+                    enabled = true
+                }
+                bassBoost = BassBoost(0, audioSessionId).apply {
+                    enabled = true
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("Musiczui", "Fallo al inicializar AudioEffects nativos", e)
+            }
+        }
+
+        fun releaseAudioEffects() {
+            try {
+                equalizer?.release()
+                bassBoost?.release()
+                equalizer = null
+                bassBoost = null
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
 
         rubberBandProcessor = RubberBandAudioProcessor()
+        preAmpProcessor = PreAmpAudioProcessor()
 
-        // 1. Búfer de salida corto (factor 2): cambios de Pitch/Tempo/Reverb casi al instante
+        // 1. Búfer de salida bajo para latencia mínima en DSP
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
             .setPcmBufferMultiplicationFactor(2)
             .build()
 
+        // 2. RenderersFactory único con la cadena DSP (RubberBand -> PreAmp)
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -41,30 +96,34 @@ class PlaybackService : MediaSessionService() {
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
-                    .setAudioProcessors(arrayOf(rubberBandProcessor!!))
+                    .setAudioProcessors(arrayOf(rubberBandProcessor!!, preAmpProcessor!!))
                     .build()
             }
         }
 
-        // 2. Arranque rápido para streaming de YouTube (suena al acumular solo 400ms)
+        // 3. Control de búfer para inicio rápido (400 ms)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // Búfer mínimo que mantiene en segundo plano (15s)
-                50_000, // Búfer máximo a descargar por adelantado (50s)
-                400,    // Empieza a sonar con solo 0.4s descargados (antes era 2.5s)
-                1_000   // Si se corta el internet, reanuda con 1s
+                15_000,
+                50_000,
+                400,
+                1_000
             )
             .build()
 
-        // 1. Configuración HTTP para YouTube (User-Agent de escritorio y timeouts)
+        // 4. Fuente HTTP y Caché de disco para YouTube
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(20_000)
             .setAllowCrossProtocolRedirects(true)
 
-        // 2. Envoltorio híbrido: Lee archivos locales (content://) y usa HTTP para YouTube
-        val hybridDataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(getCache(this))
+            .setUpstreamDataSourceFactory(httpDataSourceFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        val hybridDataSourceFactory = DefaultDataSource.Factory(this, cacheDataSourceFactory)
 
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(hybridDataSourceFactory)
@@ -75,6 +134,16 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                initAudioEffects(audioSessionId)
+            }
+        })
+
+        if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+            initAudioEffects(player.audioSessionId)
+        }
 
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -96,10 +165,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        releaseAudioEffects()
         mediaSession?.player?.release()
         mediaSession?.release()
         mediaSession = null
         rubberBandProcessor = null
+        preAmpProcessor = null
         super.onDestroy()
     }
 }

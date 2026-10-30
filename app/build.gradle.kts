@@ -91,6 +91,10 @@ dependencies {
     implementation("androidx.palette:palette-ktx:1.0.0")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+    implementation("androidx.media3:media3-datasource:1.2.1")
+    implementation("androidx.media3:media3-database:1.2.1")
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
     "playStoreImplementation"("com.google.android.gms:play-services-ads:23.0.0")
 
     // --- SOLO PARA VERSIÓN GITHUB (Extractor de YouTube) ---

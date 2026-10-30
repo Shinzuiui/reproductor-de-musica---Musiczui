@@ -111,7 +111,8 @@ object YouTubeHelper {
                     title = streamInfo.name ?: "Audio de YouTube",
                     artist = streamInfo.uploaderName ?: "YouTube Music",
                     uri = streamAudioUri,
-                    albumArtUri = thumbnailUri
+                    albumArtUri = thumbnailUri,
+                    sourceUrl = youtubeUrl
                 )
 
                 val relatedSongs = if (fetchRelated) {

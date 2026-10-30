@@ -5,16 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import androidx.compose.runtime.Immutable
-
-@Immutable
-data class Song(
-    val id: Long,
-    val title: String,
-    val artist: String,
-    val uri: Uri,
-    val albumArtUri: Uri?
-)
+import com.example.musiczui.model.Song
 
 fun getLocalSongs(context: Context): List<Song> {
     val songs = mutableListOf<Song>()

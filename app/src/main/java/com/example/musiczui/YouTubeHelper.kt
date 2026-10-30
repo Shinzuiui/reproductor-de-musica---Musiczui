@@ -1,5 +1,6 @@
 package com.example.musiczui
 
+import com.example.musiczui.model.*
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -25,44 +26,6 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-data class YouTubeSearchResult(
-    val title: String,
-    val uploader: String,
-    val url: String,
-    val thumbnailUrl: String?,
-    val durationText: String
-)
-
-data class YouTubeArtistResult(
-    val name: String,
-    val url: String,
-    val thumbnailUrl: String?
-)
-
-data class YouTubeAlbumResult(
-    val title: String,
-    val artist: String,
-    val url: String,
-    val thumbnailUrl: String?,
-    val trackCountText: String
-)
-
-data class YouTubeArtistDetails(
-    val songs: List<YouTubeSearchResult>,
-    val albums: List<YouTubeAlbumResult>
-)
-
-data class YouTubeSearchResponse(
-    val artist: YouTubeArtistResult?,
-    val songs: List<YouTubeSearchResult>
-)
-
-data class YouTubePlaylistResult(
-    val title: String,
-    val uploader: String,
-    val bannerUrl: String?,
-    val tracks: List<YouTubeSearchResult>
-)
 
 class OkHttpDownloader : Downloader() {
     private val client = OkHttpClient.Builder()

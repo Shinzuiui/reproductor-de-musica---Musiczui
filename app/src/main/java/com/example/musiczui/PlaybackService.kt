@@ -38,16 +38,6 @@ class PlaybackService : MediaSessionService() {
         var bassBoost: BassBoost? = null
             private set
 
-        @Synchronized
-        fun getCache(context: Context): SimpleCache {
-            if (downloadCache == null) {
-                val cacheDir = File(context.cacheDir, "youtube_media_cache")
-                val evictor = LeastRecentlyUsedCacheEvictor(250 * 1024 * 1024L) // 250 MB
-                val databaseProvider = StandaloneDatabaseProvider(context)
-                downloadCache = SimpleCache(cacheDir, evictor, databaseProvider)
-            }
-            return downloadCache!!
-        }
 
         fun initAudioEffects(audioSessionId: Int) {
             if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
@@ -73,6 +63,34 @@ class PlaybackService : MediaSessionService() {
                 equalizer = null
                 bassBoost = null
             } catch (_: Exception) {}
+        }
+
+        @Synchronized
+        fun getCache(context: Context): SimpleCache {
+            if (downloadCache == null) {
+                val cacheDir = File(context.cacheDir, "youtube_media_cache")
+                val evictor = LeastRecentlyUsedCacheEvictor(250 * 1024 * 1024L) // 250 MB
+                val databaseProvider = StandaloneDatabaseProvider(context)
+                downloadCache = SimpleCache(cacheDir, evictor, databaseProvider)
+            }
+            return downloadCache!!
+        }
+
+        fun getCacheSizeBytes(): Long {
+            return downloadCache?.cacheSpace ?: 0L
+        }
+
+        fun clearCache() {
+            try {
+                downloadCache?.let { cache ->
+                    val keys = cache.keys.toList()
+                    for (key in keys) {
+                        cache.removeResource(key)
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("Musiczui", "Fallo al vaciar SimpleCache", e)
+            }
         }
     }
 

@@ -109,6 +109,7 @@ fun MusicPlayerContainer(
         ) {
             SongListScreen(
                 songs = allSongs,
+                favoriteSongs = viewModel.favoriteSongs,
                 currentPlayingSongId = viewModel.currentSong?.id,
                 onSongSelected = { song, activeQueue ->
                     viewModel.playSongQueue(song, activeQueue, false)
@@ -161,6 +162,8 @@ fun MusicPlayerContainer(
                     isPlaying = viewModel.isPlaying,
                     currentPosition = viewModel.currentPosition,
                     totalDuration = viewModel.totalDuration,
+                    isFavorite = viewModel.isCurrentSongFavorite,            // <-- Conectar estado
+                    onToggleFavorite = { viewModel.toggleFavorite(it) },
                     speed = viewModel.speed,
                     pitchSemiTones = viewModel.pitchSemiTones,
                     reverbWet = viewModel.reverbWet,

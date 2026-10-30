@@ -3,67 +3,61 @@ package com.example.musiczui
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
+import androidx.compose.runtime.Immutable
 
-// 1. Nuestro "modelo" para representar una canción
+@Immutable
 data class Song(
     val id: Long,
-    val uri: Uri,
     val title: String,
     val artist: String,
-    val duration: Long,
+    val uri: Uri,
+    val albumArtUri: Uri?
 )
 
-// 2. Función para obtener las canciones del sistema
 fun getLocalSongs(context: Context): List<Song> {
-    val songList = mutableListOf<Song>()
+    val songs = mutableListOf<Song>()
+    val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+    } else {
+        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    }
 
-    // Definimos qué columnas queremos extraer (equivalente a un SELECT en SQL)
     val projection = arrayOf(
         MediaStore.Audio.Media._ID,
         MediaStore.Audio.Media.TITLE,
         MediaStore.Audio.Media.ARTIST,
-        MediaStore.Audio.Media.DURATION
+        MediaStore.Audio.Media.ALBUM_ID
     )
 
-    // Filtramos para que solo nos devuelva música (equivalente a WHERE)
     val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
 
-    // Ordenamos alfabéticamente por título (equivalente a ORDER BY)
-    val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
-
-    // Ejecutamos la query
     context.contentResolver.query(
-        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+        collection,
         projection,
         selection,
         null,
-        sortOrder
-    )?.use { cursor -> // El 'use' se encarga de cerrar el cursor automáticamente (como el 'with' en Python)
-
-        // Obtenemos los índices de las columnas en el cursor
+        "${MediaStore.Audio.Media.TITLE} ASC"
+    )?.use { cursor ->
         val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
         val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
         val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-        val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+        val albumIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
 
-        // Iteramos fila por fila
+        val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
+
         while (cursor.moveToNext()) {
             val id = cursor.getLong(idColumn)
-            val title = cursor.getString(titleColumn) ?: "Desconocido"
+            val title = cursor.getString(titleColumn) ?: "Sin título"
             val artist = cursor.getString(artistColumn) ?: "Desconocido"
-            val duration = cursor.getLong(durationColumn)
+            val albumId = cursor.getLong(albumIdColumn)
 
-            // Construimos la URI real que ExoPlayer necesitará para reproducir el audio
-            val contentUri: Uri = ContentUris.withAppendedId(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                id
-            )
+            val contentUri = ContentUris.withAppendedId(collection, id)
+            val albumArtUri = ContentUris.withAppendedId(albumArtBaseUri, albumId)
 
-            // Agregamos la canción a nuestra lista
-            songList.add(Song(id, contentUri, title, artist, duration))
+            songs.add(Song(id, title, artist, contentUri, albumArtUri))
         }
     }
-
-    return songList
+    return songs
 }

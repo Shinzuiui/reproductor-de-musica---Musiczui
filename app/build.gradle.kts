@@ -12,11 +12,19 @@ android {
     defaultConfig {
         applicationId = "com.example.musiczui"
         minSdk = 26
-        targetSdk = 37
+        targetSdk = 34
         versionCode = 1
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // --- OPTIMIZACIÓN NDK: Fuerza C++ en modo Release aún en pruebas Debug ---
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DCMAKE_BUILD_TYPE=Release")
+                cppFlags += listOf("-O3", "-ftree-vectorize")
+            }
+        }
     }
 
     buildTypes {
@@ -33,7 +41,30 @@ android {
     buildFeatures {
         compose = true
     }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
+    flavorDimensions += "distribution"
+
+    productFlavors {
+        create("playStore") {
+            dimension = "distribution"
+            // Paquete final: com.example.musiczui.store
+            applicationIdSuffix = ".store"
+            versionNameSuffix = "-store"
+        }
+        create("github") {
+            dimension = "distribution"
+            // Paquete final: com.example.musiczui.full
+            applicationIdSuffix = ".full"
+            versionNameSuffix = "-full"
+        }
+    }
 }
+
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
@@ -52,4 +83,17 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation("androidx.media3:media3-exoplayer:1.2.1")
+    implementation("androidx.media3:media3-session:1.2.1")
+    // Carga fluida de imágenes para Jetpack Compose
+    implementation("io.coil-kt:coil-compose:2.6.0")
+
+    // Extracción de paleta de colores desde carátulas
+    implementation("androidx.palette:palette-ktx:1.0.0")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    "playStoreImplementation"("com.google.android.gms:play-services-ads:23.0.0")
+
+    // --- SOLO PARA VERSIÓN GITHUB (Extractor de YouTube) ---
+    "githubImplementation"("com.github.TeamNewPipe:NewPipeExtractor:dev-SNAPSHOT")
+
 }

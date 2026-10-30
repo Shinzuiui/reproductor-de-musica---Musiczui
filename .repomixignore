@@ -1,0 +1,33 @@
+# Build y cachés de Android / Gradle
+.gradle/
+build/
+**/build/
+.cxx/
+**/.cxx/
+local.properties
+
+# Archivos de entorno y del IDE
+.idea/
+*.iml
+
+# Binarios y librerías compiladas
+*.so
+*.aar
+*.jar
+*.apk
+*.a
+
+# Recursos multimedia y fuentes
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.svg
+*.ttf
+*.otf
+*.mp3
+*.wav
+*.ogg
+
+# Git
+.git/

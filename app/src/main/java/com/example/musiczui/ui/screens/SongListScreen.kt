@@ -1,0 +1,446 @@
+package com.example.musiczui.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.musiczui.model.SearchScope
+import com.example.musiczui.model.Song
+import com.example.musiczui.model.SortOrder
+import com.example.musiczui.model.YouTubeSearchResult
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+@Composable
+fun SongListScreen(
+    songs: List<Song>,
+    currentPlayingSongId: Long?,
+    onSongSelected: (Song, List<Song>) -> Unit,
+    onPlayYouTubeWithQueue: (Song, List<YouTubeSearchResult>) -> Unit,
+    onShufflePlayAll: (List<Song>) -> Unit,
+    onPlayNext: (Song) -> Unit,
+    onAddToQueue: (Song) -> Unit
+) {
+    // 0 = Música Local, 1 = YouTube
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedSort by remember { mutableStateOf(SortOrder.TITLE_ASC) }
+    var selectedScope by remember { mutableStateOf(SearchScope.ALL) }
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+
+    val filteredSongs = remember(searchQuery, songs, selectedSort, selectedScope) {
+        val base = if (searchQuery.isBlank()) {
+            songs
+        } else {
+            songs.filter { song ->
+                when (selectedScope) {
+                    SearchScope.ALL -> song.title.contains(searchQuery, ignoreCase = true) ||
+                            song.artist.contains(searchQuery, ignoreCase = true)
+                    SearchScope.TITLE -> song.title.contains(searchQuery, ignoreCase = true)
+                    SearchScope.ARTIST -> song.artist.contains(searchQuery, ignoreCase = true)
+                }
+            }
+        }
+
+        when (selectedSort) {
+            SortOrder.TITLE_ASC -> base.sortedBy { it.title.lowercase() }
+            SortOrder.TITLE_DESC -> base.sortedByDescending { it.title.lowercase() }
+            SortOrder.ARTIST -> base.sortedBy { it.artist.lowercase() }
+            SortOrder.RECENT -> base.sortedByDescending { it.id }
+        }
+    }
+
+    var isDraggingScrollbar by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var trackHeightPx by remember { mutableFloatStateOf(1f) }
+
+    val totalItems = filteredSongs.size
+    val currentScrollFraction = if (isDraggingScrollbar) {
+        dragFraction
+    } else if (totalItems > 1) {
+        (listState.firstVisibleItemIndex.toFloat() / (totalItems - 1).toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    val currentBubbleChar = remember(currentScrollFraction, filteredSongs, selectedSort) {
+        if (filteredSongs.isEmpty()) ""
+        else {
+            val idx = (currentScrollFraction * (filteredSongs.size - 1)).roundToInt()
+                .coerceIn(0, filteredSongs.lastIndex)
+            val targetSong = filteredSongs[idx]
+            val referenceText = if (selectedSort == SortOrder.ARTIST) targetSong.artist else targetSong.title
+            val firstChar = referenceText.trim().firstOrNull()?.uppercaseChar() ?: '#'
+            if (firstChar.isLetter()) firstChar.toString() else "#"
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.primary
+        ) {
+            Tab(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                text = { Text("📁 Local (${songs.size})", fontWeight = FontWeight.SemiBold) }
+            )
+            Tab(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1 },
+                text = { Text("🔴 YouTube", fontWeight = FontWeight.SemiBold) }
+            )
+        }
+
+        if (selectedTab == 1) {
+            YouTubeSearchTab(
+                onPlayYouTubeWithQueue = onPlayYouTubeWithQueue,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue
+            )
+        } else {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                placeholder = { Text("Buscar por ${selectedScope.label.lowercase()}...") },
+                leadingIcon = { Text("🔍", fontSize = 16.sp, modifier = Modifier.padding(start = 6.dp)) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Text("✕", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp)
+            )
+
+            AnimatedVisibility(visible = searchQuery.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Buscar en:", style = MaterialTheme.typography.labelSmall)
+                    SearchScope.entries.forEach { scope ->
+                        FilterChip(
+                            selected = selectedScope == scope,
+                            onClick = { selectedScope = scope },
+                            label = { Text(scope.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AssistChip(
+                    onClick = { onShufflePlayAll(filteredSongs) },
+                    label = { Text("🎲 Aleatorio (${filteredSongs.size})", fontWeight = FontWeight.SemiBold) }
+                )
+
+                SortOrder.entries.forEach { sortOption ->
+                    FilterChip(
+                        selected = selectedSort == sortOption,
+                        onClick = {
+                            selectedSort = sortOption
+                            coroutineScope.launch { listState.scrollToItem(0) }
+                        },
+                        label = { Text(sortOption.label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 28.dp,
+                        top = 2.dp,
+                        bottom = 94.dp
+                    )
+                ) {
+                    itemsIndexed(
+                        items = filteredSongs,
+                        key = { index, song -> "${song.id}_$index" }
+                    ) { _, song ->
+                        val isCurrentlyPlaying = song.id == currentPlayingSongId
+                        var menuExpanded by remember { mutableStateOf(false) }
+
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .clickable { onSongSelected(song, filteredSongs) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isCurrentlyPlaying)
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                else
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AsyncImage(
+                                        model = song.albumArtUri,
+                                        contentDescription = null,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                    Text(if (isCurrentlyPlaying) "🔊" else "🎵", style = MaterialTheme.typography.titleMedium)
+                                }
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = song.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = if (isCurrentlyPlaying) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isCurrentlyPlaying)
+                                            MaterialTheme.colorScheme.primary
+                                        else
+                                            MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = song.artist,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Box {
+                                    IconButton(onClick = { menuExpanded = true }) {
+                                        Icon(
+                                            imageVector = Icons.Default.MoreVert,
+                                            contentDescription = "Opciones de cola"
+                                        )
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = menuExpanded,
+                                        onDismissRequest = { menuExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("⏭ Reproducir a continuación") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onPlayNext(song)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("➕ Agregar al final de la cola") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onAddToQueue(song)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (filteredSongs.size > 8) {
+                    val thumbSizeDp = 42.dp
+                    val density = LocalDensity.current
+                    val thumbSizePx = with(density) { thumbSizeDp.toPx() }
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .padding(top = 8.dp, bottom = 96.dp, end = 2.dp)
+                            .width(26.dp)
+                            .onGloballyPositioned { coordinates ->
+                                trackHeightPx = coordinates.size.height.toFloat().coerceAtLeast(1f)
+                            }
+                            .pointerInput(filteredSongs.size) {
+                                detectTapGestures { offset ->
+                                    val fraction = (offset.y / trackHeightPx).coerceIn(0f, 1f)
+                                    dragFraction = fraction
+                                    val targetIndex = (fraction * (filteredSongs.size - 1)).roundToInt()
+                                        .coerceIn(0, filteredSongs.lastIndex)
+                                    coroutineScope.launch {
+                                        listState.scrollToItem(targetIndex)
+                                    }
+                                }
+                            }
+                            .pointerInput(filteredSongs.size) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { offset ->
+                                        isDraggingScrollbar = true
+                                        val fraction = (offset.y / trackHeightPx).coerceIn(0f, 1f)
+                                        dragFraction = fraction
+                                        val targetIndex = (fraction * (filteredSongs.size - 1)).roundToInt()
+                                            .coerceIn(0, filteredSongs.lastIndex)
+                                        coroutineScope.launch {
+                                            listState.scrollToItem(targetIndex)
+                                        }
+                                    },
+                                    onVerticalDrag = { change, _ ->
+                                        change.consume()
+                                        val fraction = (change.position.y / trackHeightPx).coerceIn(0f, 1f)
+                                        dragFraction = fraction
+                                        val targetIndex = (fraction * (filteredSongs.size - 1)).roundToInt()
+                                            .coerceIn(0, filteredSongs.lastIndex)
+                                        coroutineScope.launch {
+                                            listState.scrollToItem(targetIndex)
+                                        }
+                                    },
+                                    onDragEnd = { isDraggingScrollbar = false },
+                                    onDragCancel = { isDraggingScrollbar = false }
+                                )
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f))
+                        )
+
+                        val maxOffsetPx = (trackHeightPx - thumbSizePx).coerceAtLeast(0f)
+                        val thumbOffsetY = (currentScrollFraction * maxOffsetPx).roundToInt()
+
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(x = 0, y = thumbOffsetY) }
+                                .align(Alignment.TopCenter)
+                                .width(if (isDraggingScrollbar) 12.dp else 8.dp)
+                                .height(thumbSizeDp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (isDraggingScrollbar)
+                                        MaterialTheme.colorScheme.primary
+                                    else
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                )
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isDraggingScrollbar && currentBubbleChar.isNotEmpty(),
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .size(84.dp)
+                                .shadow(12.dp, CircleShape),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = currentBubbleChar,
+                                    style = MaterialTheme.typography.displayMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

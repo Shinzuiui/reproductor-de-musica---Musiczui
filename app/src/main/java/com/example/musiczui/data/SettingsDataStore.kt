@@ -169,8 +169,8 @@ class SettingsDataStore(private val context: Context) {
                         title = obj.getString("title"),
                         uploader = obj.getString("uploader"),
                         url = obj.getString("url"),
-                        thumbnailUrl = obj.getString("thumbnailUrl"),
-                        durationSeconds = obj.optLong("durationSeconds", 0L)
+                        thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                        durationText = obj.optString("durationText", "")
                     )
                 )
             }
@@ -268,8 +268,8 @@ class SettingsDataStore(private val context: Context) {
                     put("title", yt.title)
                     put("uploader", yt.uploader)
                     put("url", yt.url)
-                    put("thumbnailUrl", yt.thumbnailUrl)
-                    put("durationSeconds", yt.durationSeconds)
+                    put("thumbnailUrl", yt.thumbnailUrl ?: "")
+                    put("durationText", yt.durationText)
                 }
                 pendingArray.put(obj)
             }

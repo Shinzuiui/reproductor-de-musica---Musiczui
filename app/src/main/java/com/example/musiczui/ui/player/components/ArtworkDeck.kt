@@ -1,8 +1,14 @@
 package com.example.musiczui.ui.player.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +38,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +51,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +62,9 @@ import com.example.musiczui.model.Song
 import com.example.musiczui.ui.theme.AmberStudio
 import com.example.musiczui.ui.theme.CoralPink
 import com.example.musiczui.ui.theme.CyanNeon
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun ArtworkDeck(
@@ -56,11 +72,28 @@ fun ArtworkDeck(
     isPlaying: Boolean,
     isFavorite: Boolean,
     dominantColor: Color,
+    currentPosition: Long = 0L,
+    totalDuration: Long = 0L,
+    onSeek: (Long) -> Unit = {},
     onToggleFavorite: (Song) -> Unit,
     onApplyPreset: (Float, Float, Float) -> Unit,
     onOpenDspStudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val currentPosState by rememberUpdatedState(currentPosition)
+    val durationState by rememberUpdatedState(totalDuration)
+    val onSeekState by rememberUpdatedState(onSeek)
+
+    val coroutineScope = rememberCoroutineScope()
+    var seekJob by remember { mutableStateOf<Job?>(null) }
+    var seekSide by remember { mutableStateOf<String?>(null) }
+    var tapStreak by remember { mutableIntStateOf(0) }
+    var accumulatedSeconds by remember { mutableIntStateOf(0) }
+    var showSeekRipple by remember { mutableStateOf(false) }
+    var baseSeekPosition by remember { mutableStateOf<Long?>(null) }
+    var lastTapTime by remember { mutableStateOf(0L) }
+    var lastTapSide by remember { mutableStateOf<String?>(null) }
+
     val coverScale by animateFloatAsState(
         targetValue = if (isPlaying) 1.0f else 0.90f,
         animationSpec = tween(durationMillis = 350),
@@ -86,18 +119,84 @@ fun ArtworkDeck(
                 modifier = Modifier
                     .fillMaxSize(0.92f)
                     .shadow(32.dp, RoundedCornerShape(28.dp), ambientColor = dominantColor, spotColor = dominantColor)
-                    .background(dominantColor.copy(alpha = 0.25f), RoundedCornerShape(28.dp))
+                .background(dominantColor.copy(alpha = 0.25f), RoundedCornerShape(28.dp))
             )
 
-            // Carátula principal
+            // Carátula principal con soporte para doble toque de salto
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(24.dp)),
+                    .clip(RoundedCornerShape(24.dp))
+                    .pointerInput(song.id) {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                val isLeft = offset.x < size.width / 2f
+                                val side = if (isLeft) "left" else "right"
+                                val now = System.currentTimeMillis()
+
+                                val isRippleActive = showSeekRipple && seekSide == side
+                                val isDoubleTap = !showSeekRipple && lastTapSide == side && (now - lastTapTime) <= 400L
+
+                                if (isRippleActive || isDoubleTap) {
+                                    seekJob?.cancel()
+
+                                    val base = if (isRippleActive && baseSeekPosition != null) {
+                                        tapStreak++
+                                        baseSeekPosition!!
+                                    } else {
+                                        seekSide = side
+                                        tapStreak = 1
+                                        val current = currentPosState
+                                        baseSeekPosition = current
+                                        current
+                                    }
+
+                                    val sec = when (tapStreak) {
+                                        1 -> 5
+                                        2 -> 10
+                                        3 -> 20
+                                        else -> 20 + (tapStreak - 3) * 10
+                                    }
+
+                                    accumulatedSeconds = if (isLeft) -sec else sec
+                                    showSeekRipple = true
+                                    lastTapTime = now
+                                    lastTapSide = side
+
+                                    val total = durationState
+                                    val maxDuration = if (total > 0L) total else Long.MAX_VALUE
+                                    val targetMs = (base + accumulatedSeconds * 1000L).coerceIn(0L, maxDuration)
+                                    onSeekState(targetMs)
+
+                                    seekJob = coroutineScope.launch {
+                                        delay(850L)
+                                        showSeekRipple = false
+                                        accumulatedSeconds = 0
+                                        tapStreak = 0
+                                        seekSide = null
+                                        baseSeekPosition = null
+                                        lastTapTime = 0L
+                                        lastTapSide = null
+                                    }
+                                } else {
+                                    if (showSeekRipple) {
+                                        seekJob?.cancel()
+                                        showSeekRipple = false
+                                        accumulatedSeconds = 0
+                                        tapStreak = 0
+                                        seekSide = null
+                                        baseSeekPosition = null
+                                    }
+                                    lastTapTime = now
+                                    lastTapSide = side
+                                }
+                            }
+                        )
+                    },
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("🎵", fontSize = 48.sp)
                     AsyncImage(
                         model = song.albumArtUri,
@@ -105,6 +204,52 @@ fun ArtworkDeck(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
+
+                    // Overlay animado de salto estilo YouTube Music
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSeekRipple,
+                        enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                        exit = fadeOut() + scaleOut(targetScale = 1.05f),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        val isLeft = seekSide == "left"
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = if (isLeft) listOf(
+                                            Color.Black.copy(alpha = 0.70f),
+                                            Color.Black.copy(alpha = 0.30f),
+                                            Color.Transparent
+                                        ) else listOf(
+                                            Color.Transparent,
+                                            Color.Black.copy(alpha = 0.30f),
+                                            Color.Black.copy(alpha = 0.70f)
+                                        )
+                                    )
+                                ),
+                            contentAlignment = if (isLeft) Alignment.CenterStart else Alignment.CenterEnd
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = if (isLeft) "⏪" else "⏩",
+                                    fontSize = 28.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (isLeft) "$accumulatedSeconds s" else "+$accumulatedSeconds s",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

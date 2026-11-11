@@ -68,11 +68,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.SearchScope
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.SortOrder
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.theme.CyanNeon
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.runtime.LaunchedEffect
@@ -86,10 +88,24 @@ fun SongListScreen(
     onPlayYouTubeWithQueue: (Song, List<YouTubeSearchResult>) -> Unit,
     onShufflePlayAll: (List<Song>) -> Unit,
     onPlayNext: (Song) -> Unit,
-    onAddToQueue: (Song) -> Unit
+    onAddToQueue: (Song) -> Unit,
+    playlists: List<Playlist> = emptyList(),
+    onCreatePlaylist: (String) -> Unit = {},
+    onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
+    onDeletePlaylist: (String) -> Unit = {},
+    onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
+    onRemoveSongFromPlaylist: (String, Long) -> Unit = { _, _ -> },
+    onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit = { _, _ -> },
+    recentYouTubeSongs: List<YouTubeSearchResult> = emptyList(),
+    cacheMaxMb: Int = 500,
+    cacheUsedMb: Float = 0f,
+    onSetCacheMaxMb: (Int) -> Unit = {},
+    onClearCache: () -> Unit = {},
+    onClearRecentSongs: () -> Unit = {}
 ) {
-    // 0 = Local, 1 = YouTube, 2 = Favoritos
+    // 0 = Local, 1 = YouTube, 2 = Favoritos, 3 = Playlists
     var selectedTab by remember { mutableIntStateOf(0) }
+    var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedSort by remember { mutableStateOf(SortOrder.TITLE_ASC) }
@@ -177,13 +193,50 @@ fun SongListScreen(
                 onClick = { selectedTab = 2 },
                 text = { Text("❤️ Favoritos (${favoriteSongs.size})", fontWeight = FontWeight.SemiBold) }
             )
+            Tab(
+                selected = selectedTab == 3,
+                onClick = { selectedTab = 3 },
+                text = { Text("📑 Playlists (${playlists.size})", fontWeight = FontWeight.SemiBold) }
+            )
         }
 
         if (selectedTab == 1) {
             YouTubeSearchTab(
                 onPlayYouTubeWithQueue = onPlayYouTubeWithQueue,
                 onPlayNext = onPlayNext,
-                onAddToQueue = onAddToQueue
+                onAddToQueue = onAddToQueue,
+                recentSongs = recentYouTubeSongs,
+                cacheMaxMb = cacheMaxMb,
+                cacheUsedMb = cacheUsedMb,
+                onSetCacheMaxMb = onSetCacheMaxMb,
+                onClearCache = onClearCache,
+                onClearRecentSongs = onClearRecentSongs,
+                favoriteSongs = favoriteSongs,
+                playlists = playlists,
+                onAddSongToPlaylist = onAddSongToPlaylist,
+                onCreatePlaylistAndAdd = { name, s ->
+                    onCreatePlaylist(name)
+                    coroutineScope.launch {
+                        delay(120L)
+                        playlists.firstOrNull { it.name == name }?.let {
+                            onAddSongToPlaylist(it.id, s)
+                        }
+                    }
+                }
+            )
+        } else if (selectedTab == 3) {
+            PlaylistTabScreen(
+                playlists = playlists,
+                currentPlayingSongId = currentPlayingSongId,
+                onSongSelected = onSongSelected,
+                onShufflePlayAll = onShufflePlayAll,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue,
+                onCreatePlaylist = onCreatePlaylist,
+                onRenamePlaylist = onRenamePlaylist,
+                onDeletePlaylist = onDeletePlaylist,
+                onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
+                onImportYouTubePlaylist = onImportYouTubePlaylist
             )
         } else if (selectedTab == 2 && favoriteSongs.isEmpty()) {
             // Pantalla limpia cuando la pestaña Favoritos está vacía
@@ -387,6 +440,13 @@ fun SongListScreen(
                                                 onAddToQueue(song)
                                             }
                                         )
+                                        DropdownMenuItem(
+                                            text = { Text("📑 Agregar a playlist") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                songToAddToPlaylist = song
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -500,5 +560,23 @@ fun SongListScreen(
                 }
             }
         }
+    }
+
+    if (songToAddToPlaylist != null) {
+        AddToPlaylistDialog(
+            song = songToAddToPlaylist!!,
+            playlists = playlists,
+            onDismiss = { songToAddToPlaylist = null },
+            onAddToPlaylist = onAddSongToPlaylist,
+            onCreatePlaylistAndAdd = { name, s ->
+                onCreatePlaylist(name)
+                coroutineScope.launch {
+                    delay(120L)
+                    playlists.firstOrNull { it.name == name }?.let {
+                        onAddSongToPlaylist(it.id, s)
+                    }
+                }
+            }
+        )
     }
 }

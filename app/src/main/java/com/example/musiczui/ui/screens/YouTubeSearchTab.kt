@@ -24,12 +24,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.musiczui.YouTubeHelper
+import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
@@ -67,10 +70,23 @@ import kotlinx.coroutines.launch
 fun YouTubeSearchTab(
     onPlayYouTubeWithQueue: (Song, List<YouTubeSearchResult>) -> Unit,
     onPlayNext: (Song) -> Unit,
-    onAddToQueue: (Song) -> Unit
+    onAddToQueue: (Song) -> Unit,
+    recentSongs: List<YouTubeSearchResult> = emptyList(),
+    cacheMaxMb: Int = 500,
+    cacheUsedMb: Float = 0f,
+    onSetCacheMaxMb: (Int) -> Unit = {},
+    onClearCache: () -> Unit = {},
+    onClearRecentSongs: () -> Unit = {},
+    favoriteSongs: List<Song> = emptyList(),
+    playlists: List<Playlist> = emptyList(),
+    onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
+    onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+
+    var showCacheDialog by remember { mutableStateOf(false) }
+    var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
 
     var ytQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
@@ -96,6 +112,27 @@ fun YouTubeSearchTab(
     var viewingAlbum by remember { mutableStateOf<YouTubeAlbumResult?>(null) }
     var albumTracks by remember { mutableStateOf(emptyList<YouTubeSearchResult>()) }
     var isLoadingAlbumTracks by remember { mutableStateOf(false) }
+
+    val recommendedGenres = remember {
+        listOf(
+            "🔥 Hits del Momento",
+            "🎧 Lo-Fi Beats",
+            "🎸 Rock Clásico",
+            "🌃 Synthwave Retrowave",
+            "🌴 Reggaeton Urbano",
+            "☕ Acústico & Chill",
+            "⚡ EDM & Dance",
+            "🎹 Jazz & Soul",
+            "🎌 Anime OST"
+        )
+    }
+
+    val favoriteArtists = remember(favoriteSongs) {
+        favoriteSongs.map { it.artist }
+            .filter { it.isNotBlank() && it != "Varios" && it != "Desconocido" }
+            .distinct()
+            .take(6)
+    }
 
     val performSearchOrExtract: () -> Unit = {
         val cleanInput = ytQuery.trim()
@@ -170,6 +207,12 @@ fun YouTubeSearchTab(
                     Toast.makeText(context, "Error al extraer: ${err.message}", Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    val extractAndAddToPlaylist: (YouTubeSearchResult) -> Unit = { item ->
+        extractAndAction(item) { song ->
+            songToAddToPlaylist = song
         }
     }
 
@@ -373,6 +416,13 @@ fun YouTubeSearchTab(
                                         onClick = {
                                             menuExpanded = false
                                             extractAndAction(item, onAddToQueue)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("📑 Agregar a playlist") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            extractAndAddToPlaylist(item)
                                         }
                                     )
                                 }
@@ -681,6 +731,13 @@ fun YouTubeSearchTab(
                                                 extractAndAction(item, onAddToQueue)
                                             }
                                         )
+                                        DropdownMenuItem(
+                                            text = { Text("📑 Agregar a playlist") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                extractAndAddToPlaylist(item)
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -714,15 +771,24 @@ fun YouTubeSearchTab(
                     shape = RoundedCornerShape(16.dp)
                 )
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Button(
                     onClick = performSearchOrExtract,
                     enabled = ytQuery.isNotBlank() && !isSearching && !isExtractingStream,
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
                 ) {
                     Text("Buscar")
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                IconButton(
+                    onClick = { showCacheDialog = true },
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Text("💾", fontSize = 20.sp)
                 }
             }
 
@@ -735,17 +801,211 @@ fun YouTubeSearchTab(
             }
 
             if (searchResults.isEmpty() && foundArtist == null && !isSearching) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 96.dp)
                 ) {
-                    Text(
-                        text = "Busca un artista, grupo, canción o pega un enlace de YouTube Music.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    // 1. Escuchadas recientemente en YouTube
+                    if (recentSongs.isNotEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "🕒 Escuchadas recientemente",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                TextButton(onClick = onClearRecentSongs) {
+                                    Text("Borrar", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(recentSongs) { songItem ->
+                                    Card(
+                                        modifier = Modifier
+                                            .width(135.dp)
+                                            .clickable(enabled = !isExtractingStream) {
+                                                isExtractingStream = true
+                                                Toast.makeText(context, "Cargando audio...", Toast.LENGTH_SHORT).show()
+                                                coroutineScope.launch {
+                                                    val res = YouTubeHelper.extractSongFromUrl(songItem.url, fetchRelated = true)
+                                                    isExtractingStream = false
+                                                    res.onSuccess { (song, related) ->
+                                                        onPlayYouTubeWithQueue(song, related)
+                                                    }.onFailure { err ->
+                                                        Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                        )
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(119.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                AsyncImage(
+                                                    model = songItem.thumbnailUrl,
+                                                    contentDescription = songItem.title,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Crop
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(4.dp)
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.65f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text("▶", color = Color.White, fontSize = 11.sp)
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = songItem.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = songItem.uploader,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Recomendaciones de géneros populares
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = "✨ Recomendado para explorar",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Toca cualquier categoría para buscar al instante:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    item {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(recommendedGenres) { genre ->
+                                AssistChip(
+                                    onClick = {
+                                        val clean = genre.substringAfter(" ")
+                                        ytQuery = clean
+                                        performSearchOrExtract()
+                                    },
+                                    label = { Text(genre, fontWeight = FontWeight.SemiBold) },
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Recomendaciones basadas en artistas favoritos
+                    if (favoriteArtists.isNotEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
+                            ) {
+                                Text(
+                                    text = "🎤 Según tus artistas favoritos",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(favoriteArtists) { artist ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            ytQuery = artist
+                                            performSearchOrExtract()
+                                        },
+                                        label = { Text("🎵 $artist", fontWeight = FontWeight.SemiBold) },
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Tarjeta informativa de YouTube Music
+                    item {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("💡", fontSize = 20.sp)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "YouTube Music Studio",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Reproduce música en streaming de alta calidad sin anuncios, con procesamiento C++ NEON a 32 bits y almacenamiento en caché inteligente ampliable.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -926,6 +1186,13 @@ fun YouTubeSearchTab(
                                                 extractAndAction(item, onAddToQueue)
                                             }
                                         )
+                                        DropdownMenuItem(
+                                            text = { Text("📑 Agregar a playlist") },
+                                            onClick = {
+                                                menuExpanded = false
+                                                extractAndAddToPlaylist(item)
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -934,5 +1201,25 @@ fun YouTubeSearchTab(
                 }
             }
         }
+    }
+
+    if (showCacheDialog) {
+        CacheSettingsDialog(
+            cacheMaxMb = cacheMaxMb,
+            cacheUsedMb = cacheUsedMb,
+            onSetCacheMaxMb = onSetCacheMaxMb,
+            onClearCache = onClearCache,
+            onDismiss = { showCacheDialog = false }
+        )
+    }
+
+    if (songToAddToPlaylist != null) {
+        AddToPlaylistDialog(
+            song = songToAddToPlaylist!!,
+            playlists = playlists,
+            onDismiss = { songToAddToPlaylist = null },
+            onAddToPlaylist = onAddSongToPlaylist,
+            onCreatePlaylistAndAdd = onCreatePlaylistAndAdd
+        )
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
 import kotlinx.coroutines.flow.Flow
@@ -65,6 +66,15 @@ class SettingsDataStore(private val context: Context) {
         val KEY_QUEUE_JSON = stringPreferencesKey("player_queue_json")
         val KEY_QUEUE_INDEX = intPreferencesKey("player_queue_index")
         val KEY_PENDING_YT_QUEUE_JSON = stringPreferencesKey("pending_youtube_queue_json")
+
+        // Cache Configuration Key
+        val KEY_CACHE_MAX_MB = intPreferencesKey("cache_max_mb")
+
+        // Recent YouTube Songs Key (JSON Array)
+        val KEY_RECENT_YT_SONGS_JSON = stringPreferencesKey("recent_yt_songs_json")
+
+        // Playlists Key (JSON Array)
+        val KEY_PLAYLISTS_JSON = stringPreferencesKey("user_playlists_json")
     }
 
     val dspSettingsFlow: Flow<DspSettings> = context.dataStore.data.map { prefs ->
@@ -178,6 +188,68 @@ class SettingsDataStore(private val context: Context) {
         list
     }
 
+    val cacheMaxMbFlow: Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[KEY_CACHE_MAX_MB] ?: 500
+    }
+
+    val recentYouTubeSongsFlow: Flow<List<YouTubeSearchResult>> = context.dataStore.data.map { prefs ->
+        val rawJson = prefs[KEY_RECENT_YT_SONGS_JSON] ?: ""
+        if (rawJson.isBlank()) return@map emptyList<YouTubeSearchResult>()
+        val list = mutableListOf<YouTubeSearchResult>()
+        try {
+            val jsonArray = JSONArray(rawJson)
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    YouTubeSearchResult(
+                        title = obj.getString("title"),
+                        uploader = obj.getString("uploader"),
+                        url = obj.getString("url"),
+                        thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                        durationText = obj.optString("durationText", "")
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        list
+    }
+
+    val playlistsFlow: Flow<List<Playlist>> = context.dataStore.data.map { prefs ->
+        val rawJson = prefs[KEY_PLAYLISTS_JSON] ?: ""
+        if (rawJson.isBlank()) return@map emptyList<Playlist>()
+        val list = mutableListOf<Playlist>()
+        try {
+            val jsonArray = JSONArray(rawJson)
+            for (i in 0 until jsonArray.length()) {
+                val pObj = jsonArray.getJSONObject(i)
+                val songsArray = pObj.optJSONArray("songs") ?: JSONArray()
+                val songs = mutableListOf<Song>()
+                for (j in 0 until songsArray.length()) {
+                    val sObj = songsArray.getJSONObject(j)
+                    songs.add(
+                        Song(
+                            id = sObj.getLong("id"),
+                            title = sObj.getString("title"),
+                            artist = sObj.getString("artist"),
+                            uri = Uri.parse(sObj.getString("uri")),
+                            albumArtUri = sObj.optString("albumArtUri").takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
+                            sourceUrl = sObj.optString("sourceUrl").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+                list.add(
+                    Playlist(
+                        id = pObj.getString("id"),
+                        name = pObj.getString("name"),
+                        songs = songs,
+                        createdAt = pObj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        list
+    }
+
     suspend fun saveDspSettings(speed: Float, pitch: Float, reverb: Float, vinyl: Boolean, formant: Boolean, transientMode: Int = 1) {
         context.dataStore.edit { prefs ->
             prefs[KEY_SPEED] = speed
@@ -277,6 +349,89 @@ class SettingsDataStore(private val context: Context) {
             prefs[KEY_QUEUE_JSON] = queueArray.toString()
             prefs[KEY_QUEUE_INDEX] = index
             prefs[KEY_PENDING_YT_QUEUE_JSON] = pendingArray.toString()
+        }
+    }
+
+    suspend fun saveCacheMaxMb(mb: Int) {
+        try {
+            val sp = context.getSharedPreferences("user_settings_cache", Context.MODE_PRIVATE)
+            sp.edit().putInt("cache_max_mb", mb).apply()
+        } catch (_: Exception) {}
+        context.dataStore.edit { prefs ->
+            prefs[KEY_CACHE_MAX_MB] = mb
+        }
+    }
+
+    suspend fun addRecentYouTubeSong(item: YouTubeSearchResult) {
+        context.dataStore.edit { prefs ->
+            val raw = prefs[KEY_RECENT_YT_SONGS_JSON] ?: "[]"
+            val currentList = mutableListOf<YouTubeSearchResult>()
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    currentList.add(
+                        YouTubeSearchResult(
+                            title = obj.getString("title"),
+                            uploader = obj.getString("uploader"),
+                            url = obj.getString("url"),
+                            thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                            durationText = obj.optString("durationText", "")
+                        )
+                    )
+                }
+            } catch (_: Exception) {}
+
+            currentList.removeAll { it.url == item.url }
+            currentList.add(0, item)
+            val trimmed = currentList.take(30)
+
+            val newArr = JSONArray()
+            for (yt in trimmed) {
+                val obj = JSONObject().apply {
+                    put("title", yt.title)
+                    put("uploader", yt.uploader)
+                    put("url", yt.url)
+                    put("thumbnailUrl", yt.thumbnailUrl ?: "")
+                    put("durationText", yt.durationText)
+                }
+                newArr.put(obj)
+            }
+            prefs[KEY_RECENT_YT_SONGS_JSON] = newArr.toString()
+        }
+    }
+
+    suspend fun clearRecentYouTubeSongs() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(KEY_RECENT_YT_SONGS_JSON)
+        }
+    }
+
+    suspend fun savePlaylists(playlists: List<Playlist>) {
+        context.dataStore.edit { prefs ->
+            val pArray = JSONArray()
+            for (p in playlists) {
+                val pObj = JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("createdAt", p.createdAt)
+                    val sArray = JSONArray()
+                    for (song in p.songs) {
+                        val sObj = JSONObject().apply {
+                            put("id", song.id)
+                            put("title", song.title)
+                            put("artist", song.artist)
+                            put("uri", song.uri.toString())
+                            put("albumArtUri", song.albumArtUri?.toString() ?: "")
+                            put("sourceUrl", song.sourceUrl ?: "")
+                        }
+                        sArray.put(sObj)
+                    }
+                    put("songs", sArray)
+                }
+                pArray.put(pObj)
+            }
+            prefs[KEY_PLAYLISTS_JSON] = pArray.toString()
         }
     }
 }

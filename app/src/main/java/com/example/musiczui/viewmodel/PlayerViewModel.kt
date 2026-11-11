@@ -24,6 +24,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.HttpDataSource
 import com.example.musiczui.PlaybackService
 import com.example.musiczui.YouTubeHelper
+import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.util.toMediaItem
@@ -150,6 +151,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     var cacheSizeFormatted by mutableStateOf("0.0 MB")
         private set
 
+    var cacheMaxMb by mutableIntStateOf(500)
+        private set
+
+    var cacheUsedMb by mutableFloatStateOf(0f)
+        private set
+
+    // --- RECIENTES DE YOUTUBE ---
+    val recentYouTubeSongs = mutableStateListOf<YouTubeSearchResult>()
+
+    // --- PLAYLISTS LOCALES ---
+    val playlists = mutableStateListOf<Playlist>()
+
     private var lastSavedTickerSec = 0L
 
 
@@ -231,6 +244,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     currentSong = found
                     isCurrentSongFavorite = favoriteSongs.any { it.id == found.id }
                     clearLoop()
+                    found.sourceUrl?.let { url ->
+                        recordRecentYouTubeSong(
+                            YouTubeSearchResult(
+                                title = found.title,
+                                uploader = found.artist,
+                                url = url,
+                                thumbnailUrl = found.albumArtUri?.toString(),
+                                durationText = ""
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -264,6 +288,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         connectMediaController()
         startProgressTicker()
         observeFavorites()
+        observePlaylists()
+        observeRecentYouTubeSongs()
+        observeCacheSettings()
         restoreLastSession()
         refreshCacheSize()
         viewModelScope.launch {
@@ -544,6 +571,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // --- ACCIONES DE REPRODUCCIÓN Y COLA ---
 
     fun playSongQueue(selectedSong: Song, queue: List<Song>, shuffleStart: Boolean = false) {
+        val isPendingStream = selectedSong.sourceUrl != null &&
+                !selectedSong.uri.toString().contains("googlevideo.com") &&
+                !selectedSong.uri.scheme.equals("content", ignoreCase = true) &&
+                !selectedSong.uri.scheme.equals("file", ignoreCase = true)
+
+        if (isPendingStream) {
+            Toast.makeText(context, "Cargando audio de YouTube...", Toast.LENGTH_SHORT).show()
+            viewModelScope.launch {
+                val res = YouTubeHelper.extractSongFromUrl(selectedSong.sourceUrl!!, fetchRelated = false)
+                res.onSuccess { (extractedSong, _) ->
+                    val resolvedSong = selectedSong.copy(uri = extractedSong.uri)
+                    val updatedQueue = queue.map { if (it.id == selectedSong.id) resolvedSong else it }
+                    playSongQueueInternal(resolvedSong, updatedQueue, shuffleStart)
+                }.onFailure { err ->
+                    Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
+        playSongQueueInternal(selectedSong, queue, shuffleStart)
+    }
+
+    private fun playSongQueueInternal(selectedSong: Song, queue: List<Song>, shuffleStart: Boolean = false) {
         currentSong = selectedSong
         clearLoop()
 
@@ -577,12 +627,35 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         isCurrentSongFavorite = favoriteSongs.any { it.id == selectedSong.id }
+
+        selectedSong.sourceUrl?.let { url ->
+            recordRecentYouTubeSong(
+                YouTubeSearchResult(
+                    title = selectedSong.title,
+                    uploader = selectedSong.artist,
+                    url = url,
+                    thumbnailUrl = selectedSong.albumArtUri?.toString(),
+                    durationText = ""
+                )
+            )
+        }
     }
 
     fun playYouTubeWithQueue(firstSong: Song, pendingTracks: List<YouTubeSearchResult>) {
         pendingYouTubeQueue.clear()
         pendingYouTubeQueue.addAll(pendingTracks)
         playSongQueue(firstSong, listOf(firstSong), false)
+        firstSong.sourceUrl?.let { url ->
+            recordRecentYouTubeSong(
+                YouTubeSearchResult(
+                    title = firstSong.title,
+                    uploader = firstSong.artist,
+                    url = url,
+                    thumbnailUrl = firstSong.albumArtUri?.toString(),
+                    durationText = ""
+                )
+            )
+        }
         prefetchNextYouTubeTrack()
         prefetchNextYouTubeTrack()
     }
@@ -966,14 +1039,158 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // --- ACCIONES DE CACHÉ DE YOUTUBE ---
 
     fun refreshCacheSize() {
-        val bytes = PlaybackService.getCacheSizeBytes()
-        val mb = bytes / (1024.0 * 1024.0)
-        cacheSizeFormatted = "%.1f MB".format(mb)
+        val bytes = PlaybackService.getCacheSizeBytes(context)
+        val mb = (bytes / (1024.0 * 1024.0)).toFloat()
+        cacheUsedMb = mb
+        cacheSizeFormatted = "%.1f MB / %d MB".format(mb, cacheMaxMb)
+    }
+
+    fun updateCacheMaxMb(mb: Int) {
+        cacheMaxMb = mb
+        viewModelScope.launch {
+            settingsDataStore.saveCacheMaxMb(mb)
+            PlaybackService.reconfigureCacheLimit(context, mb)
+            refreshCacheSize()
+        }
     }
 
     fun clearYouTubeCache() {
         PlaybackService.clearCache()
         refreshCacheSize()
         Toast.makeText(context, "Caché de YouTube vaciado", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun observePlaylists() {
+        viewModelScope.launch {
+            settingsDataStore.playlistsFlow.collectLatest { list ->
+                playlists.clear()
+                playlists.addAll(list)
+            }
+        }
+    }
+
+    private fun observeRecentYouTubeSongs() {
+        viewModelScope.launch {
+            settingsDataStore.recentYouTubeSongsFlow.collectLatest { list ->
+                recentYouTubeSongs.clear()
+                recentYouTubeSongs.addAll(list)
+            }
+        }
+    }
+
+    private fun observeCacheSettings() {
+        viewModelScope.launch {
+            settingsDataStore.cacheMaxMbFlow.collectLatest { mb ->
+                cacheMaxMb = mb
+                refreshCacheSize()
+            }
+        }
+    }
+
+    fun recordRecentYouTubeSong(yt: YouTubeSearchResult) {
+        viewModelScope.launch {
+            settingsDataStore.addRecentYouTubeSong(yt)
+        }
+    }
+
+    fun clearRecentYouTubeSongs() {
+        viewModelScope.launch {
+            settingsDataStore.clearRecentYouTubeSongs()
+            recentYouTubeSongs.clear()
+        }
+    }
+
+    // --- GESTIÓN DE PLAYLISTS LOCALES ---
+
+    fun createPlaylist(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        val newPlaylist = Playlist(name = clean)
+        playlists.add(0, newPlaylist)
+        viewModelScope.launch {
+            settingsDataStore.savePlaylists(playlists.toList())
+        }
+        Toast.makeText(context, "Playlist \"$clean\" creada", Toast.LENGTH_SHORT).show()
+    }
+
+    fun renamePlaylist(id: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isBlank()) return
+        val idx = playlists.indexOfFirst { it.id == id }
+        if (idx != -1) {
+            playlists[idx] = playlists[idx].copy(name = clean)
+            viewModelScope.launch {
+                settingsDataStore.savePlaylists(playlists.toList())
+            }
+            Toast.makeText(context, "Playlist renombrada", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun deletePlaylist(id: String) {
+        playlists.removeAll { it.id == id }
+        viewModelScope.launch {
+            settingsDataStore.savePlaylists(playlists.toList())
+        }
+        Toast.makeText(context, "Playlist eliminada", Toast.LENGTH_SHORT).show()
+    }
+
+    fun addSongToPlaylist(playlistId: String, song: Song) {
+        val idx = playlists.indexOfFirst { it.id == playlistId }
+        if (idx != -1) {
+            val current = playlists[idx]
+            if (current.songs.none { it.id == song.id }) {
+                playlists[idx] = current.copy(songs = current.songs + song)
+                viewModelScope.launch {
+                    settingsDataStore.savePlaylists(playlists.toList())
+                }
+                Toast.makeText(context, "Agregada a \"${current.name}\"", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Ya está en \"${current.name}\"", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun removeSongFromPlaylist(playlistId: String, songId: Long) {
+        val idx = playlists.indexOfFirst { it.id == playlistId }
+        if (idx != -1) {
+            val current = playlists[idx]
+            playlists[idx] = current.copy(songs = current.songs.filter { it.id != songId })
+            viewModelScope.launch {
+                settingsDataStore.savePlaylists(playlists.toList())
+            }
+        }
+    }
+
+    fun importYouTubePlaylist(url: String, onComplete: ((Boolean, String) -> Unit)? = null) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) {
+            onComplete?.invoke(false, "El enlace está vacío")
+            return
+        }
+        viewModelScope.launch {
+            Toast.makeText(context, "Extrayendo playlist de YouTube...", Toast.LENGTH_SHORT).show()
+            val res = YouTubeHelper.extractPlaylist(cleanUrl)
+            res.onSuccess { ytPlaylist ->
+                val playlistSongs = ytPlaylist.tracks.map { track ->
+                    Song(
+                        id = track.url.hashCode().toLong(),
+                        title = track.title,
+                        artist = track.uploader,
+                        uri = Uri.parse(track.url),
+                        albumArtUri = track.thumbnailUrl?.let { Uri.parse(it) },
+                        sourceUrl = track.url
+                    )
+                }
+                val newPlaylist = Playlist(
+                    name = ytPlaylist.title.takeIf { it.isNotBlank() } ?: "YouTube Playlist",
+                    songs = playlistSongs
+                )
+                playlists.add(0, newPlaylist)
+                settingsDataStore.savePlaylists(playlists.toList())
+                onComplete?.invoke(true, "Playlist \"${newPlaylist.name}\" importada con ${playlistSongs.size} canciones")
+            }.onFailure { err ->
+                onComplete?.invoke(false, "Error: ${err.message ?: "no se pudo extraer"}")
+            }
+        }
     }
 }

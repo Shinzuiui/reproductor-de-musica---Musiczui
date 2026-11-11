@@ -143,10 +143,11 @@ object YouTubeHelper {
         }
     }
 
-    // Extrae álbumes o playlists protegiendo los getters contra ParsingException
+    // Extrae álbumes o playlists completas (soporta listas masivas de 900+ canciones mediante paginación)
     suspend fun extractPlaylist(
         playlistUrl: String,
-        fallbackArtist: String = "Varios"
+        fallbackArtist: String = "Varios",
+        maxItems: Int = 2500
     ): Result<YouTubePlaylistResult> {
         return withContext(Dispatchers.IO) {
             try {
@@ -155,22 +156,36 @@ object YouTubeHelper {
                 val playlistExtractor: PlaylistExtractor = service.getPlaylistExtractor(playlistUrl)
                 playlistExtractor.fetchPage()
 
-                val tracks = playlistExtractor.initialPage.items
-                    .filterIsInstance<StreamInfoItem>()
-                    .map { item ->
-                        val durationSec = item.duration
-                        val durationFormatted = if (durationSec > 0) {
-                            "%02d:%02d".format(durationSec / 60, durationSec % 60)
-                        } else ""
+                val allStreamItems = mutableListOf<StreamInfoItem>()
+                var currentPage = playlistExtractor.initialPage
+                allStreamItems.addAll(currentPage.items.filterIsInstance<StreamInfoItem>())
 
-                        YouTubeSearchResult(
-                            title = item.name ?: "Sin título",
-                            uploader = item.uploaderName ?: fallbackArtist,
-                            url = item.url,
-                            thumbnailUrl = item.thumbnails.lastOrNull()?.url,
-                            durationText = durationFormatted
-                        )
+                // Paginación continua para extraer la lista completa (sin límite de 100)
+                while (currentPage.hasNextPage() && currentPage.nextPage != null && allStreamItems.size < maxItems) {
+                    try {
+                        currentPage = playlistExtractor.getPage(currentPage.nextPage)
+                        val newItems = currentPage.items.filterIsInstance<StreamInfoItem>()
+                        if (newItems.isEmpty()) break
+                        allStreamItems.addAll(newItems)
+                    } catch (_: Exception) {
+                        break // En caso de fallo de red en una página, conservamos las ya obtenidas
                     }
+                }
+
+                val tracks = allStreamItems.map { item ->
+                    val durationSec = item.duration
+                    val durationFormatted = if (durationSec > 0) {
+                        "%02d:%02d".format(durationSec / 60, durationSec % 60)
+                    } else ""
+
+                    YouTubeSearchResult(
+                        title = item.name ?: "Sin título",
+                        uploader = item.uploaderName ?: fallbackArtist,
+                        url = item.url,
+                        thumbnailUrl = item.thumbnails.lastOrNull()?.url,
+                        durationText = durationFormatted
+                    )
+                }
 
                 // Protegemos todas las propiedades que puedan fallar en álbumes de YouTube Music
                 val title = runCatching { playlistExtractor.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Álbum"
@@ -257,7 +272,7 @@ object YouTubeHelper {
         try {
             ensureInit()
 
-            // 1. Canciones populares (con purga de versiones TikTok / fan edits)
+            // 1. Canciones populares (con paginación y purga de versiones TikTok / fan edits)
             val songsDeferred = async {
                 try {
                     val extractor = ServiceList.YouTube.getSearchExtractor(
@@ -266,8 +281,27 @@ object YouTubeHelper {
                         ""
                     )
                     extractor.fetchPage()
-                    val rawSongs = extractor.initialPage.items
-                        .filterIsInstance<StreamInfoItem>()
+
+                    val allStreamItems = mutableListOf<StreamInfoItem>()
+                    var currentSongPage = extractor.initialPage
+                    allStreamItems.addAll(currentSongPage.items.filterIsInstance<StreamInfoItem>())
+
+                    // Paginación de canciones para traer repertorio amplio (hasta 3 páginas)
+                    var songPages = 0
+                    while (currentSongPage.hasNextPage() && currentSongPage.nextPage != null && songPages < 3) {
+                        try {
+                            currentSongPage = extractor.getPage(currentSongPage.nextPage)
+                            val newItems = currentSongPage.items.filterIsInstance<StreamInfoItem>()
+                            if (newItems.isEmpty()) break
+                            allStreamItems.addAll(newItems)
+                            songPages++
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+
+                    val rawSongs = allStreamItems
+                        .distinctBy { it.url }
                         .map { item ->
                             val durationSec = item.duration
                             val durationFormatted = if (durationSec > 0) {
@@ -311,7 +345,7 @@ object YouTubeHelper {
                 }
             }
 
-            // 2. Álbumes y EPs oficiales
+            // 2. Discografía completa: Álbumes, EPs y Singles oficiales paginados
             val albumsDeferred = async {
                 try {
                     val albumExtractor = ServiceList.YouTube.getSearchExtractor(
@@ -320,8 +354,27 @@ object YouTubeHelper {
                         ""
                     )
                     albumExtractor.fetchPage()
-                    albumExtractor.initialPage.items
-                        .filterIsInstance<PlaylistInfoItem>()
+
+                    val allAlbumItems = mutableListOf<PlaylistInfoItem>()
+                    var currentAlbumPage = albumExtractor.initialPage
+                    allAlbumItems.addAll(currentAlbumPage.items.filterIsInstance<PlaylistInfoItem>())
+
+                    // Paginación continua para cargar toda la discografía (hasta 10 páginas)
+                    var albumPages = 0
+                    while (currentAlbumPage.hasNextPage() && currentAlbumPage.nextPage != null && albumPages < 10) {
+                        try {
+                            currentAlbumPage = albumExtractor.getPage(currentAlbumPage.nextPage)
+                            val newItems = currentAlbumPage.items.filterIsInstance<PlaylistInfoItem>()
+                            if (newItems.isEmpty()) break
+                            allAlbumItems.addAll(newItems)
+                            albumPages++
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+
+                    allAlbumItems
+                        .distinctBy { it.url }
                         .map { item ->
                             val count = item.streamCount
                             val countText = if (count > 0) "$count canciones" else "Álbum / EP"

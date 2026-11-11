@@ -13,8 +13,7 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
         private set
 
     private var gainFactor: Float = 1.0f
-    private var shortSampleArray = ShortArray(4096)
-    private var floatSampleArray = FloatArray(4096)
+    private var sampleArray = ShortArray(4096)
 
     fun setGain(db: Float) {
         if (gainDb != db) {
@@ -24,8 +23,7 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT &&
-            inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         return inputAudioFormat
@@ -45,52 +43,32 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
 
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         val remainingBytes = inputBuffer.remaining()
-        val encoding = inputAudioFormat.encoding
+        val totalSamples = remainingBytes / 2
 
         val outBuffer = replaceOutputBuffer(remainingBytes)
         outBuffer.order(ByteOrder.LITTLE_ENDIAN)
 
-        val factor = gainFactor
-
-        if (encoding == C.ENCODING_PCM_FLOAT) {
-            val totalSamples = remainingBytes / 4
-            if (floatSampleArray.size < totalSamples) {
-                floatSampleArray = FloatArray(totalSamples)
-            }
-            val floatBuffer = inputBuffer.asFloatBuffer()
-            floatBuffer.get(floatSampleArray, 0, totalSamples)
-            inputBuffer.position(inputBuffer.position() + remainingBytes)
-
-            // Multiplicación en coma flotante nativa de 32-bit con limitador analógico suave
-            for (i in 0 until totalSamples) {
-                val amplified = floatSampleArray[i] * factor
-                floatSampleArray[i] = studioSoftLimit(amplified)
-            }
-
-            outBuffer.asFloatBuffer().put(floatSampleArray, 0, totalSamples)
-            outBuffer.position(0)
-            outBuffer.limit(remainingBytes)
-        } else {
-            // Fallback para PCM 16-bit
-            val totalSamples = remainingBytes / 2
-            if (shortSampleArray.size < totalSamples) {
-                shortSampleArray = ShortArray(totalSamples)
-            }
-            val shortBuffer = inputBuffer.asShortBuffer()
-            shortBuffer.get(shortSampleArray, 0, totalSamples)
-            inputBuffer.position(inputBuffer.position() + remainingBytes)
-
-            val invMax = 1.0f / 32768.0f
-            for (i in 0 until totalSamples) {
-                val sampleF = (shortSampleArray[i] * invMax) * factor
-                val limited = studioSoftLimit(sampleF)
-                shortSampleArray[i] = (limited * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
-            }
-
-            outBuffer.asShortBuffer().put(shortSampleArray, 0, totalSamples)
-            outBuffer.position(0)
-            outBuffer.limit(remainingBytes)
+        if (sampleArray.size < totalSamples) {
+            sampleArray = ShortArray(totalSamples)
         }
+
+        val shortBuffer = inputBuffer.asShortBuffer()
+        shortBuffer.get(sampleArray, 0, totalSamples)
+        inputBuffer.position(inputBuffer.position() + remainingBytes)
+
+        val factor = gainFactor
+        val invMax = 1.0f / 32768.0f
+
+        // Multiplicación en coma flotante con limitador de estudio analógico anti-clipping
+        for (i in 0 until totalSamples) {
+            val sampleF = (sampleArray[i] * invMax) * factor
+            val limited = studioSoftLimit(sampleF)
+            sampleArray[i] = (limited * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+        }
+
+        outBuffer.asShortBuffer().put(sampleArray, 0, totalSamples)
+        outBuffer.position(0)
+        outBuffer.limit(remainingBytes)
     }
 
     /**

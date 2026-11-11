@@ -62,7 +62,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         get() = sleepTimerRemainingSeconds != null || isSleepTimerAtEndOfSong
 
     private var sleepTimerJob: Job? = null
-    private var fadeJob: Job? = null
+    private var persistQueueJob: Job? = null
 
     // Estados reactivos de reproducción
     var currentSong by mutableStateOf<Song?>(null)
@@ -220,6 +220,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (pendingYouTubeQueue.isNotEmpty() && remainingInPlayer < 2) {
                     prefetchNextYouTubeTrack()
                 }
+                persistQueue()
             }
 
             val nextId = mediaItem?.mediaId?.toLongOrNull()
@@ -301,12 +302,30 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun persistQueue() {
+        persistQueueJob?.cancel()
+        persistQueueJob = viewModelScope.launch {
+            delay(250L) // Debounce para no saturar DataStore ante cambios continuos
+            settingsDataStore.saveFullQueue(
+                queue = queueList.toList(),
+                index = currentQueueIndex,
+                pendingYt = pendingYouTubeQueue.toList()
+            )
+        }
+    }
+
     private fun prepareRestoredTrackInPlayer() {
         val controller = mediaController ?: return
-        val song = currentSong ?: return
         if (controller.mediaItemCount == 0) {
-            controller.setMediaItem(song.toMediaItem(), currentPosition)
-            controller.prepare() // Deja el audio listo en memoria en el segundo guardado sin reproducir
+            if (queueList.isNotEmpty()) {
+                val mediaItems = queueList.map { it.toMediaItem() }
+                val startIdx = currentQueueIndex.coerceIn(0, queueList.size - 1)
+                controller.setMediaItems(mediaItems, startIdx, currentPosition)
+                controller.prepare()
+            } else if (currentSong != null) {
+                controller.setMediaItem(currentSong!!.toMediaItem(), currentPosition)
+                controller.prepare()
+            }
         }
     }
 
@@ -378,20 +397,39 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun restoreLastSession() {
         viewModelScope.launch {
-            val lastTrack = settingsDataStore.lastPlayedTrackFlow.first() ?: return@launch
-            val restoredSong = Song(
-                id = lastTrack.id,
-                title = lastTrack.title,
-                artist = lastTrack.artist,
-                uri = Uri.parse(lastTrack.uriString),
-                albumArtUri = lastTrack.albumArtUriString?.let { Uri.parse(it) },
-                sourceUrl = lastTrack.sourceUrl
-            )
-            currentSong = restoredSong
-            currentPosition = lastTrack.positionMs
-            queueList.clear()
-            queueList.add(restoredSong)
-            isCurrentSongFavorite = favoriteSongs.any { it.id == restoredSong.id }
+            val savedQueue = settingsDataStore.queueFlow.first()
+            val savedIndex = settingsDataStore.queueIndexFlow.first()
+            val savedPendingYt = settingsDataStore.pendingYouTubeQueueFlow.first()
+            val lastTrack = settingsDataStore.lastPlayedTrackFlow.first()
+
+            if (savedQueue.isNotEmpty()) {
+                queueList.clear()
+                queueList.addAll(savedQueue)
+                currentQueueIndex = savedIndex.coerceIn(0, queueList.size - 1)
+                currentSong = queueList[currentQueueIndex]
+                currentPosition = lastTrack?.positionMs ?: 0L
+
+                pendingYouTubeQueue.clear()
+                pendingYouTubeQueue.addAll(savedPendingYt)
+
+                currentSong?.let { song ->
+                    isCurrentSongFavorite = favoriteSongs.any { it.id == song.id }
+                }
+            } else if (lastTrack != null) {
+                val restoredSong = Song(
+                    id = lastTrack.id,
+                    title = lastTrack.title,
+                    artist = lastTrack.artist,
+                    uri = Uri.parse(lastTrack.uriString),
+                    albumArtUri = lastTrack.albumArtUriString?.let { Uri.parse(it) },
+                    sourceUrl = lastTrack.sourceUrl
+                )
+                currentSong = restoredSong
+                currentPosition = lastTrack.positionMs
+                queueList.clear()
+                queueList.add(restoredSong)
+                isCurrentSongFavorite = favoriteSongs.any { it.id == restoredSong.id }
+            }
 
             // Precarga en ExoPlayer si el MediaController ya conectó
             prepareRestoredTrackInPlayer()
@@ -525,6 +563,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             controller.play()
             isPlaying = true
         }
+        persistQueue()
 
         viewModelScope.launch {
             settingsDataStore.saveLastPlayedTrack(
@@ -559,6 +598,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     mediaController?.let { controller ->
                         controller.addMediaItem(song.toMediaItem())
                         queueList.add(song)
+                        persistQueue()
                     }
                 }
             }
@@ -582,6 +622,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         controller.play()
                         currentQueueIndex = insertIndex
                         currentSong = song
+                        persistQueue()
                     }
                     prefetchNextYouTubeTrack()
                 }.onFailure { err ->
@@ -603,6 +644,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 queueList.add(songToInsert)
             }
+            persistQueue()
             Toast.makeText(context, "⏭ Siguiente: ${songToInsert.title}", Toast.LENGTH_SHORT).show()
         }
     }
@@ -614,6 +656,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             controller.addMediaItem(songToAdd.toMediaItem())
             queueList.add(songToAdd)
+            persistQueue()
             Toast.makeText(context, "➕ En cola: ${songToAdd.title}", Toast.LENGTH_SHORT).show()
         }
     }
@@ -625,6 +668,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 controller.play()
                 currentQueueIndex = targetIndex
                 queueList.getOrNull(targetIndex)?.let { currentSong = it }
+                persistQueue()
             }
         }
     }
@@ -640,6 +684,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     queueList.add(targetIndex.coerceIn(0, queueList.size), movedSong)
                 }
                 currentQueueIndex = controller.currentMediaItemIndex
+                persistQueue()
                 Toast.makeText(context, "Movida a siguiente", Toast.LENGTH_SHORT).show()
             }
         }
@@ -653,6 +698,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     queueList.removeAt(indexToRemove)
                 }
                 currentQueueIndex = controller.currentMediaItemIndex
+                persistQueue()
             }
         }
     }
@@ -668,47 +714,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val song = currentSong!!
             controller.setMediaItem(song.toMediaItem(), currentPosition)
             controller.prepare()
-            fadeJob?.cancel()
-            fadeJob = viewModelScope.launch {
-                controller.volume = 0f
-                controller.play()
-                isPlaying = true
-                val steps = 4
-                for (i in 1..steps) {
-                    delay(20L)
-                    controller.volume = i.toFloat() / steps
-                }
-                controller.volume = 1f
-            }
+            controller.volume = 1f
+            controller.play()
+            isPlaying = true
             return
         }
 
-        fadeJob?.cancel()
         if (controller.isPlaying) {
-            // Micro-desvanecimiento de 60ms para evitar 'pops' o 'clicks' abruptos en auriculares
-            fadeJob = viewModelScope.launch {
-                val steps = 3
-                for (i in (steps - 1) downTo 0) {
-                    controller.volume = i.toFloat() / steps
-                    delay(20L)
-                }
-                controller.pause()
-                isPlaying = false
-                controller.volume = 1f
-            }
+            controller.pause()
+            isPlaying = false
         } else {
-            // Micro-fade de entrada suave al reanudar
-            fadeJob = viewModelScope.launch {
-                controller.volume = 0f
-                controller.play()
-                isPlaying = true
-                val steps = 4
-                for (i in 1..steps) {
-                    delay(20L)
-                    controller.volume = i.toFloat() / steps
-                }
-                controller.volume = 1f
-            }
+            controller.volume = 1f
+            controller.play()
+            isPlaying = true
         }
     }
 

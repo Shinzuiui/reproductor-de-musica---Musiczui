@@ -105,7 +105,7 @@ class PlaybackService : MediaSessionService() {
             .setPcmBufferMultiplicationFactor(2)
             .build()
 
-        // 2. RenderersFactory con cadena DSP y salida Float 32-bit nativa
+        // 2. RenderersFactory con cadena DSP
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -113,7 +113,7 @@ class PlaybackService : MediaSessionService() {
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(true)
+                    .setEnableFloatOutput(false)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .setAudioProcessors(arrayOf(rubberBandProcessor!!, preAmpProcessor!!))
                     .build()

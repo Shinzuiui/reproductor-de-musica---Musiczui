@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.YouTubeSearchResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -59,6 +60,11 @@ class SettingsDataStore(private val context: Context) {
 
         // Favorites Key (JSON Array)
         val KEY_FAVORITES_JSON = stringPreferencesKey("favorite_songs_json")
+
+        // Queue Keys
+        val KEY_QUEUE_JSON = stringPreferencesKey("player_queue_json")
+        val KEY_QUEUE_INDEX = intPreferencesKey("player_queue_index")
+        val KEY_PENDING_YT_QUEUE_JSON = stringPreferencesKey("pending_youtube_queue_json")
     }
 
     val dspSettingsFlow: Flow<DspSettings> = context.dataStore.data.map { prefs ->
@@ -116,6 +122,55 @@ class SettingsDataStore(private val context: Context) {
                         uri = Uri.parse(obj.getString("uri")),
                         albumArtUri = obj.optString("albumArtUri").takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
                         sourceUrl = obj.optString("sourceUrl").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        list
+    }
+
+    val queueFlow: Flow<List<Song>> = context.dataStore.data.map { prefs ->
+        val rawJson = prefs[KEY_QUEUE_JSON] ?: ""
+        if (rawJson.isBlank()) return@map emptyList<Song>()
+        val list = mutableListOf<Song>()
+        try {
+            val jsonArray = JSONArray(rawJson)
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    Song(
+                        id = obj.getLong("id"),
+                        title = obj.getString("title"),
+                        artist = obj.getString("artist"),
+                        uri = Uri.parse(obj.getString("uri")),
+                        albumArtUri = obj.optString("albumArtUri").takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
+                        sourceUrl = obj.optString("sourceUrl").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        list
+    }
+
+    val queueIndexFlow: Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[KEY_QUEUE_INDEX] ?: 0
+    }
+
+    val pendingYouTubeQueueFlow: Flow<List<YouTubeSearchResult>> = context.dataStore.data.map { prefs ->
+        val rawJson = prefs[KEY_PENDING_YT_QUEUE_JSON] ?: ""
+        if (rawJson.isBlank()) return@map emptyList<YouTubeSearchResult>()
+        val list = mutableListOf<YouTubeSearchResult>()
+        try {
+            val jsonArray = JSONArray(rawJson)
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    YouTubeSearchResult(
+                        title = obj.getString("title"),
+                        uploader = obj.getString("uploader"),
+                        url = obj.getString("url"),
+                        thumbnailUrl = obj.getString("thumbnailUrl"),
+                        durationSeconds = obj.optLong("durationSeconds", 0L)
                     )
                 )
             }
@@ -189,6 +244,39 @@ class SettingsDataStore(private val context: Context) {
                 jsonArray.put(obj)
             }
             prefs[KEY_FAVORITES_JSON] = jsonArray.toString()
+        }
+    }
+
+    suspend fun saveFullQueue(queue: List<Song>, index: Int, pendingYt: List<YouTubeSearchResult>) {
+        context.dataStore.edit { prefs ->
+            val queueArray = JSONArray()
+            for (song in queue) {
+                val obj = JSONObject().apply {
+                    put("id", song.id)
+                    put("title", song.title)
+                    put("artist", song.artist)
+                    put("uri", song.uri.toString())
+                    put("albumArtUri", song.albumArtUri?.toString() ?: "")
+                    put("sourceUrl", song.sourceUrl ?: "")
+                }
+                queueArray.put(obj)
+            }
+
+            val pendingArray = JSONArray()
+            for (yt in pendingYt) {
+                val obj = JSONObject().apply {
+                    put("title", yt.title)
+                    put("uploader", yt.uploader)
+                    put("url", yt.url)
+                    put("thumbnailUrl", yt.thumbnailUrl)
+                    put("durationSeconds", yt.durationSeconds)
+                }
+                pendingArray.put(obj)
+            }
+
+            prefs[KEY_QUEUE_JSON] = queueArray.toString()
+            prefs[KEY_QUEUE_INDEX] = index
+            prefs[KEY_PENDING_YT_QUEUE_JSON] = pendingArray.toString()
         }
     }
 }

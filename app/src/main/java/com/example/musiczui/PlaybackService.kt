@@ -69,15 +69,40 @@ class PlaybackService : MediaSessionService() {
         fun getCache(context: Context): SimpleCache {
             if (downloadCache == null) {
                 val cacheDir = File(context.cacheDir, "youtube_media_cache")
-                val evictor = LeastRecentlyUsedCacheEvictor(250 * 1024 * 1024L) // 250 MB
+                val sp = context.getSharedPreferences("user_settings_cache", Context.MODE_PRIVATE)
+                val maxMb = sp.getInt("cache_max_mb", 500)
+                val evictor = LeastRecentlyUsedCacheEvictor(maxMb.toLong() * 1024 * 1024L)
                 val databaseProvider = StandaloneDatabaseProvider(context)
                 downloadCache = SimpleCache(cacheDir, evictor, databaseProvider)
             }
             return downloadCache!!
         }
 
-        fun getCacheSizeBytes(): Long {
-            return downloadCache?.cacheSpace ?: 0L
+        @Synchronized
+        fun reconfigureCacheLimit(context: Context, newMaxMb: Int) {
+            try {
+                val sp = context.getSharedPreferences("user_settings_cache", Context.MODE_PRIVATE)
+                sp.edit().putInt("cache_max_mb", newMaxMb).apply()
+                downloadCache?.release()
+                downloadCache = null
+                val cacheDir = File(context.cacheDir, "youtube_media_cache")
+                val evictor = LeastRecentlyUsedCacheEvictor(newMaxMb.toLong() * 1024 * 1024L)
+                val databaseProvider = StandaloneDatabaseProvider(context)
+                downloadCache = SimpleCache(cacheDir, evictor, databaseProvider)
+            } catch (e: Exception) {
+                android.util.Log.e("Musiczui", "Fallo al reconfigurar SimpleCache", e)
+            }
+        }
+
+        fun getCacheSizeBytes(context: Context? = null): Long {
+            downloadCache?.let { return it.cacheSpace }
+            if (context != null) {
+                val cacheDir = File(context.cacheDir, "youtube_media_cache")
+                if (cacheDir.exists()) {
+                    return cacheDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+                }
+            }
+            return 0L
         }
 
         fun clearCache() {

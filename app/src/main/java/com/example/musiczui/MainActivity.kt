@@ -127,7 +127,20 @@ fun MusicPlayerContainer(
                     }
                 },
                 onPlayNext = { viewModel.playNextInQueue(it) },
-                onAddToQueue = { viewModel.addToEndOfQueue(it) }
+                onAddToQueue = { viewModel.addToEndOfQueue(it) },
+                playlists = viewModel.playlists,
+                onCreatePlaylist = { viewModel.createPlaylist(it) },
+                onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
+                onDeletePlaylist = { viewModel.deletePlaylist(it) },
+                onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
+                onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
+                onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },
+                recentYouTubeSongs = viewModel.recentYouTubeSongs,
+                cacheMaxMb = viewModel.cacheMaxMb,
+                cacheUsedMb = viewModel.cacheUsedMb,
+                onSetCacheMaxMb = { viewModel.updateCacheMaxMb(it) },
+                onClearCache = { viewModel.clearYouTubeCache() },
+                onClearRecentSongs = { viewModel.clearRecentYouTubeSongs() }
             )
 
             AnimatedVisibility(

@@ -64,3 +64,11 @@ data class YouTubePlaylistResult(
     val bannerUrl: String?,
     val tracks: List<YouTubeSearchResult>
 )
+
+@Immutable
+data class Playlist(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val name: String,
+    val songs: List<Song> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis()
+)

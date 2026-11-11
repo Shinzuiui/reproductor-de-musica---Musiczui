@@ -17,7 +17,8 @@ data class DspSettings(
     val pitchSemiTones: Float = 0.0f,
     val reverbWet: Float = 0.0f,
     val isVinylLinked: Boolean = false,
-    val isFormantPreserved: Boolean = false
+    val isFormantPreserved: Boolean = false,
+    val transientMode: Int = 1 // 0: Crisp (Beats), 1: Balanced (Mixed), 2: Smooth (Acoustic)
 )
 
 data class LastPlayedTrack(
@@ -39,6 +40,7 @@ class SettingsDataStore(private val context: Context) {
         val KEY_REVERB = floatPreferencesKey("dsp_reverb")
         val KEY_VINYL = booleanPreferencesKey("dsp_vinyl")
         val KEY_FORMANT = booleanPreferencesKey("dsp_formant")
+        val KEY_TRANSIENT_MODE = intPreferencesKey("dsp_transient_mode")
         val KEY_PREAMP_GAIN = floatPreferencesKey("dsp_preamp_gain_db")
 
         // EQ Keys
@@ -65,7 +67,8 @@ class SettingsDataStore(private val context: Context) {
             pitchSemiTones = prefs[KEY_PITCH] ?: 0.0f,
             reverbWet = prefs[KEY_REVERB] ?: 0.0f,
             isVinylLinked = prefs[KEY_VINYL] ?: false,
-            isFormantPreserved = prefs[KEY_FORMANT] ?: false
+            isFormantPreserved = prefs[KEY_FORMANT] ?: false,
+            transientMode = prefs[KEY_TRANSIENT_MODE] ?: 1
         )
     }
 
@@ -120,13 +123,14 @@ class SettingsDataStore(private val context: Context) {
         list
     }
 
-    suspend fun saveDspSettings(speed: Float, pitch: Float, reverb: Float, vinyl: Boolean, formant: Boolean) {
+    suspend fun saveDspSettings(speed: Float, pitch: Float, reverb: Float, vinyl: Boolean, formant: Boolean, transientMode: Int = 1) {
         context.dataStore.edit { prefs ->
             prefs[KEY_SPEED] = speed
             prefs[KEY_PITCH] = pitch
             prefs[KEY_REVERB] = reverb
             prefs[KEY_VINYL] = vinyl
             prefs[KEY_FORMANT] = formant
+            prefs[KEY_TRANSIENT_MODE] = transientMode
         }
     }
 

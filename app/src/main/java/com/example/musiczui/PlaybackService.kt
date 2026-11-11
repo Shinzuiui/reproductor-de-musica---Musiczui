@@ -100,12 +100,12 @@ class PlaybackService : MediaSessionService() {
         rubberBandProcessor = RubberBandAudioProcessor()
         preAmpProcessor = PreAmpAudioProcessor()
 
-        // 1. Búfer de salida bajo para latencia mínima en DSP
+        // 1. Búfer de salida optimizado para baja latencia en DSP
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
             .setPcmBufferMultiplicationFactor(2)
             .build()
 
-        // 2. RenderersFactory único con la cadena DSP (RubberBand -> PreAmp)
+        // 2. RenderersFactory con cadena DSP y salida Float 32-bit nativa
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -113,6 +113,7 @@ class PlaybackService : MediaSessionService() {
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .setAudioProcessors(arrayOf(rubberBandProcessor!!, preAmpProcessor!!))
                     .build()
@@ -146,10 +147,15 @@ class PlaybackService : MediaSessionService() {
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(hybridDataSourceFactory)
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
         val player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
 

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -39,6 +40,7 @@ import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.player.components.ArtworkDeck
 import com.example.musiczui.ui.player.components.DspStudioRack
+import com.example.musiczui.ui.player.components.LyricsDeck
 import com.example.musiczui.ui.player.components.PlayerTransportBar
 import com.example.musiczui.util.formatTimeMs
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +48,7 @@ import kotlinx.coroutines.withContext
 
 enum class PlayerViewTab {
     NOW_PLAYING,
+    LYRICS,
     DSP_STUDIO,
     QUEUE
 }
@@ -175,6 +178,15 @@ fun FullPlayerContent(
                     )
                 )
                 FilterChip(
+                    selected = selectedTab == PlayerViewTab.LYRICS,
+                    onClick = { selectedTab = PlayerViewTab.LYRICS },
+                    label = { Text("📝 Letras", style = MaterialTheme.typography.bodySmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                )
+                FilterChip(
                     selected = selectedTab == PlayerViewTab.DSP_STUDIO,
                     onClick = { selectedTab = PlayerViewTab.DSP_STUDIO },
                     label = { Text("🎛️ DSP Studio", style = MaterialTheme.typography.bodySmall) },
@@ -229,6 +241,40 @@ fun FullPlayerContent(
                         )
                     }
 
+                    PlayerViewTab.LYRICS -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 380.dp, max = 580.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            LyricsDeck(
+                                song = song,
+                                currentPosition = currentPosition,
+                                totalDuration = totalDuration,
+                                dominantColor = dominantColor,
+                                onSeek = onSeek,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            PlayerTransportBar(
+                                isPlaying = isPlaying,
+                                currentPosition = currentPosition,
+                                totalDuration = totalDuration,
+                                isShuffleEnabled = isShuffleEnabled,
+                                repeatMode = repeatMode,
+                                onTogglePlay = onTogglePlay,
+                                onPrevious = onPrevious,
+                                onNext = onNext,
+                                onSeek = onSeek,
+                                onShuffleToggle = onShuffleToggle,
+                                onRepeatToggle = onRepeatToggle
+                            )
+                        }
+                    }
+
                     PlayerViewTab.NOW_PLAYING -> {
                         Column(
                             modifier = Modifier
@@ -241,6 +287,9 @@ fun FullPlayerContent(
                                 isPlaying = isPlaying,
                                 isFavorite = isFavorite,
                                 dominantColor = dominantColor,
+                                currentPosition = currentPosition,
+                                totalDuration = totalDuration,
+                                onSeek = onSeek,
                                 onToggleFavorite = onToggleFavorite,
                                 onApplyPreset = onApplyPreset,
                                 onOpenDspStudio = { selectedTab = PlayerViewTab.DSP_STUDIO }

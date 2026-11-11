@@ -1,0 +1,160 @@
+package com.example.musiczui.data
+
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+
+data class LyricLine(
+    val timeMs: Long,
+    val text: String
+)
+
+data class LyricsResult(
+    val plainLyrics: String? = null,
+    val syncedLyrics: List<LyricLine> = emptyList(),
+    val isInstrumental: Boolean = false,
+    val source: String = "LrcLib"
+)
+
+object LyricsHelper {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val cache = mutableMapOf<String, LyricsResult?>()
+
+    fun cleanTitle(raw: String): String {
+        return raw
+            .replace(Regex("""(?i)\(?(official\s*(music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\)?"""), "")
+            .replace(Regex("""(?i)\[?(official\s*(music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\]?"""), "")
+            .replace(Regex("""(?i)\(?(ft\.|feat\.).*?\)"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    fun cleanArtist(raw: String): String {
+        return raw
+            .replace(Regex("""(?i)\s*-\s*topic$"""), "")
+            .replace(Regex("""(?i)\s*vevo$"""), "")
+            .trim()
+    }
+
+    fun parseLrc(lrcText: String): List<LyricLine> {
+        val lines = mutableListOf<LyricLine>()
+        val regex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)""")
+
+        lrcText.lines().forEach { rawLine ->
+            val match = regex.find(rawLine.trim())
+            if (match != null) {
+                val min = match.groupValues[1].toLongOrNull() ?: 0L
+                val sec = match.groupValues[2].toLongOrNull() ?: 0L
+                val fracStr = match.groupValues[3]
+                val fracMs = when (fracStr.length) {
+                    1 -> fracStr.toLong() * 100
+                    2 -> fracStr.toLong() * 10
+                    3 -> fracStr.toLong()
+                    else -> 0L
+                }
+                val totalMs = (min * 60 + sec) * 1000L + fracMs
+                val text = match.groupValues[4].trim()
+                if (text.isNotEmpty()) {
+                    lines.add(LyricLine(totalMs, text))
+                }
+            }
+        }
+        return lines.sortedBy { it.timeMs }
+    }
+
+    suspend fun getLyrics(title: String, artist: String, durationSec: Int = 0): LyricsResult? = withContext(Dispatchers.IO) {
+        val cTitle = cleanTitle(title)
+        val cArtist = cleanArtist(artist)
+        val cacheKey = "$cArtist||$cTitle".lowercase()
+
+        if (cache.containsKey(cacheKey)) {
+            return@withContext cache[cacheKey]
+        }
+
+        try {
+            // 1. Intento directo con /api/get
+            val encTitle = URLEncoder.encode(cTitle, StandardCharsets.UTF_8.toString())
+            val encArtist = URLEncoder.encode(cArtist, StandardCharsets.UTF_8.toString())
+            var url = "https://lrclib.net/api/get?track_name=$encTitle&artist_name=$encArtist"
+            if (durationSec > 0) {
+                url += "&duration=$durationSec"
+            }
+
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Musiczui-Player/1.0 (Android; Audiophile DSP)")
+                .build()
+
+            val response = client.newCall(request).execute()
+            if (response.isSuccessful) {
+                val body = response.body?.string() ?: ""
+                val json = JSONObject(body)
+                val result = parseLyricsJson(json)
+                if (result != null) {
+                    cache[cacheKey] = result
+                    return@withContext result
+                }
+            }
+
+            // 2. Fallback con búsqueda flexible /api/search?q=
+            val query = "$cTitle $cArtist".trim()
+            val encQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
+            val searchUrl = "https://lrclib.net/api/search?q=$encQuery"
+
+            val searchReq = Request.Builder()
+                .url(searchUrl)
+                .header("User-Agent", "Musiczui-Player/1.0 (Android; Audiophile DSP)")
+                .build()
+
+            val searchResp = client.newCall(searchReq).execute()
+            if (searchResp.isSuccessful) {
+                val body = searchResp.body?.string() ?: ""
+                val arr = JSONArray(body)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val result = parseLyricsJson(obj)
+                    if (result != null && (result.syncedLyrics.isNotEmpty() || !result.plainLyrics.isNullOrBlank() || result.isInstrumental)) {
+                        cache[cacheKey] = result
+                        return@withContext result
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("Musiczui", "Fallo al buscar letras: ${e.message}")
+        }
+
+        cache[cacheKey] = null
+        null
+    }
+
+    private fun parseLyricsJson(json: JSONObject): LyricsResult? {
+        val instrumental = json.optBoolean("instrumental", false)
+        val synced = json.optString("syncedLyrics").takeIf { it.isNotBlank() }
+        val plain = json.optString("plainLyrics").takeIf { it.isNotBlank() }
+
+        if (instrumental) {
+            return LyricsResult(isInstrumental = true)
+        }
+
+        if (synced == null && plain == null) return null
+
+        val parsedLines = if (synced != null) parseLrc(synced) else emptyList()
+        return LyricsResult(
+            plainLyrics = plain,
+            syncedLyrics = parsedLines,
+            isInstrumental = false
+        )
+    }
+}
+

@@ -8,19 +8,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -29,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.theme.MonospaceNumbers
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,13 +70,18 @@ fun EqualizerSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "🎚️ Ecualizador nativo",
+                    text = "🎚️ Ecualizador Nativo",
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Switch(
                     checked = isEnabled,
-                    onCheckedChange = onToggleEnabled
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = CyanNeon,
+                        checkedTrackColor = MaterialTheme.colorScheme.primaryContainer
+                    )
                 )
             }
 
@@ -91,7 +99,10 @@ fun EqualizerSheet(
                         SuggestionChip(
                             onClick = { onSelectPreset(index) },
                             enabled = isEnabled,
-                            label = { Text(presetName, fontSize = 12.sp) }
+                            label = { Text(presetName, fontSize = 12.sp) },
+                            colors = SuggestionChipDefaults.suggestionChipColors(
+                                labelColor = if (isEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            )
                         )
                     }
                 }
@@ -100,9 +111,9 @@ fun EqualizerSheet(
 
             // Realce de Graves (Bass Boost)
             Card(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -113,14 +124,13 @@ fun EqualizerSheet(
                     ) {
                         Text(
                             text = "🔊 Bass Boost",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "${(bassBoostStrength * 100).toInt()}%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
+                            style = MonospaceNumbers,
+                            color = if (isEnabled) CyanNeon else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
@@ -128,7 +138,13 @@ fun EqualizerSheet(
                         value = bassBoostStrength,
                         onValueChange = onBassBoostChange,
                         valueRange = 0f..1f,
-                        enabled = isEnabled
+                        enabled = isEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = CyanNeon,
+                            activeTrackColor = CyanNeon,
+                            disabledThumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                            disabledActiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f)
+                        )
                     )
                 }
             }
@@ -157,8 +173,8 @@ fun EqualizerSheet(
                         )
                         Text(
                             text = if (currentLevel > 0) "+$dbVal" else dbVal,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MonospaceNumbers,
+                            color = if (isEnabled) CyanNeon else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         )
                     }
 
@@ -166,7 +182,13 @@ fun EqualizerSheet(
                         value = currentLevel.toFloat(),
                         onValueChange = { onBandChange(index, it.toInt()) },
                         valueRange = minLevel.toFloat()..maxLevel.toFloat(),
-                        enabled = isEnabled
+                        enabled = isEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = CyanNeon,
+                            activeTrackColor = CyanNeon,
+                            disabledThumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                            disabledActiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f)
+                        )
                     )
                 }
             }

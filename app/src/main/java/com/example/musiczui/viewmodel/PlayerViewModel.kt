@@ -158,6 +158,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             // Detecta si es un error de URL expirada (403 Forbidden) o fallo de enlace HTTP
             val isExpiredOrNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
                     || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                    || error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
                     || error.cause is HttpDataSource.InvalidResponseCodeException
                     || error.cause?.message?.contains("403") == true
 

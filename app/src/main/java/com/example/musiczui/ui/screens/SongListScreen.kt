@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -41,8 +42,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -70,6 +72,7 @@ import com.example.musiczui.model.SearchScope
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.SortOrder
 import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.ui.theme.CyanNeon
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.runtime.LaunchedEffect
@@ -154,7 +157,7 @@ fun SongListScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TabRow(
+        PrimaryTabRow(
             selectedTabIndex = selectedTab,
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.primary
@@ -296,35 +299,42 @@ fun SongListScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp)
+                                .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .then(
+                                    if (isCurrentlyPlaying) Modifier.border(
+                                        width = 1.dp,
+                                        color = CyanNeon.copy(alpha = 0.5f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) else Modifier
+                                )
                                 .clickable { onSongSelected(song, filteredSongs) },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isCurrentlyPlaying)
-                                    MaterialTheme.colorScheme.secondaryContainer
+                                    CyanNeon.copy(alpha = 0.14f)
                                 else
-                                    MaterialTheme.colorScheme.surfaceContainerLow
-                            ),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            )
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                                modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(50.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surface),
                                     contentAlignment = Alignment.Center
                                 ) {
+                                    Text(if (isCurrentlyPlaying) "🔊" else "🎵", fontSize = 20.sp)
                                     AsyncImage(
                                         model = song.albumArtUri,
-                                        contentDescription = null,
+                                        contentDescription = song.title,
                                         modifier = Modifier.fillMaxSize(),
                                         contentScale = ContentScale.Crop
                                     )
-                                    Text(if (isCurrentlyPlaying) "🔊" else "🎵", style = MaterialTheme.typography.titleMedium)
                                 }
 
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -335,15 +345,16 @@ fun SongListScreen(
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = if (isCurrentlyPlaying) FontWeight.Bold else FontWeight.SemiBold,
                                         color = if (isCurrentlyPlaying)
-                                            MaterialTheme.colorScheme.primary
+                                            CyanNeon
                                         else
                                             MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = song.artist,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis

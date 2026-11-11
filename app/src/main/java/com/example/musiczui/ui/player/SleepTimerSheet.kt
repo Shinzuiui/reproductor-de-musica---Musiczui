@@ -1,6 +1,7 @@
 package com.example.musiczui.ui.player
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.theme.MonospaceNumbers
 import com.example.musiczui.util.formatTimeMs
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -50,32 +53,33 @@ fun SleepTimerSheet(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "🌙 Temporizador de apagado",
+                text = "🌙 Temporizador de Apagado",
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
             )
 
             // Estado activo actual si existe
             if (remainingSeconds != null || isEndOfSongActive) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Card(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
+                            .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Temporizador activo",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                             )
                             Text(
                                 text = if (isEndOfSongActive) {
@@ -83,9 +87,9 @@ fun SleepTimerSheet(
                                 } else {
                                     "Apaga en: ${formatTimeMs(remainingSeconds!! * 1000L)}"
                                 },
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MonospaceNumbers,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = CyanNeon
                             )
                         }
 
@@ -117,9 +121,9 @@ fun SleepTimerSheet(
                             onSetTimerMinutes(minutes)
                             onDismiss()
                         },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                     )
                 ) {
                     Row(
@@ -133,7 +137,8 @@ fun SleepTimerSheet(
                         Text(
                             text = "$minutes minutos",
                             style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -148,9 +153,9 @@ fun SleepTimerSheet(
                         onSetTimerEndOfSong()
                         onDismiss()
                     },
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                 )
             ) {
                 Row(
@@ -164,7 +169,8 @@ fun SleepTimerSheet(
                     Text(
                         text = "Al terminar la canción actual",
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }

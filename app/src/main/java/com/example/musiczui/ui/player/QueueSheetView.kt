@@ -1,12 +1,16 @@
 package com.example.musiczui.ui.player
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,11 +29,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.theme.MonospaceNumbers
 
 @Composable
 fun QueueSheetView(
@@ -53,14 +62,15 @@ fun QueueSheetView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .padding(bottom = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Cola de reproducción (${queueList.size + pendingYouTubeQueue.size})",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
             )
             if (pendingYouTubeQueue.isNotEmpty()) {
                 Surface(
@@ -68,7 +78,7 @@ fun QueueSheetView(
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
-                        text = "Playlist YouTube (${pendingYouTubeQueue.size} en fila)",
+                        text = "YouTube (${pendingYouTubeQueue.size} en fila)",
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -92,31 +102,39 @@ fun QueueSheetView(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 3.dp)
+                        .padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(
+                            if (isCurrent) Modifier.border(
+                                width = 1.dp,
+                                color = CyanNeon.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) else Modifier
+                        )
                         .clickable { onSelectQueueIndex(index) },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = if (isCurrent)
-                            MaterialTheme.colorScheme.primaryContainer
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                         else
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                     )
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = if (isCurrent) "▶" else "${index + 1}",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = if (isCurrent) MaterialTheme.typography.titleMedium else MonospaceNumbers,
                             fontWeight = FontWeight.Bold,
                             color = if (isCurrent)
-                                MaterialTheme.colorScheme.primary
+                                CyanNeon
                             else
-                                MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(28.dp)
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.width(32.dp)
                         )
 
                         Column(modifier = Modifier.weight(1f)) {
@@ -125,8 +143,10 @@ fun QueueSheetView(
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isCurrent) CyanNeon else MaterialTheme.colorScheme.onSurface
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = itemSong.artist,
                                 style = MaterialTheme.typography.bodySmall,
@@ -148,7 +168,7 @@ fun QueueSheetView(
                                 onClick = { onRemoveItem(index) },
                                 modifier = Modifier.size(32.dp)
                             ) {
-                                Text("✕", style = MaterialTheme.typography.labelMedium)
+                                Text("✕", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -161,8 +181,8 @@ fun QueueSheetView(
                     Text(
                         text = "Siguientes en la lista (toca para reproducir)",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp, start = 4.dp)
+                        color = CyanNeon,
+                        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp, start = 4.dp)
                     )
                 }
 
@@ -175,7 +195,7 @@ fun QueueSheetView(
                             .fillMaxWidth()
                             .padding(vertical = 3.dp)
                             .clickable { onSelectPendingTrack(pIndex) },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                         )
@@ -183,14 +203,14 @@ fun QueueSheetView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "${queueList.size + pIndex + 1}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.width(28.dp)
+                                style = MonospaceNumbers,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.width(32.dp)
                             )
 
                             Column(modifier = Modifier.weight(1f)) {
@@ -200,10 +220,11 @@ fun QueueSheetView(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "${pTrack.uploader} • ${pTrack.durationText}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

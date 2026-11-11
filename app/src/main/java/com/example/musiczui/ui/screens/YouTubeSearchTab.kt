@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,6 +78,13 @@ fun YouTubeSearchTab(
 
     var searchResults by remember { mutableStateOf(emptyList<YouTubeSearchResult>()) }
     var foundArtist by remember { mutableStateOf<YouTubeArtistResult?>(null) }
+    val searchListState = rememberLazyListState()
+
+    androidx.compose.runtime.LaunchedEffect(searchResults, foundArtist) {
+        if (searchResults.isNotEmpty() || foundArtist != null) {
+            searchListState.scrollToItem(0)
+        }
+    }
 
     // Estados de navegación del Artista
     var viewingArtist by remember { mutableStateOf<YouTubeArtistResult?>(null) }
@@ -741,6 +749,7 @@ fun YouTubeSearchTab(
                 }
             } else {
                 LazyColumn(
+                    state = searchListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 94.dp)
                 ) {

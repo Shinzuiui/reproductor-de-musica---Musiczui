@@ -5,11 +5,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.musiczui.ui.theme.AmberStudio
@@ -23,12 +27,14 @@ fun DspStudioRack(
     preAmpGainDb: Float,
     isVinylLinked: Boolean,
     isFormantPreserved: Boolean,
+    transientMode: Int = 1,
     onSpeedChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onReverbChange: (Float) -> Unit,
     onPreAmpChange: (Float) -> Unit,
     onVinylLinkedToggle: () -> Unit,
     onFormantToggle: () -> Unit,
+    onTransientModeChange: (Int) -> Unit = {},
     loopA: Long?,
     loopB: Long?,
     isLoopActive: Boolean,
@@ -98,7 +104,74 @@ fun DspStudioRack(
             }
         )
 
-        // 3. Reverberación Acústica (Freeverb)
+        // 3. Respuesta de Transitorios (Motor Rubber Band R3)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "⚡ Transitorios (DSP)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "32-Bit Float NEON",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanNeon
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = transientMode == 0,
+                        onClick = { onTransientModeChange(0) },
+                        label = { Text("💥 Crisp") },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CyanNeon.copy(alpha = 0.25f),
+                            selectedLabelColor = CyanNeon
+                        )
+                    )
+                    FilterChip(
+                        selected = transientMode == 1,
+                        onClick = { onTransientModeChange(1) },
+                        label = { Text("⚖️ Balance") },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CyanNeon.copy(alpha = 0.25f),
+                            selectedLabelColor = CyanNeon
+                        )
+                    )
+                    FilterChip(
+                        selected = transientMode == 2,
+                        onClick = { onTransientModeChange(2) },
+                        label = { Text("🎻 Suave") },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CyanNeon.copy(alpha = 0.25f),
+                            selectedLabelColor = CyanNeon
+                        )
+                    )
+                }
+            }
+        }
+
+        // 4. Reverberación Acústica (Freeverb)
         DspSliderCard(
             title = "Reverberación",
             icon = "🌊",
@@ -111,7 +184,7 @@ fun DspStudioRack(
             onValueChange = onReverbChange
         )
 
-        // 4. Ganancia Pre-Amp (Nativo PCM)
+        // 5. Ganancia Pre-Amp (Nativo 32-bit Float + Limitador Suave)
         val preAmpSign = if (preAmpGainDb > 0) "+" else ""
         val isHighGain = preAmpGainDb > 6.0f
         DspSliderCard(
@@ -124,10 +197,10 @@ fun DspStudioRack(
             step = 0.5f,
             accentColor = if (isHighGain) MaterialTheme.colorScheme.error else CyanNeon,
             onValueChange = onPreAmpChange,
-            warningText = if (isHighGain) "⚠️ Ganancia elevada: El limitador nativo atenuará picos para evitar saturación." else null
+            warningText = if (isHighGain) "⚠️ Limitador suave de estudio activo: saturación analógica anti-clipeo." else null
         )
 
-        // 5. Looper A-B
+        // 6. Looper A-B
         LooperBar(
             loopA = loopA,
             loopB = loopB,
@@ -139,4 +212,3 @@ fun DspStudioRack(
         )
     }
 }
-

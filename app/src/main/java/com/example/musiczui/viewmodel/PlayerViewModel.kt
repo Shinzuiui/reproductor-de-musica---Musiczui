@@ -62,6 +62,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         get() = sleepTimerRemainingSeconds != null || isSleepTimerAtEndOfSong
 
     private var sleepTimerJob: Job? = null
+    private var fadeJob: Job? = null
 
     // Estados reactivos de reproducción
     var currentSong by mutableStateOf<Song?>(null)
@@ -104,6 +105,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
 
     var isFormantPreserved by mutableStateOf(false)
+        private set
+
+    var transientMode by mutableIntStateOf(1) // 0: Crisp (Beats), 1: Balanced (Mixed), 2: Smooth (Acoustic)
         private set
 
     // Bucles A-B
@@ -275,6 +279,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             reverbWet = saved.reverbWet
             isVinylLinked = saved.isVinylLinked
             isFormantPreserved = saved.isFormantPreserved
+            transientMode = saved.transientMode
 
             val savedPreamp = settingsDataStore.preAmpGainFlow.first()
             preAmpGainDb = savedPreamp
@@ -290,7 +295,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 pitch = pitchSemiTones,
                 reverb = reverbWet,
                 vinyl = isVinylLinked,
-                formant = isFormantPreserved
+                formant = isFormantPreserved,
+                transientMode = transientMode
             )
         }
     }
@@ -662,17 +668,47 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val song = currentSong!!
             controller.setMediaItem(song.toMediaItem(), currentPosition)
             controller.prepare()
-            controller.play()
-            isPlaying = true
+            fadeJob?.cancel()
+            fadeJob = viewModelScope.launch {
+                controller.volume = 0f
+                controller.play()
+                isPlaying = true
+                val steps = 4
+                for (i in 1..steps) {
+                    delay(20L)
+                    controller.volume = i.toFloat() / steps
+                }
+                controller.volume = 1f
+            }
             return
         }
 
+        fadeJob?.cancel()
         if (controller.isPlaying) {
-            controller.pause()
-            isPlaying = false
+            // Micro-desvanecimiento de 60ms para evitar 'pops' o 'clicks' abruptos en auriculares
+            fadeJob = viewModelScope.launch {
+                val steps = 3
+                for (i in (steps - 1) downTo 0) {
+                    controller.volume = i.toFloat() / steps
+                    delay(20L)
+                }
+                controller.pause()
+                isPlaying = false
+                controller.volume = 1f
+            }
         } else {
-            controller.play()
-            isPlaying = true
+            // Micro-fade de entrada suave al reanudar
+            fadeJob = viewModelScope.launch {
+                controller.volume = 0f
+                controller.play()
+                isPlaying = true
+                val steps = 4
+                for (i in 1..steps) {
+                    delay(20L)
+                    controller.volume = i.toFloat() / steps
+                }
+                controller.volume = 1f
+            }
         }
     }
 
@@ -754,9 +790,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             dsp.setTempo(speed)
             dsp.setPitchSemiTones(pitchSemiTones)
             dsp.setFormantPreserved(isFormantPreserved)
+            dsp.setTransientMode(transientMode)
             dsp.updateReverb(0.65f, 0.25f, reverbWet)
         }
         PlaybackService.preAmpProcessor?.setGain(preAmpGainDb)
+    }
+
+    fun updateTransientMode(mode: Int) {
+        transientMode = mode
+        PlaybackService.rubberBandProcessor?.setTransientMode(mode)
+        persistDspSettings()
     }
     fun updateSpeed(newSpeed: Float) {
         speed = newSpeed

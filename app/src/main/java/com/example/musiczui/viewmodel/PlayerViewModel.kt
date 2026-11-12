@@ -164,25 +164,84 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val playlists = mutableStateListOf<Playlist>()
 
     private var lastSavedTickerSec = 0L
+    private var isPreResolvingNext = false
 
+    fun isStreamNeedingResolution(song: Song): Boolean {
+        if (song.sourceUrl == null) return false
+        val scheme = song.uri.scheme
+        if (scheme.equals("content", ignoreCase = true) || scheme.equals("file", ignoreCase = true)) {
+            return false
+        }
+        val uriStr = song.uri.toString()
+        if (!uriStr.contains("googlevideo.com")) {
+            return true
+        }
+        val expireSec = song.uri.getQueryParameter("expire")?.toLongOrNull()
+        if (expireSec != null) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            if (nowSec >= (expireSec - 120L)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun preResolveNextQueueTrack(targetIndex: Int) {
+        if (isPreResolvingNext) return
+        val nextSong = queueList.getOrNull(targetIndex) ?: return
+        if (!isStreamNeedingResolution(nextSong)) return
+        val originalUrl = nextSong.sourceUrl ?: return
+
+        isPreResolvingNext = true
+        viewModelScope.launch {
+            try {
+                val res = YouTubeHelper.extractSongFromUrl(originalUrl, fetchRelated = false)
+                isPreResolvingNext = false
+                res.onSuccess { (extractedSong, _) ->
+                    if (targetIndex in queueList.indices && queueList[targetIndex].id == nextSong.id) {
+                        val resolvedSong = nextSong.copy(uri = extractedSong.uri)
+                        queueList[targetIndex] = resolvedSong
+                        mediaController?.let { controller ->
+                            if (targetIndex < controller.mediaItemCount) {
+                                val refreshedMediaItem = resolvedSong.toMediaItem()
+                                try {
+                                    controller.replaceMediaItem(targetIndex, refreshedMediaItem)
+                                } catch (_: NoSuchMethodError) {
+                                    // replaceMediaItem no disponible
+                                }
+                            }
+                        }
+                        persistQueue()
+                    }
+                }
+            } catch (e: Exception) {
+                isPreResolvingNext = false
+                Log.w("Musiczui", "No se pudo pre-resolver pista $targetIndex: ${e.message}")
+            }
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
             val controller = mediaController ?: return
-            val songToFix = currentSong ?: return
+            val failingIndex = controller.currentMediaItemIndex
+            val songToFix = queueList.getOrNull(failingIndex) ?: currentSong ?: return
             val originalUrl = songToFix.sourceUrl
 
-            // Detecta si es un error de URL expirada (403 Forbidden) o fallo de enlace HTTP
+            // Detecta si es un error de URL expirada (403 Forbidden), fallo de enlace HTTP o enlace web pendiente
             val isExpiredOrNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
                     || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                     || error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
                     || error.cause is HttpDataSource.InvalidResponseCodeException
                     || error.cause?.message?.contains("403") == true
+                    || isStreamNeedingResolution(songToFix)
 
             if (originalUrl != null && isExpiredOrNetworkError && !isRecoveringStream) {
                 isRecoveringStream = true
-                val resumePosition = currentPosition.coerceAtLeast(controller.currentPosition).coerceAtLeast(0L)
-                Toast.makeText(context, "Renovando enlace de YouTube expirado...", Toast.LENGTH_SHORT).show()
+                val playerPos = controller.currentPosition
+                val resumePosition = if (playerPos > 2000L) playerPos else 0L
+
+                Toast.makeText(context, "Renovando enlace de YouTube...", Toast.LENGTH_SHORT).show()
 
                 viewModelScope.launch {
                     val result = YouTubeHelper.extractSongFromUrl(originalUrl, fetchRelated = false)
@@ -192,33 +251,42 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         val updatedSong = songToFix.copy(uri = refreshedSong.uri)
                         currentSong = updatedSong
 
-                        val idx = currentQueueIndex
-                        if (idx in queueList.indices) {
-                            queueList[idx] = updatedSong
+                        if (failingIndex in queueList.indices) {
+                            queueList[failingIndex] = updatedSong
                         }
 
                         val refreshedMediaItem = updatedSong.toMediaItem()
                         try {
-                            controller.replaceMediaItem(idx, refreshedMediaItem)
+                            controller.replaceMediaItem(failingIndex, refreshedMediaItem)
                         } catch (_: NoSuchMethodError) {
-                            controller.removeMediaItem(idx)
-                            controller.addMediaItem(idx, refreshedMediaItem)
+                            controller.removeMediaItem(failingIndex)
+                            controller.addMediaItem(failingIndex, refreshedMediaItem)
                         }
 
-                        controller.seekTo(idx, resumePosition)
+                        controller.seekTo(failingIndex, resumePosition)
                         controller.prepare()
                         controller.play()
+                        persistQueue()
+
+                        // Pre-resolver inmediatamente la siguiente pista
+                        preResolveNextQueueTrack(failingIndex + 1)
                     }.onFailure { err ->
-                        Log.e("Musiczui", "Fallo al renovar stream de YouTube", err)
-                        Toast.makeText(context, "No se pudo reconectar el audio de YouTube", Toast.LENGTH_LONG).show()
+                        Log.e("Musiczui", "Fallo al renovar stream de YouTube: ${songToFix.title}", err)
+                        Toast.makeText(context, "Pista no disponible, pasando a la siguiente...", Toast.LENGTH_SHORT).show()
+                        skipToNextTrack()
                     }
                 }
             } else {
                 Log.e("Musiczui", "Error de ExoPlayer: ${error.errorCodeName}", error)
+                if (queueList.size > 1 && controller.hasNextMediaItem()) {
+                    controller.seekToNextMediaItem()
+                }
             }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            currentPosition = 0L
+
             // Si estaba configurado apagar al terminar la canción actual:
             if (isSleepTimerAtEndOfSong && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 mediaController?.pause()
@@ -234,6 +302,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     prefetchNextYouTubeTrack()
                 }
                 persistQueue()
+
+                // Pre-resolver proactivamente la siguiente canción de la cola
+                preResolveNextQueueTrack(currentQueueIndex + 1)
             }
 
             val nextId = mediaItem?.mediaId?.toLongOrNull()
@@ -261,11 +332,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
-                if (pendingYouTubeQueue.isNotEmpty()) {
+                if (currentQueueIndex + 1 in queueList.indices) {
+                    skipToQueueIndex(currentQueueIndex + 1)
+                } else if (pendingYouTubeQueue.isNotEmpty()) {
                     playPendingYouTubeTrack(0)
                 } else if (repeatMode == Player.REPEAT_MODE_ALL && queueList.isNotEmpty()) {
-                    mediaController?.seekToDefaultPosition(0)
-                    mediaController?.play()
+                    skipToQueueIndex(0)
                 }
             }
         }
@@ -571,30 +643,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // --- ACCIONES DE REPRODUCCIÓN Y COLA ---
 
     fun playSongQueue(selectedSong: Song, queue: List<Song>, shuffleStart: Boolean = false) {
-        val isPendingStream = selectedSong.sourceUrl != null &&
-                !selectedSong.uri.toString().contains("googlevideo.com") &&
-                !selectedSong.uri.scheme.equals("content", ignoreCase = true) &&
-                !selectedSong.uri.scheme.equals("file", ignoreCase = true)
-
-        if (isPendingStream) {
+        val targetSong = queue.find { it.id == selectedSong.id } ?: selectedSong
+        if (isStreamNeedingResolution(targetSong)) {
             Toast.makeText(context, "Cargando audio de YouTube...", Toast.LENGTH_SHORT).show()
             viewModelScope.launch {
-                val res = YouTubeHelper.extractSongFromUrl(selectedSong.sourceUrl!!, fetchRelated = false)
+                val res = YouTubeHelper.extractSongFromUrl(targetSong.sourceUrl!!, fetchRelated = false)
                 res.onSuccess { (extractedSong, _) ->
-                    val resolvedSong = selectedSong.copy(uri = extractedSong.uri)
-                    val updatedQueue = queue.map { if (it.id == selectedSong.id) resolvedSong else it }
+                    val resolvedSong = targetSong.copy(uri = extractedSong.uri)
+                    val updatedQueue = queue.map { if (it.id == targetSong.id) resolvedSong else it }
                     playSongQueueInternal(resolvedSong, updatedQueue, shuffleStart)
                 }.onFailure { err ->
-                    Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, YouTubeHelper.getFriendlyErrorMessage(err, context), Toast.LENGTH_SHORT).show()
                 }
             }
             return
         }
-        playSongQueueInternal(selectedSong, queue, shuffleStart)
+        playSongQueueInternal(targetSong, queue, shuffleStart)
     }
 
     private fun playSongQueueInternal(selectedSong: Song, queue: List<Song>, shuffleStart: Boolean = false) {
         currentSong = selectedSong
+        currentPosition = 0L
         clearLoop()
 
         queueList.clear()
@@ -612,6 +681,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             controller.prepare()
             controller.play()
             isPlaying = true
+
+            // Pre-resolución anticipada e inmediata de la siguiente pista
+            preResolveNextQueueTrack(startIndex + 1)
         }
         persistQueue()
 
@@ -699,7 +771,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     prefetchNextYouTubeTrack()
                 }.onFailure { err ->
-                    Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, YouTubeHelper.getFriendlyErrorMessage(err, context), Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -735,14 +807,51 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun skipToQueueIndex(targetIndex: Int) {
-        mediaController?.let { controller ->
-            if (targetIndex in 0 until controller.mediaItemCount) {
-                controller.seekToDefaultPosition(targetIndex)
-                controller.play()
-                currentQueueIndex = targetIndex
-                queueList.getOrNull(targetIndex)?.let { currentSong = it }
-                persistQueue()
+        val controller = mediaController ?: return
+        val targetSong = queueList.getOrNull(targetIndex) ?: return
+
+        if (isStreamNeedingResolution(targetSong)) {
+            val originalUrl = targetSong.sourceUrl
+            if (originalUrl != null) {
+                Toast.makeText(context, "Cargando: ${targetSong.title}", Toast.LENGTH_SHORT).show()
+                viewModelScope.launch {
+                    val res = YouTubeHelper.extractSongFromUrl(originalUrl, fetchRelated = false)
+                    res.onSuccess { (extractedSong, _) ->
+                        val resolved = targetSong.copy(uri = extractedSong.uri)
+                        if (targetIndex in queueList.indices) {
+                            queueList[targetIndex] = resolved
+                        }
+                        if (targetIndex < controller.mediaItemCount) {
+                            try {
+                                controller.replaceMediaItem(targetIndex, resolved.toMediaItem())
+                            } catch (_: NoSuchMethodError) {
+                                controller.removeMediaItem(targetIndex)
+                                controller.addMediaItem(targetIndex, resolved.toMediaItem())
+                            }
+                        }
+                        controller.seekToDefaultPosition(targetIndex)
+                        controller.play()
+                        currentQueueIndex = targetIndex
+                        currentSong = resolved
+                        currentPosition = 0L
+                        persistQueue()
+                        preResolveNextQueueTrack(targetIndex + 1)
+                    }.onFailure { err ->
+                        Toast.makeText(context, YouTubeHelper.getFriendlyErrorMessage(err, context), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                return
             }
+        }
+
+        if (targetIndex in 0 until controller.mediaItemCount) {
+            controller.seekToDefaultPosition(targetIndex)
+            controller.play()
+            currentQueueIndex = targetIndex
+            currentSong = targetSong
+            currentPosition = 0L
+            persistQueue()
+            preResolveNextQueueTrack(targetIndex + 1)
         }
     }
 
@@ -805,13 +914,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun skipToNextTrack() {
         val controller = mediaController ?: return
-        if (controller.hasNextMediaItem()) {
-            controller.seekToNextMediaItem()
+        val nextIdx = currentQueueIndex + 1
+        if (nextIdx in queueList.indices) {
+            skipToQueueIndex(nextIdx)
         } else if (pendingYouTubeQueue.isNotEmpty()) {
             playPendingYouTubeTrack(0)
         } else if (repeatMode == Player.REPEAT_MODE_ALL && queueList.isNotEmpty()) {
-            controller.seekToDefaultPosition(0)
-            controller.play()
+            skipToQueueIndex(0)
         }
     }
 
@@ -1189,7 +1298,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 settingsDataStore.savePlaylists(playlists.toList())
                 onComplete?.invoke(true, "Playlist \"${newPlaylist.name}\" importada con ${playlistSongs.size} canciones")
             }.onFailure { err ->
-                onComplete?.invoke(false, "Error: ${err.message ?: "no se pudo extraer"}")
+                onComplete?.invoke(false, YouTubeHelper.getFriendlyErrorMessage(err, context))
             }
         }
     }

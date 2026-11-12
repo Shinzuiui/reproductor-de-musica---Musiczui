@@ -45,11 +45,13 @@ class PlaybackService : MediaSessionService() {
                 equalizer?.release()
                 bassBoost?.release()
 
+                // Se inicializan desactivados para evitar que AudioFlinger cargue librerías de efectos pesadas
+                // que degradan o entrecortan el audio al abrir la cámara. Se activan solo si el usuario los habilita.
                 equalizer = Equalizer(0, audioSessionId).apply {
-                    enabled = true
+                    enabled = false
                 }
                 bassBoost = BassBoost(0, audioSessionId).apply {
-                    enabled = true
+                    enabled = false
                 }
             } catch (e: Exception) {
                 android.util.Log.e("Musiczui", "Fallo al inicializar AudioEffects nativos", e)
@@ -122,15 +124,21 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        } catch (_: Exception) {}
+
         rubberBandProcessor = RubberBandAudioProcessor()
         preAmpProcessor = PreAmpAudioProcessor()
 
-        // 1. Búfer de salida optimizado para baja latencia en DSP
+        // 1. Búfer de salida ultra-amplio (1.5s a 4s) para evitar underruns por picos de CPU al abrir la cámara
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-            .setPcmBufferMultiplicationFactor(2)
+            .setMinPcmBufferDurationUs(1_500_000)
+            .setMaxPcmBufferDurationUs(4_000_000)
+            .setPcmBufferMultiplicationFactor(16)
             .build()
 
-        // 2. RenderersFactory con cadena DSP
+        // 2. RenderersFactory con cadena DSP (sin forzar Sonic interno para preservar la ruta directa y calidad de audio)
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -145,13 +153,13 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        // 3. Control de búfer para inicio rápido (400 ms)
+        // 3. Control de búfer para inicio rápido y estabilidad en segundo plano (30s mínimo, recuperación rápida de 1.5s)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000,
-                50_000,
-                400,
-                1_000
+                30_000,
+                60_000,
+                500,
+                1_500
             )
             .build()
 
@@ -180,9 +188,58 @@ class PlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, true)
+            .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+
+        // Manejador de AudioFocus personalizado: no duckea ni corta la música al abrir la cámara
+        var wasPlayingBeforeTransientLoss = false
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        val audioFocusChangeListener = android.media.AudioManager.OnAudioFocusChangeListener { focusChange ->
+            when (focusChange) {
+                android.media.AudioManager.AUDIOFOCUS_LOSS -> {
+                    wasPlayingBeforeTransientLoss = false
+                    player.pause()
+                }
+                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    wasPlayingBeforeTransientLoss = player.isPlaying
+                    player.pause()
+                }
+                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    // Ignora duckeo de cámara o notificaciones breves para mantener reproducción fluida
+                }
+                android.media.AudioManager.AUDIOFOCUS_GAIN -> {
+                    player.volume = 1f
+                    if (wasPlayingBeforeTransientLoss) {
+                        wasPlayingBeforeTransientLoss = false
+                        player.play()
+                    }
+                }
+            }
+        }
+        if (audioManager != null) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                val focusRequest = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .build()
+                audioManager.requestAudioFocus(focusRequest)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    audioFocusChangeListener,
+                    android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        }
 
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {

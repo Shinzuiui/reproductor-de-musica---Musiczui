@@ -1,9 +1,13 @@
 package com.example.musiczui
 
 import com.example.musiczui.model.*
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -77,6 +81,72 @@ class OkHttpDownloader : Downloader() {
 
 object YouTubeHelper {
     private var isInitialized = false
+
+    fun getFriendlyErrorMessage(t: Throwable?, context: Context? = null): String {
+        if (context != null) {
+            try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val activeNetwork = cm?.activeNetwork
+                val caps = if (activeNetwork != null) cm.getNetworkCapabilities(activeNetwork) else null
+                val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                if (!hasInternet) {
+                    return "No hay conexión a internet"
+                }
+            } catch (_: Exception) {}
+        }
+
+        var cur = t
+        while (cur != null) {
+            val msg = cur.message ?: ""
+            val className = cur.javaClass.simpleName
+
+            if (cur is java.net.UnknownHostException ||
+                cur is java.net.ConnectException ||
+                cur is java.net.NoRouteToHostException ||
+                cur is java.net.PortUnreachableException ||
+                cur is java.net.SocketException ||
+                msg.contains("UnknownHost", ignoreCase = true) ||
+                msg.contains("Unable to resolve host", ignoreCase = true) ||
+                msg.contains("No address associated", ignoreCase = true) ||
+                msg.contains("Failed to connect", ignoreCase = true) ||
+                msg.contains("ENETUNREACH", ignoreCase = true) ||
+                msg.contains("EHOSTUNREACH", ignoreCase = true) ||
+                msg.contains("ECONNREFUSED", ignoreCase = true) ||
+                msg.contains("ECONNRESET", ignoreCase = true) ||
+                msg.contains("Network is unreachable", ignoreCase = true) ||
+                msg.contains("Software caused connection abort", ignoreCase = true) ||
+                msg.contains("Connection reset", ignoreCase = true)
+            ) {
+                return "No hay conexión a internet o la señal es muy débil"
+            }
+
+            if (cur is java.net.SocketTimeoutException ||
+                cur is java.io.InterruptedIOException ||
+                msg.contains("timeout", ignoreCase = true) ||
+                msg.contains("timed out", ignoreCase = true)
+            ) {
+                return "Conexión lenta o inestable. Intenta de nuevo"
+            }
+
+            if (msg.contains("429") ||
+                msg.contains("Rate Limit", ignoreCase = true) ||
+                msg.contains("ReCaptcha", ignoreCase = true) ||
+                className.contains("ReCaptcha", ignoreCase = true)
+            ) {
+                return "Límite de solicitudes alcanzado. Espera unos momentos"
+            }
+
+            if (className.contains("ContentNotAvailable", ignoreCase = true) ||
+                msg.contains("not available", ignoreCase = true)
+            ) {
+                return "El audio no está disponible en este momento"
+            }
+
+            cur = cur.cause
+        }
+
+        return "No hay conexión a internet o el servicio no responde"
+    }
 
     private fun ensureInit() {
         if (!isInitialized) {
@@ -207,63 +277,73 @@ object YouTubeHelper {
     }
 
     suspend fun search(query: String): Result<YouTubeSearchResponse> = withContext(Dispatchers.IO) {
-        try {
-            ensureInit()
+        supervisorScope {
+            try {
+                ensureInit()
 
-            val artistDeferred = async {
-                try {
-                    val artistExtractor = ServiceList.YouTube.getSearchExtractor(
-                        query,
-                        listOf(YoutubeSearchQueryHandlerFactory.MUSIC_ARTISTS),
-                        ""
-                    )
-                    artistExtractor.fetchPage()
-                    artistExtractor.initialPage.items
-                        .filterIsInstance<ChannelInfoItem>()
-                        .firstOrNull()?.let { item ->
-                            YouTubeArtistResult(
-                                name = item.name ?: query,
-                                url = item.url,
-                                thumbnailUrl = item.thumbnails.lastOrNull()?.url
-                            )
-                        }
-                } catch (_: Exception) {
-                    null
-                }
-            }
-
-            val songsDeferred = async {
-                val extractor: SearchExtractor = ServiceList.YouTube.getSearchExtractor(
-                    query,
-                    listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
-                    ""
-                )
-                extractor.fetchPage()
-
-                extractor.initialPage.items
-                    .filterIsInstance<StreamInfoItem>()
-                    .map { item ->
-                        val durationSec = item.duration
-                        val durationFormatted = if (durationSec > 0) {
-                            "%02d:%02d".format(durationSec / 60, durationSec % 60)
-                        } else ""
-
-                        YouTubeSearchResult(
-                            title = item.name ?: "Sin título",
-                            uploader = item.uploaderName ?: "Artista",
-                            url = item.url,
-                            thumbnailUrl = item.thumbnails.lastOrNull()?.url,
-                            durationText = durationFormatted
+                val artistDeferred = async {
+                    try {
+                        val artistExtractor = ServiceList.YouTube.getSearchExtractor(
+                            query,
+                            listOf(YoutubeSearchQueryHandlerFactory.MUSIC_ARTISTS),
+                            ""
                         )
+                        artistExtractor.fetchPage()
+                        artistExtractor.initialPage.items
+                            .filterIsInstance<ChannelInfoItem>()
+                            .firstOrNull()?.let { item ->
+                                YouTubeArtistResult(
+                                    name = item.name ?: query,
+                                    url = item.url,
+                                    thumbnailUrl = item.thumbnails.lastOrNull()?.url
+                                )
+                            }
+                    } catch (_: Exception) {
+                        null
                     }
+                }
+
+                val songsDeferred = async {
+                    try {
+                        val extractor: SearchExtractor = ServiceList.YouTube.getSearchExtractor(
+                            query,
+                            listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
+                            ""
+                        )
+                        extractor.fetchPage()
+
+                        extractor.initialPage.items
+                            .filterIsInstance<StreamInfoItem>()
+                            .map { item ->
+                                val durationSec = item.duration
+                                val durationFormatted = if (durationSec > 0) {
+                                    "%02d:%02d".format(durationSec / 60, durationSec % 60)
+                                } else ""
+
+                                YouTubeSearchResult(
+                                    title = item.name ?: "Sin título",
+                                    uploader = item.uploaderName ?: "Artista",
+                                    url = item.url,
+                                    thumbnailUrl = item.thumbnails.lastOrNull()?.url,
+                                    durationText = durationFormatted
+                                )
+                            }
+                    } catch (e: Exception) {
+                        throw e
+                    }
+                }
+
+                val foundArtist = artistDeferred.await()
+                val songResults = try {
+                    songsDeferred.await()
+                } catch (e: Exception) {
+                    return@supervisorScope Result.failure(e)
+                }
+
+                Result.success(YouTubeSearchResponse(artist = foundArtist, songs = songResults))
+            } catch (e: Exception) {
+                Result.failure(e)
             }
-
-            val foundArtist = artistDeferred.await()
-            val songResults = songsDeferred.await()
-
-            Result.success(YouTubeSearchResponse(artist = foundArtist, songs = songResults))
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 

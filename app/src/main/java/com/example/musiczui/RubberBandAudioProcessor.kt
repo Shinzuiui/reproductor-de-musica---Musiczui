@@ -125,7 +125,7 @@ class RubberBandAudioProcessor : BaseAudioProcessor() {
         inputBuffer.position(inputBuffer.position() + bytesToRead)
 
         val availableFrames = RubberBandNative.available(handle)
-        if (availableFrames > 512) {
+        if (availableFrames > 0) {
             drainOutput(channelCount, availableFrames)
         }
     }

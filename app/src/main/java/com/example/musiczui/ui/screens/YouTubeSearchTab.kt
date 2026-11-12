@@ -66,6 +66,10 @@ import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeSearchResult
 import kotlinx.coroutines.launch
 
+private fun getFriendlyErrorMessage(t: Throwable?): String {
+    return YouTubeHelper.getFriendlyErrorMessage(t)
+}
+
 @Composable
 fun YouTubeSearchTab(
     onPlayYouTubeWithQueue: (Song, List<YouTubeSearchResult>) -> Unit,
@@ -144,50 +148,69 @@ fun YouTubeSearchTab(
                 isExtractingStream = true
                 Toast.makeText(context, "Importando playlist...", Toast.LENGTH_SHORT).show()
                 coroutineScope.launch {
-                    val playlistRes = YouTubeHelper.extractPlaylist(cleanInput)
-                    if (playlistRes.isSuccess) {
-                        val playlist = playlistRes.getOrThrow()
-                        if (playlist.tracks.isNotEmpty()) {
-                            val firstTrack = playlist.tracks.first()
-                            val remainingTracks = playlist.tracks.drop(1)
-                            val firstSongRes = YouTubeHelper.extractSongFromUrl(firstTrack.url, fetchRelated = false)
-                            isExtractingStream = false
-                            firstSongRes.onSuccess { (song, _) ->
-                                Toast.makeText(context, "▶ Lista: ${playlist.title}", Toast.LENGTH_SHORT).show()
-                                onPlayYouTubeWithQueue(song, remainingTracks)
-                            }.onFailure { err ->
-                                Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                    try {
+                        val playlistRes = YouTubeHelper.extractPlaylist(cleanInput)
+                        if (playlistRes.isSuccess) {
+                            val playlist = playlistRes.getOrThrow()
+                            if (playlist.tracks.isNotEmpty()) {
+                                val firstTrack = playlist.tracks.first()
+                                val remainingTracks = playlist.tracks.drop(1)
+                                val firstSongRes = YouTubeHelper.extractSongFromUrl(firstTrack.url, fetchRelated = false)
+                                isExtractingStream = false
+                                firstSongRes.onSuccess { (song, _) ->
+                                    Toast.makeText(context, "▶ Lista: ${playlist.title}", Toast.LENGTH_SHORT).show()
+                                    onPlayYouTubeWithQueue(song, remainingTracks)
+                                }.onFailure { err ->
+                                    Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                isExtractingStream = false
+                                Toast.makeText(context, "Playlist vacía", Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             isExtractingStream = false
-                            Toast.makeText(context, "Playlist vacía", Toast.LENGTH_SHORT).show()
+                            val err = playlistRes.exceptionOrNull()
+                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
                         }
-                    } else {
+                    } catch (e: Exception) {
                         isExtractingStream = false
-                        Toast.makeText(context, "Error importando playlist", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
                     }
                 }
             } else if (cleanInput.startsWith("http://") || cleanInput.startsWith("https://") || cleanInput.contains("youtu.be")) {
                 isExtractingStream = true
                 coroutineScope.launch {
-                    val res = YouTubeHelper.extractSongFromUrl(cleanInput, fetchRelated = true)
-                    isExtractingStream = false
-                    res.onSuccess { (song, related) ->
-                        onPlayYouTubeWithQueue(song, related)
-                    }.onFailure { err ->
-                        Toast.makeText(context, "Error con el link: ${err.message}", Toast.LENGTH_LONG).show()
+                    try {
+                        val res = YouTubeHelper.extractSongFromUrl(cleanInput, fetchRelated = true)
+                        isExtractingStream = false
+                        res.onSuccess { (song, related) ->
+                            onPlayYouTubeWithQueue(song, related)
+                        }.onFailure { err ->
+                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (e: Exception) {
+                        isExtractingStream = false
+                        Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
                     }
                 }
             } else {
                 isSearching = true
                 coroutineScope.launch {
-                    val res = YouTubeHelper.search(cleanInput)
-                    isSearching = false
-                    res.onSuccess { response ->
-                        foundArtist = response.artist
-                        searchResults = response.songs
-                    }.onFailure { err ->
-                        Toast.makeText(context, "Error buscando: ${err.message}", Toast.LENGTH_LONG).show()
+                    try {
+                        val res = YouTubeHelper.search(cleanInput)
+                        isSearching = false
+                        res.onSuccess { response ->
+                            foundArtist = response.artist
+                            searchResults = response.songs
+                            if (response.songs.isEmpty()) {
+                                Toast.makeText(context, "No se encontraron canciones", Toast.LENGTH_SHORT).show()
+                            }
+                        }.onFailure { err ->
+                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (e: Exception) {
+                        isSearching = false
+                        Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -199,12 +222,17 @@ fun YouTubeSearchTab(
             isExtractingStream = true
             Toast.makeText(context, "Cargando audio...", Toast.LENGTH_SHORT).show()
             coroutineScope.launch {
-                val res = YouTubeHelper.extractSongFromUrl(item.url, fetchRelated = false)
-                isExtractingStream = false
-                res.onSuccess { (song, _) ->
-                    action(song)
-                }.onFailure { err ->
-                    Toast.makeText(context, "Error al extraer: ${err.message}", Toast.LENGTH_LONG).show()
+                try {
+                    val res = YouTubeHelper.extractSongFromUrl(item.url, fetchRelated = false)
+                    isExtractingStream = false
+                    res.onSuccess { (song, _) ->
+                        action(song)
+                    }.onFailure { err ->
+                        Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    isExtractingStream = false
+                    Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -223,13 +251,18 @@ fun YouTubeSearchTab(
         artistTracks = emptyList()
         artistAlbums = emptyList()
         coroutineScope.launch {
-            val res = YouTubeHelper.getArtistDetails(artist.name, artist.url)
-            isLoadingArtistDetails = false
-            res.onSuccess { details ->
-                artistTracks = details.songs
-                artistAlbums = details.albums
-            }.onFailure { err ->
-                Toast.makeText(context, "Error cargando artista: ${err.message}", Toast.LENGTH_LONG).show()
+            try {
+                val res = YouTubeHelper.getArtistDetails(artist.name, artist.url)
+                isLoadingArtistDetails = false
+                res.onSuccess { details ->
+                    artistTracks = details.songs
+                    artistAlbums = details.albums
+                }.onFailure { err ->
+                    Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                isLoadingArtistDetails = false
+                Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -239,12 +272,17 @@ fun YouTubeSearchTab(
         isLoadingAlbumTracks = true
         albumTracks = emptyList()
         coroutineScope.launch {
-            val res = YouTubeHelper.extractPlaylist(album.url, fallbackArtist = album.artist)
-            isLoadingAlbumTracks = false
-            res.onSuccess { playlist ->
-                albumTracks = playlist.tracks
-            }.onFailure { err ->
-                Toast.makeText(context, "Error abriendo álbum: ${err.message}", Toast.LENGTH_LONG).show()
+            try {
+                val res = YouTubeHelper.extractPlaylist(album.url, fallbackArtist = album.artist)
+                isLoadingAlbumTracks = false
+                res.onSuccess { playlist ->
+                    albumTracks = playlist.tracks
+                }.onFailure { err ->
+                    Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                isLoadingAlbumTracks = false
+                Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -322,7 +360,7 @@ fun YouTubeSearchTab(
                                         res.onSuccess { (song, _) ->
                                             onPlayYouTubeWithQueue(song, rest)
                                         }.onFailure { err ->
-                                            Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 }
@@ -363,7 +401,7 @@ fun YouTubeSearchTab(
                                         val remainingFromHere = albumTracks.drop(index + 1)
                                         onPlayYouTubeWithQueue(song, remainingFromHere)
                                     }.onFailure { err ->
-                                        Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
@@ -515,7 +553,7 @@ fun YouTubeSearchTab(
                                             res.onSuccess { (song, _) ->
                                                 onPlayYouTubeWithQueue(song, rest)
                                             }.onFailure { err ->
-                                                Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     }
@@ -540,7 +578,7 @@ fun YouTubeSearchTab(
                                             res.onSuccess { (song, _) ->
                                                 onPlayYouTubeWithQueue(song, rest)
                                             }.onFailure { err ->
-                                                Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     }
@@ -658,7 +696,7 @@ fun YouTubeSearchTab(
                                         res.onSuccess { (song, related) ->
                                             onPlayYouTubeWithQueue(song, related)
                                         }.onFailure { err ->
-                                            Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 },
@@ -844,7 +882,7 @@ fun YouTubeSearchTab(
                                                     res.onSuccess { (song, related) ->
                                                         onPlayYouTubeWithQueue(song, related)
                                                     }.onFailure { err ->
-                                                        Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                                        Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
                                                     }
                                                 }
                                             },
@@ -1101,7 +1139,7 @@ fun YouTubeSearchTab(
                                         res.onSuccess { (song, related) ->
                                             onPlayYouTubeWithQueue(song, related)
                                         }.onFailure { err ->
-                                            Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 },

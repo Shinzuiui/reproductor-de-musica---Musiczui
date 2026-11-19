@@ -39,11 +39,17 @@ fun LyricsDeck(
 ) {
     var lyricsResult by remember { mutableStateOf<LyricsResult?>(null) }
     var isLoading by remember { mutableStateOf(true) }
+    var retryTrigger by remember(song.id) { mutableIntStateOf(0) }
 
-    LaunchedEffect(song.id, song.title, song.artist) {
+    LaunchedEffect(song.id, song.title, song.artist, retryTrigger) {
         isLoading = true
         val durationSec = (totalDuration / 1000L).toInt()
-        val result = LyricsHelper.getLyrics(song.title, song.artist, durationSec)
+        val result = LyricsHelper.getLyrics(
+            title = song.title,
+            artist = song.artist,
+            durationSec = durationSec,
+            forceRefresh = retryTrigger > 0
+        )
         lyricsResult = result
         isLoading = false
     }
@@ -198,6 +204,13 @@ fun LyricsDeck(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    OutlinedButton(
+                        onClick = { retryTrigger++ },
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("🔄 Reintentar")
+                    }
                 }
             }
         }

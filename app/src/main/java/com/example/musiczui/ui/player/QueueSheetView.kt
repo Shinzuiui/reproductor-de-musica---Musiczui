@@ -3,7 +3,6 @@ package com.example.musiczui.ui.player
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,7 +49,7 @@ fun QueueSheetView(
     onRemoveItem: (Int) -> Unit
 ) {
     val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = currentQueueIndex.coerceAtLeast(0)
+        initialFirstVisibleItemIndex = currentQueueIndex.coerceIn(0, (queueList.size - 1).coerceAtLeast(0))
     )
 
     Column(

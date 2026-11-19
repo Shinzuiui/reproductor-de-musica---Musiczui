@@ -1,5 +1,6 @@
 package com.example.musiczui.util
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -38,9 +39,46 @@ fun Song.toMediaItem(): MediaItem {
     return builder.build()
 }
 
+fun MediaItem.toSong(): Song {
+    val extras = mediaMetadata.extras
+    val sourceUrl = extras?.getString("sourceUrl")
+    val resolvedUri = localConfiguration?.uri
+        ?: requestMetadata.mediaUri
+        ?: sourceUrl?.let { Uri.parse(it) }
+        ?: Uri.EMPTY
+    val resolvedId = mediaId.toLongOrNull()
+        ?: (sourceUrl ?: resolvedUri.toString()).hashCode().toLong()
+
+    return Song(
+        id = resolvedId,
+        title = mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: "Sin título",
+        artist = mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() } ?: "Desconocido",
+        uri = resolvedUri,
+        albumArtUri = mediaMetadata.artworkUri,
+        sourceUrl = sourceUrl
+    )
+}
+
+fun formatDurationSec(durationSec: Long): String {
+    if (durationSec <= 0L) return ""
+    val hours = durationSec / 3600L
+    val minutes = (durationSec % 3600L) / 60L
+    val seconds = durationSec % 60L
+    return if (hours > 0L) {
+        String.format("%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format("%02d:%02d", minutes, seconds)
+    }
+}
+
 fun formatTimeMs(ms: Long): String {
-    val totalSeconds = (ms / 1000).coerceAtLeast(0)
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return String.format("%02d:%02d", minutes, seconds)
+    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format("%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format("%02d:%02d", minutes, seconds)
+    }
 }

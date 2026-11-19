@@ -143,6 +143,7 @@ fun MusicPlayerContainer(
                 onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
                 onDeletePlaylist = { viewModel.deletePlaylist(it) },
                 onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
+                onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
                 onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
                 onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },
                 recentYouTubeSongs = viewModel.recentYouTubeSongs,

@@ -108,7 +108,7 @@ fun AddToPlaylistDialog(
                                 .fillMaxWidth()
                                 .heightIn(max = 240.dp)
                         ) {
-                            items(playlists) { playlist ->
+                            items(playlists, key = { it.id }) { playlist ->
                                 val alreadyIn = playlist.songs.any { it.id == song.id }
                                 Surface(
                                     modifier = Modifier

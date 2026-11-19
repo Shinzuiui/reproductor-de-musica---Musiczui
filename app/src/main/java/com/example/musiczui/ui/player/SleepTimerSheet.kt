@@ -1,7 +1,6 @@
 package com.example.musiczui.ui.player
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -49,6 +50,7 @@ fun SleepTimerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -85,7 +87,7 @@ fun SleepTimerSheet(
                                 text = if (isEndOfSongActive) {
                                     "Al terminar canción actual"
                                 } else {
-                                    "Apaga en: ${formatTimeMs(remainingSeconds!! * 1000L)}"
+                                    remainingSeconds?.let { "Apaga en: ${formatTimeMs(it * 1000L)}" } ?: ""
                                 },
                                 style = MonospaceNumbers,
                                 fontWeight = FontWeight.Bold,

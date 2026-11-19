@@ -74,7 +74,6 @@ import com.example.musiczui.model.Song
 import com.example.musiczui.model.SortOrder
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.theme.CyanNeon
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.runtime.LaunchedEffect
@@ -94,6 +93,7 @@ fun SongListScreen(
     onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
     onDeletePlaylist: (String) -> Unit = {},
     onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
+    onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> },
     onRemoveSongFromPlaylist: (String, Long) -> Unit = { _, _ -> },
     onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit = { _, _ -> },
     recentYouTubeSongs: List<YouTubeSearchResult> = emptyList(),
@@ -214,15 +214,7 @@ fun SongListScreen(
                 favoriteSongs = favoriteSongs,
                 playlists = playlists,
                 onAddSongToPlaylist = onAddSongToPlaylist,
-                onCreatePlaylistAndAdd = { name, s ->
-                    onCreatePlaylist(name)
-                    coroutineScope.launch {
-                        delay(120L)
-                        playlists.firstOrNull { it.name == name }?.let {
-                            onAddSongToPlaylist(it.id, s)
-                        }
-                    }
-                }
+                onCreatePlaylistAndAdd = onCreatePlaylistAndAdd
             )
         } else if (selectedTab == 3) {
             PlaylistTabScreen(
@@ -568,15 +560,7 @@ fun SongListScreen(
             playlists = playlists,
             onDismiss = { songToAddToPlaylist = null },
             onAddToPlaylist = onAddSongToPlaylist,
-            onCreatePlaylistAndAdd = { name, s ->
-                onCreatePlaylist(name)
-                coroutineScope.launch {
-                    delay(120L)
-                    playlists.firstOrNull { it.name == name }?.let {
-                        onAddSongToPlaylist(it.id, s)
-                    }
-                }
-            }
+            onCreatePlaylistAndAdd = onCreatePlaylistAndAdd
         )
     }
 }

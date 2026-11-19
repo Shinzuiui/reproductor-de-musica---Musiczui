@@ -98,6 +98,6 @@ dependencies {
     "playStoreImplementation"("com.google.android.gms:play-services-ads:23.0.0")
 
     // --- SOLO PARA VERSIÓN GITHUB (Extractor de YouTube) ---
-    "githubImplementation"("com.github.TeamNewPipe:NewPipeExtractor:dev-SNAPSHOT")
+    "githubImplementation"("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
 
 }

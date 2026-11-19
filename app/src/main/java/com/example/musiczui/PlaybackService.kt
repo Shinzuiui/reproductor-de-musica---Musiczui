@@ -3,41 +3,230 @@ package com.example.musiczui
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes as SystemAudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.CacheEvictor
+import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.File
+import java.util.TreeSet
+import java.util.concurrent.ConcurrentHashMap
+
+private class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
+    @Volatile
+    private var maxBytes: Long = initialMaxBytes.coerceAtLeast(16L * 1024L * 1024L)
+    private val lock = Any()
+    private val leastRecentlyUsed = TreeSet<CacheSpan> { lhs, rhs ->
+        val delta = lhs.lastTouchTimestamp - rhs.lastTouchTimestamp
+        if (delta == 0L) {
+            lhs.compareTo(rhs)
+        } else if (delta < 0L) {
+            -1
+        } else {
+            1
+        }
+    }
+    private var currentSize: Long = 0L
+
+    override fun requiresCacheSpanTouches(): Boolean = true
+
+    override fun onCacheInitialized() {}
+
+    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
+        if (length != C.LENGTH_UNSET.toLong()) {
+            evictCache(cache, length)
+        }
+    }
+
+    override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+        synchronized(lock) {
+            if (leastRecentlyUsed.add(span)) {
+                currentSize += span.length
+            }
+        }
+        evictCache(cache, 0L)
+    }
+
+    override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+        synchronized(lock) {
+            if (leastRecentlyUsed.remove(span)) {
+                currentSize = (currentSize - span.length).coerceAtLeast(0L)
+            }
+        }
+    }
+
+    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+        onSpanRemoved(cache, oldSpan)
+        onSpanAdded(cache, newSpan)
+    }
+
+    fun updateMaxBytes(cache: Cache?, newMaxBytes: Long) {
+        maxBytes = newMaxBytes.coerceAtLeast(16L * 1024L * 1024L)
+        if (cache != null) {
+            evictCache(cache, 0L)
+        }
+    }
+
+    private fun evictCache(cache: Cache, requiredSpace: Long) {
+        val unremovable = HashSet<CacheSpan>()
+        while (true) {
+            val candidate: CacheSpan = synchronized(lock) {
+                if (currentSize + requiredSpace <= maxBytes) return
+                leastRecentlyUsed.firstOrNull { !unremovable.contains(it) } ?: return
+            }
+
+            val sizeBefore = synchronized(lock) { leastRecentlyUsed.size }
+            try {
+                cache.removeSpan(candidate)
+            } catch (_: Exception) {
+                unremovable.add(candidate)
+            }
+
+            val stillPresent = synchronized(lock) {
+                leastRecentlyUsed.size >= sizeBefore && leastRecentlyUsed.contains(candidate)
+            }
+            if (stillPresent) {
+                unremovable.add(candidate)
+            }
+        }
+    }
+}
 
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioFocusChangeListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var hasAudioFocus = false
+    private var wasPlayingBeforeTransientLoss = false
+
+    private var consecutiveSkipFailures = 0
+    private var retryCountForCurrentItem = 0
+    private val underrunTimestamps = ArrayDeque<Long>()
+    private var lastUnderrunRecoveryMs = 0L
 
     companion object {
+        private const val NOTIFICATION_CHANNEL_ID = "musiczui_playback_channel"
+
         var rubberBandProcessor: RubberBandAudioProcessor? = null
         var preAmpProcessor: PreAmpAudioProcessor? = null
         private var downloadCache: SimpleCache? = null
+        private var cacheEvictor: DynamicLruCacheEvictor? = null
 
         var equalizer: Equalizer? = null
             private set
         var bassBoost: BassBoost? = null
             private set
 
+        private data class ResolvedStream(val url: String, val expireAtSec: Long)
+
+        private val resolvedStreamCache = ConcurrentHashMap<String, ResolvedStream>()
+        private val sourceUrlByCacheKey = ConcurrentHashMap<String, String>()
+        private val forceResolveKeys = ConcurrentHashMap.newKeySet<String>()
+        private val resolveLocks = ConcurrentHashMap<String, Any>()
+
+        private fun getCacheDir(context: Context): File =
+            File(context.noBackupFilesDir, "youtube_media_cache")
+
+        private fun isFreshGoogleVideoUrl(uri: Uri): Boolean {
+            val uriStr = uri.toString()
+            if (!uriStr.contains("googlevideo.com")) return false
+            val expireSec = uri.getQueryParameter("expire")?.toLongOrNull() ?: return true
+            val nowSec = System.currentTimeMillis() / 1000L
+            return expireSec > (nowSec + 180L)
+        }
+
+        fun invalidateResolvedStream(cacheKey: String?) {
+            if (cacheKey.isNullOrBlank()) return
+            resolvedStreamCache.remove(cacheKey)
+            forceResolveKeys.add(cacheKey)
+        }
+
+        fun resolveFreshStreamUrl(cacheKey: String?, fallbackUri: Uri): String {
+            val bypassCache = cacheKey != null && forceResolveKeys.contains(cacheKey)
+            if (!bypassCache && isFreshGoogleVideoUrl(fallbackUri)) {
+                return fallbackUri.toString()
+            }
+            if (cacheKey == null) {
+                val uriStr = fallbackUri.toString()
+                if (!uriStr.contains("youtube", ignoreCase = true) && !uriStr.contains("youtu.be", ignoreCase = true)) {
+                    return uriStr
+                }
+            }
+
+            val lockKey = cacheKey ?: fallbackUri.toString()
+            val lockObj = resolveLocks.computeIfAbsent(lockKey) { Any() }
+            synchronized(lockObj) {
+                val stillBypass = cacheKey != null && forceResolveKeys.contains(cacheKey)
+                val nowSec = System.currentTimeMillis() / 1000L
+                if (cacheKey != null && !stillBypass) {
+                    val cached = resolvedStreamCache[cacheKey]
+                    if (cached != null && cached.expireAtSec > nowSec + 180L) {
+                        return cached.url
+                    }
+                    if (isFreshGoogleVideoUrl(fallbackUri)) {
+                        return fallbackUri.toString()
+                    }
+                }
+
+                val watchUrl = cacheKey?.let { sourceUrlByCacheKey[it] }
+                    ?: YouTubeHelper.extractVideoId(fallbackUri.toString())?.let { "https://www.youtube.com/watch?v=$it" }
+                    ?: cacheKey?.takeIf { it.startsWith("yt_") && !it.startsWith("yt_h_") }
+                        ?.let { "https://www.youtube.com/watch?v=${it.removePrefix("yt_")}" }
+                    ?: fallbackUri.toString()
+
+                val freshUrl = YouTubeHelper.extractAudioStreamUrlSync(watchUrl)
+                val parsedFresh = Uri.parse(freshUrl)
+                val expireAtSec = parsedFresh.getQueryParameter("expire")?.toLongOrNull() ?: (nowSec + 18_000L)
+                if (cacheKey != null) {
+                    resolvedStreamCache[cacheKey] = ResolvedStream(freshUrl, expireAtSec)
+                    forceResolveKeys.remove(cacheKey)
+                }
+                return freshUrl
+            }
+        }
 
         fun initAudioEffects(audioSessionId: Int) {
             if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
@@ -54,7 +243,7 @@ class PlaybackService : MediaSessionService() {
                     enabled = false
                 }
             } catch (e: Exception) {
-                android.util.Log.e("Musiczui", "Fallo al inicializar AudioEffects nativos", e)
+                Log.e("Musiczui", "Fallo al inicializar AudioEffects nativos", e)
             }
         }
 
@@ -70,41 +259,86 @@ class PlaybackService : MediaSessionService() {
         @Synchronized
         fun getCache(context: Context): SimpleCache {
             if (downloadCache == null) {
-                val cacheDir = File(context.cacheDir, "youtube_media_cache")
-                val sp = context.getSharedPreferences("user_settings_cache", Context.MODE_PRIVATE)
+                val appCtx = context.applicationContext
+                val cacheDir = getCacheDir(appCtx)
+                val sp = appCtx.getSharedPreferences("user_settings_cache", Context.MODE_PRIVATE)
                 val maxMb = sp.getInt("cache_max_mb", 500)
-                val evictor = LeastRecentlyUsedCacheEvictor(maxMb.toLong() * 1024 * 1024L)
-                val databaseProvider = StandaloneDatabaseProvider(context)
+                val evictor = DynamicLruCacheEvictor(maxMb.toLong() * 1024L * 1024L)
+                cacheEvictor = evictor
+                val databaseProvider = StandaloneDatabaseProvider(appCtx)
                 downloadCache = SimpleCache(cacheDir, evictor, databaseProvider)
+
+                // Limpia la ubicación antigua en cacheDir (volátil bajo presión de almacenamiento)
+                val legacyDir = File(appCtx.cacheDir, "youtube_media_cache")
+                if (legacyDir.exists()) {
+                    Thread {
+                        try {
+                            legacyDir.deleteRecursively()
+                        } catch (_: Exception) {}
+                    }.start()
+                }
             }
             return downloadCache!!
         }
 
-        @Synchronized
         fun reconfigureCacheLimit(context: Context, newMaxMb: Int) {
             try {
-                val sp = context.getSharedPreferences("user_settings_cache", Context.MODE_PRIVATE)
+                val appCtx = context.applicationContext
+                val sp = appCtx.getSharedPreferences("user_settings_cache", Context.MODE_PRIVATE)
                 sp.edit().putInt("cache_max_mb", newMaxMb).apply()
-                downloadCache?.release()
-                downloadCache = null
-                val cacheDir = File(context.cacheDir, "youtube_media_cache")
-                val evictor = LeastRecentlyUsedCacheEvictor(newMaxMb.toLong() * 1024 * 1024L)
-                val databaseProvider = StandaloneDatabaseProvider(context)
-                downloadCache = SimpleCache(cacheDir, evictor, databaseProvider)
+                val activeCache = downloadCache
+                val activeEvictor = cacheEvictor
+                if (activeCache != null && activeEvictor != null) {
+                    val targetBytes = newMaxMb.toLong() * 1024L * 1024L
+                    Thread {
+                        try {
+                            activeEvictor.updateMaxBytes(activeCache, targetBytes)
+                        } catch (e: Exception) {
+                            Log.e("Musiczui", "Fallo al ajustar límite de SimpleCache", e)
+                        }
+                    }.start()
+                }
             } catch (e: Exception) {
-                android.util.Log.e("Musiczui", "Fallo al reconfigurar SimpleCache", e)
+                Log.e("Musiczui", "Fallo al reconfigurar SimpleCache", e)
             }
         }
 
         fun getCacheSizeBytes(context: Context? = null): Long {
             downloadCache?.let { return it.cacheSpace }
             if (context != null) {
-                val cacheDir = File(context.cacheDir, "youtube_media_cache")
+                val cacheDir = getCacheDir(context.applicationContext)
                 if (cacheDir.exists()) {
                     return cacheDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
                 }
             }
             return 0L
+        }
+
+        fun hasAnyCachedDataByKey(context: Context, cacheKey: String?): Boolean {
+            if (cacheKey.isNullOrBlank()) return false
+            return try {
+                val totalBytes = getCache(context).getCachedSpans(cacheKey).sumOf { it.length }
+                totalBytes > 32L * 1024L
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun hasAnyCachedData(context: Context, sourceUrl: String?): Boolean {
+            return hasAnyCachedDataByKey(context, YouTubeHelper.buildCacheKey(sourceUrl))
+        }
+
+        fun isTrackFullyCached(context: Context, sourceUrl: String?): Boolean {
+            val key = YouTubeHelper.buildCacheKey(sourceUrl) ?: return false
+            return try {
+                val cache = getCache(context)
+                val contentLength = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+                if (contentLength <= 0L) return false
+                val totalCached = cache.getCachedSpans(key).sumOf { it.length }
+                totalCached >= contentLength
+            } catch (_: Exception) {
+                false
+            }
         }
 
         fun clearCache() {
@@ -116,7 +350,7 @@ class PlaybackService : MediaSessionService() {
                     }
                 }
             } catch (e: Exception) {
-                android.util.Log.e("Musiczui", "Fallo al vaciar SimpleCache", e)
+                Log.e("Musiczui", "Fallo al vaciar SimpleCache", e)
             }
         }
     }
@@ -124,21 +358,17 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
-        try {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-        } catch (_: Exception) {}
-
         rubberBandProcessor = RubberBandAudioProcessor()
         preAmpProcessor = PreAmpAudioProcessor()
 
-        // 1. Búfer de salida ultra-amplio (1.5s a 4s) para evitar underruns por picos de CPU al abrir la cámara
+        // 1. Búfer de salida amplio (1.0s a 2.0s) seguro bajo AudioFlinger sin desbordar heap nativo
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-            .setMinPcmBufferDurationUs(1_500_000)
-            .setMaxPcmBufferDurationUs(4_000_000)
-            .setPcmBufferMultiplicationFactor(16)
+            .setMinPcmBufferDurationUs(1_000_000)
+            .setMaxPcmBufferDurationUs(2_000_000)
+            .setPcmBufferMultiplicationFactor(12)
             .build()
 
-        // 2. RenderersFactory con cadena DSP (sin forzar Sonic interno para preservar la ruta directa y calidad de audio)
+        // 2. RenderersFactory con cadena DSP sin Sonic interno para preservar ruta directa
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -153,26 +383,39 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        // 3. Control de búfer para inicio rápido y estabilidad en segundo plano (30s mínimo, recuperación rápida de 1.5s)
+        // 3. Control de búfer para descargar pistas completas a disco mientras se escuchan en segundo plano
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                30_000,
                 60_000,
+                360_000,
                 500,
                 1_500
             )
+            .setTargetBufferBytes(16 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        // 4. Fuente HTTP y Caché de disco para YouTube
+        // 4. Cadena HTTP -> ResolvingDataSource (renovación en caliente) -> CacheDataSource (clave estable)
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
-            .setConnectTimeoutMs(20_000)
+            .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
             .setAllowCrossProtocolRedirects(true)
 
+        val resolvingDataSourceFactory = ResolvingDataSource.Factory(httpDataSourceFactory) { dataSpec ->
+            val scheme = dataSpec.uri.scheme
+            if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
+                val cacheKey = dataSpec.key ?: YouTubeHelper.buildCacheKey(dataSpec.uri.toString())
+                val resolvedUrl = resolveFreshStreamUrl(cacheKey, dataSpec.uri)
+                dataSpec.withUri(Uri.parse(resolvedUrl))
+            } else {
+                dataSpec
+            }
+        }
+
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(getCache(this))
-            .setUpstreamDataSourceFactory(httpDataSourceFactory)
+            .setUpstreamDataSourceFactory(resolvingDataSourceFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val hybridDataSourceFactory = DefaultDataSource.Factory(this, cacheDataSourceFactory)
@@ -193,63 +436,124 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-        // Manejador de AudioFocus personalizado: no duckea ni corta la música al abrir la cámara
-        var wasPlayingBeforeTransientLoss = false
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
-        val audioFocusChangeListener = android.media.AudioManager.OnAudioFocusChangeListener { focusChange ->
-            when (focusChange) {
-                android.media.AudioManager.AUDIOFOCUS_LOSS -> {
-                    wasPlayingBeforeTransientLoss = false
-                    player.pause()
-                }
-                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                    wasPlayingBeforeTransientLoss = player.isPlaying
-                    player.pause()
-                }
-                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                    // Ignora duckeo de cámara o notificaciones breves para mantener reproducción fluida
-                }
-                android.media.AudioManager.AUDIOFOCUS_GAIN -> {
-                    player.volume = 1f
-                    if (wasPlayingBeforeTransientLoss) {
-                        wasPlayingBeforeTransientLoss = false
-                        player.play()
-                    }
-                }
-            }
-        }
-        if (audioManager != null) {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                val focusRequest = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        android.media.AudioAttributes.Builder()
-                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setAcceptsDelayedFocusGain(true)
-                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                    .build()
-                audioManager.requestAudioFocus(focusRequest)
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(
-                    audioFocusChangeListener,
-                    android.media.AudioManager.STREAM_MUSIC,
-                    android.media.AudioManager.AUDIOFOCUS_GAIN
-                )
-            }
-        }
+        setupAudioFocus(player)
 
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 initAudioEffects(audioSessionId)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) {
+                    if (!hasAudioFocus) {
+                        requestAppAudioFocus()
+                    }
+                    try {
+                        mediaSession?.let { onUpdateNotification(it, true) }
+                    } catch (_: Exception) {}
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    consecutiveSkipFailures = 0
+                    retryCountForCurrentItem = 0
+                    preWarmNextTrack(player)
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                retryCountForCurrentItem = 0
+                preWarmNextTrack(player)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!player.playWhenReady) {
+                    Log.w("Musiczui", "Error de ExoPlayer en pausa ignorado para auto-salto: ${error.errorCodeName}")
+                    return
+                }
+
+                val failingIndex = player.currentMediaItemIndex
+                val currentItem = player.currentMediaItem
+                val cacheKey = currentItem?.localConfiguration?.customCacheKey
+                    ?: currentItem?.mediaMetadata?.extras?.getString("cacheKey")
+                val networkUp = YouTubeHelper.isNetworkAvailable(this@PlaybackService)
+
+                if (cacheKey != null && retryCountForCurrentItem < 1 && networkUp) {
+                    retryCountForCurrentItem++
+                    invalidateResolvedStream(cacheKey)
+                    val resumePos = player.currentPosition.coerceAtLeast(0L)
+                    player.seekTo(failingIndex, resumePos)
+                    player.prepare()
+                    player.play()
+                    return
+                }
+
+                if (!networkUp) {
+                    val offlineIdx = findNextPlayableOfflineIndex(player, failingIndex)
+                    if (offlineIdx != C.INDEX_UNSET) {
+                        retryCountForCurrentItem = 0
+                        player.seekToDefaultPosition(offlineIdx)
+                        player.prepare()
+                        player.play()
+                    } else {
+                        player.pause()
+                    }
+                    return
+                }
+
+                retryCountForCurrentItem = 0
+                if (consecutiveSkipFailures < 5 && player.hasNextMediaItem()) {
+                    consecutiveSkipFailures++
+                    player.seekToNextMediaItem()
+                    player.prepare()
+                    player.play()
+                }
+            }
+        })
+
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long
+            ) {
+                val now = System.currentTimeMillis()
+                underrunTimestamps.addLast(now)
+                while (underrunTimestamps.isNotEmpty() && now - underrunTimestamps.first() > 5_000L) {
+                    underrunTimestamps.removeFirst()
+                }
+                if (underrunTimestamps.size >= 3 && player.isPlaying && (now - lastUnderrunRecoveryMs > 10_000L)) {
+                    lastUnderrunRecoveryMs = now
+                    underrunTimestamps.clear()
+                    Log.w("Musiczui", "Bucle de underrun detectado; re-sincronizando AudioTrack")
+                    mainHandler.post {
+                        if (player.playbackState != Player.STATE_IDLE && player.playWhenReady) {
+                            val pos = player.currentPosition.coerceAtLeast(0L)
+                            player.seekTo(player.currentMediaItemIndex, pos)
+                        }
+                    }
+                }
             }
         })
 
         if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
             initAudioEffects(player.audioSessionId)
         }
+
+        // Configurar proveedor de notificación foreground ANTES de crear la MediaSession
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId(NOTIFICATION_CHANNEL_ID)
+            .setChannelName(R.string.app_name)
+            .build()
+        setMediaNotificationProvider(notificationProvider)
+
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                Log.w("Musiczui", "Sistema restringió inicio de ForegroundService en segundo plano")
+            }
+        })
 
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -261,16 +565,172 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val sessionCallback = object : MediaSession.Callback {
+            override fun onAddMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>
+            ): ListenableFuture<MutableList<MediaItem>> {
+                val updated = mediaItems.map { item ->
+                    val extras = item.mediaMetadata.extras
+                    val sourceUrl = extras?.getString("sourceUrl")
+                    val cacheKey = item.localConfiguration?.customCacheKey
+                        ?: extras?.getString("cacheKey")
+                        ?: YouTubeHelper.buildCacheKey(sourceUrl)
+                    val playbackUri = item.localConfiguration?.uri
+                        ?: item.requestMetadata.mediaUri
+                        ?: sourceUrl?.let { Uri.parse(it) }
+
+                    if (cacheKey != null && !sourceUrl.isNullOrBlank()) {
+                        sourceUrlByCacheKey[cacheKey] = sourceUrl
+                    }
+
+                    val builder = item.buildUpon()
+                    if (playbackUri != null) {
+                        builder.setUri(playbackUri)
+                    }
+                    if (cacheKey != null) {
+                        builder.setCustomCacheKey(cacheKey)
+                    }
+                    builder.build()
+                }.toMutableList()
+                return Futures.immediateFuture(updated)
+            }
+        }
+
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivityPendingIntent)
+            .setCallback(sessionCallback)
             .build()
+    }
+
+    private fun setupAudioFocus(player: ExoPlayer) {
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    hasAudioFocus = false
+                    wasPlayingBeforeTransientLoss = false
+                    player.pause()
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    hasAudioFocus = false
+                    wasPlayingBeforeTransientLoss = player.isPlaying
+                    player.pause()
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    // Ignora duckeo de cámara o notificaciones breves para mantener reproducción fluida
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasAudioFocus = true
+                    player.volume = 1f
+                    if (wasPlayingBeforeTransientLoss) {
+                        wasPlayingBeforeTransientLoss = false
+                        player.play()
+                    }
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusChangeListener != null) {
+            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    SystemAudioAttributes.Builder()
+                        .setUsage(SystemAudioAttributes.USAGE_MEDIA)
+                        .setContentType(SystemAudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener(audioFocusChangeListener!!)
+                .build()
+        }
+        requestAppAudioFocus()
+    }
+
+    private fun requestAppAudioFocus() {
+        val am = audioManager ?: return
+        val listener = audioFocusChangeListener ?: return
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: return
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+        hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+    }
+
+    private fun abandonAppAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioFocusChangeListener?.let { am.abandonAudioFocus(it) }
+        }
+        hasAudioFocus = false
+    }
+
+    private fun preWarmNextTrack(player: Player) {
+        val nextIdx = player.nextMediaItemIndex
+        if (nextIdx == C.INDEX_UNSET || nextIdx !in 0 until player.mediaItemCount) return
+        val nextItem = player.getMediaItemAt(nextIdx)
+        val cacheKey = nextItem.localConfiguration?.customCacheKey
+            ?: nextItem.mediaMetadata.extras?.getString("cacheKey")
+            ?: return
+        if (!cacheKey.startsWith("yt_")) return
+
+        val uri = nextItem.localConfiguration?.uri ?: nextItem.requestMetadata.mediaUri ?: return
+        serviceScope.launch {
+            try {
+                if (hasAnyCachedDataByKey(applicationContext, cacheKey)) return@launch
+                if (!YouTubeHelper.isNetworkAvailable(applicationContext)) return@launch
+                resolveFreshStreamUrl(cacheKey, uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Pre-calentamiento en segundo plano silencioso; se reintenta al transicionar si es necesario
+            }
+        }
+    }
+
+    private fun findNextPlayableOfflineIndex(player: Player, currentIdx: Int): Int {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty || player.mediaItemCount <= 1 || currentIdx !in 0 until player.mediaItemCount) {
+            return C.INDEX_UNSET
+        }
+        val visited = HashSet<Int>()
+        var idx = timeline.getNextWindowIndex(currentIdx, player.repeatMode, player.shuffleModeEnabled)
+        while (idx != C.INDEX_UNSET && visited.add(idx) && visited.size <= player.mediaItemCount) {
+            val item = player.getMediaItemAt(idx)
+            val uri = item.localConfiguration?.uri ?: item.requestMetadata.mediaUri
+            val scheme = uri?.scheme
+            val isLocal = scheme.equals("content", ignoreCase = true) || scheme.equals("file", ignoreCase = true)
+            val cacheKey = item.localConfiguration?.customCacheKey
+                ?: item.mediaMetadata.extras?.getString("cacheKey")
+            if (isLocal || hasAnyCachedDataByKey(this, cacheKey)) {
+                return idx
+            }
+            idx = timeline.getNextWindowIndex(idx, player.repeatMode, player.shuffleModeEnabled)
+        }
+        return C.INDEX_UNSET
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaSession?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
+        abandonAppAudioFocus()
+        serviceScope.cancel()
+        mainHandler.removeCallbacksAndMessages(null)
         releaseAudioEffects()
         mediaSession?.player?.release()
         mediaSession?.release()

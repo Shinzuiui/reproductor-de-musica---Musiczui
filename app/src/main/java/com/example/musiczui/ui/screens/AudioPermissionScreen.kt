@@ -24,17 +24,27 @@ import androidx.compose.ui.unit.dp
 fun AudioPermissionScreen(onPermissionGranted: () -> Unit) {
     var hasPermission by remember { mutableStateOf(false) }
 
-    val permissionToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val audioPermissionKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
     }
 
+    val permissionsToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(
+            Manifest.permission.READ_MEDIA_AUDIO,
+            Manifest.permission.POST_NOTIFICATIONS
+        )
+    } else {
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted: Boolean ->
-        hasPermission = isGranted
-        if (isGranted) onPermissionGranted()
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val audioGranted = results[audioPermissionKey] == true
+        hasPermission = audioGranted
+        if (audioGranted) onPermissionGranted()
     }
 
     Column(
@@ -45,9 +55,9 @@ fun AudioPermissionScreen(onPermissionGranted: () -> Unit) {
         if (hasPermission) {
             Text(text = "¡Permiso concedido!")
         } else {
-            Text(text = "La app necesita acceso a tu música.")
+            Text(text = "La app necesita acceso a tu música y notificaciones.")
             Spacer(modifier = Modifier.height(16.dp))
-            Button(onClick = { permissionLauncher.launch(permissionToRequest) }) {
+            Button(onClick = { permissionLauncher.launch(permissionsToRequest) }) {
                 Text(text = "Conceder Permiso")
             }
         }

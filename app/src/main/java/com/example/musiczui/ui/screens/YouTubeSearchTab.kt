@@ -1,5 +1,7 @@
 package com.example.musiczui.ui.screens
 
+import android.content.Context
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,16 +61,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.musiczui.PlaybackService
 import com.example.musiczui.YouTubeHelper
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeSearchResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private fun getFriendlyErrorMessage(t: Throwable?): String {
-    return YouTubeHelper.getFriendlyErrorMessage(t)
+private fun getFriendlyErrorMessage(context: Context, t: Throwable?): String {
+    return YouTubeHelper.getFriendlyErrorMessage(t, context)
 }
 
 @Composable
@@ -95,6 +100,7 @@ fun YouTubeSearchTab(
     var ytQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var isExtractingStream by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
 
     var searchResults by remember { mutableStateOf(emptyList<YouTubeSearchResult>()) }
     var foundArtist by remember { mutableStateOf<YouTubeArtistResult?>(null) }
@@ -138,11 +144,62 @@ fun YouTubeSearchTab(
             .take(6)
     }
 
+    fun buildOfflineCachedSong(item: YouTubeSearchResult): Song = Song(
+        id = item.url.hashCode().toLong(),
+        title = item.title,
+        artist = item.uploader,
+        uri = Uri.parse(item.url),
+        albumArtUri = item.thumbnailUrl?.let { Uri.parse(it) },
+        sourceUrl = item.url
+    )
+
+    fun launchStreamExtraction(
+        item: YouTubeSearchResult,
+        fetchRelated: Boolean,
+        loadingMessage: String = "Cargando audio...",
+        onResolved: (Song, List<YouTubeSearchResult>) -> Unit
+    ) {
+        if (isExtractingStream) return
+        val hasCached = PlaybackService.hasAnyCachedData(context, item.url)
+        if (hasCached && !YouTubeHelper.isNetworkAvailable(context)) {
+            onResolved(buildOfflineCachedSong(item), emptyList())
+            return
+        }
+
+        isExtractingStream = true
+        Toast.makeText(context, loadingMessage, Toast.LENGTH_SHORT).show()
+        coroutineScope.launch {
+            try {
+                val res = YouTubeHelper.extractSongFromUrl(item.url, fetchRelated = fetchRelated)
+                res.onSuccess { (song, related) ->
+                    onResolved(song, related)
+                }.onFailure { err ->
+                    if (PlaybackService.hasAnyCachedData(context, item.url)) {
+                        onResolved(buildOfflineCachedSong(item), emptyList())
+                    } else {
+                        Toast.makeText(context, getFriendlyErrorMessage(context, err), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (PlaybackService.hasAnyCachedData(context, item.url)) {
+                    onResolved(buildOfflineCachedSong(item), emptyList())
+                } else {
+                    Toast.makeText(context, getFriendlyErrorMessage(context, t), Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                isExtractingStream = false
+            }
+        }
+    }
+
     val performSearchOrExtract: () -> Unit = {
         val cleanInput = ytQuery.trim()
         if (cleanInput.isNotEmpty() && !isSearching && !isExtractingStream) {
             viewingArtist = null
             viewingAlbum = null
+            searchError = null
 
             if (cleanInput.contains("list=")) {
                 isExtractingStream = true
@@ -156,25 +213,25 @@ fun YouTubeSearchTab(
                                 val firstTrack = playlist.tracks.first()
                                 val remainingTracks = playlist.tracks.drop(1)
                                 val firstSongRes = YouTubeHelper.extractSongFromUrl(firstTrack.url, fetchRelated = false)
-                                isExtractingStream = false
                                 firstSongRes.onSuccess { (song, _) ->
                                     Toast.makeText(context, "▶ Lista: ${playlist.title}", Toast.LENGTH_SHORT).show()
                                     onPlayYouTubeWithQueue(song, remainingTracks)
                                 }.onFailure { err ->
-                                    Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, getFriendlyErrorMessage(context, err), Toast.LENGTH_SHORT).show()
                                 }
                             } else {
-                                isExtractingStream = false
                                 Toast.makeText(context, "Playlist vacía", Toast.LENGTH_SHORT).show()
                             }
                         } else {
-                            isExtractingStream = false
                             val err = playlistRes.exceptionOrNull()
-                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, getFriendlyErrorMessage(context, err), Toast.LENGTH_SHORT).show()
                         }
-                    } catch (e: Exception) {
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Toast.makeText(context, getFriendlyErrorMessage(context, t), Toast.LENGTH_SHORT).show()
+                    } finally {
                         isExtractingStream = false
-                        Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
                     }
                 }
             } else if (cleanInput.startsWith("http://") || cleanInput.startsWith("https://") || cleanInput.contains("youtu.be")) {
@@ -182,35 +239,46 @@ fun YouTubeSearchTab(
                 coroutineScope.launch {
                     try {
                         val res = YouTubeHelper.extractSongFromUrl(cleanInput, fetchRelated = true)
-                        isExtractingStream = false
                         res.onSuccess { (song, related) ->
                             onPlayYouTubeWithQueue(song, related)
                         }.onFailure { err ->
-                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, getFriendlyErrorMessage(context, err), Toast.LENGTH_SHORT).show()
                         }
-                    } catch (e: Exception) {
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Toast.makeText(context, getFriendlyErrorMessage(context, t), Toast.LENGTH_SHORT).show()
+                    } finally {
                         isExtractingStream = false
-                        Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
                     }
                 }
             } else {
                 isSearching = true
+                foundArtist = null
+                searchResults = emptyList()
                 coroutineScope.launch {
                     try {
                         val res = YouTubeHelper.search(cleanInput)
-                        isSearching = false
                         res.onSuccess { response ->
                             foundArtist = response.artist
                             searchResults = response.songs
+                            searchError = null
                             if (response.songs.isEmpty()) {
                                 Toast.makeText(context, "No se encontraron canciones", Toast.LENGTH_SHORT).show()
                             }
                         }.onFailure { err ->
-                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                            val msg = getFriendlyErrorMessage(context, err)
+                            searchError = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
-                    } catch (e: Exception) {
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        val msg = getFriendlyErrorMessage(context, t)
+                        searchError = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    } finally {
                         isSearching = false
-                        Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -218,23 +286,8 @@ fun YouTubeSearchTab(
     }
 
     val extractAndAction: (YouTubeSearchResult, (Song) -> Unit) -> Unit = { item, action ->
-        if (!isExtractingStream) {
-            isExtractingStream = true
-            Toast.makeText(context, "Cargando audio...", Toast.LENGTH_SHORT).show()
-            coroutineScope.launch {
-                try {
-                    val res = YouTubeHelper.extractSongFromUrl(item.url, fetchRelated = false)
-                    isExtractingStream = false
-                    res.onSuccess { (song, _) ->
-                        action(song)
-                    }.onFailure { err ->
-                        Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
-                    }
-                } catch (e: Exception) {
-                    isExtractingStream = false
-                    Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
-                }
-            }
+        launchStreamExtraction(item, fetchRelated = false) { song, _ ->
+            action(song)
         }
     }
 
@@ -253,16 +306,18 @@ fun YouTubeSearchTab(
         coroutineScope.launch {
             try {
                 val res = YouTubeHelper.getArtistDetails(artist.name, artist.url)
-                isLoadingArtistDetails = false
                 res.onSuccess { details ->
                     artistTracks = details.songs
                     artistAlbums = details.albums
                 }.onFailure { err ->
-                    Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, getFriendlyErrorMessage(context, err), Toast.LENGTH_SHORT).show()
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Toast.makeText(context, getFriendlyErrorMessage(context, t), Toast.LENGTH_SHORT).show()
+            } finally {
                 isLoadingArtistDetails = false
-                Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -274,23 +329,26 @@ fun YouTubeSearchTab(
         coroutineScope.launch {
             try {
                 val res = YouTubeHelper.extractPlaylist(album.url, fallbackArtist = album.artist)
-                isLoadingAlbumTracks = false
                 res.onSuccess { playlist ->
                     albumTracks = playlist.tracks
                 }.onFailure { err ->
-                    Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, getFriendlyErrorMessage(context, err), Toast.LENGTH_SHORT).show()
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Toast.makeText(context, getFriendlyErrorMessage(context, t), Toast.LENGTH_SHORT).show()
+            } finally {
                 isLoadingAlbumTracks = false
-                Toast.makeText(context, getFriendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
             }
         }
     }
 
+    val currentAlbum = viewingAlbum
+    val currentArtist = viewingArtist
     Column(modifier = Modifier.fillMaxSize()) {
         // --- MODO 1: VISTA DE UN ÁLBUM O EP SELECCIONADO ---
-        if (viewingAlbum != null) {
-            val currentAlbum = viewingAlbum!!
+        if (currentAlbum != null) {
 
             Row(
                 modifier = Modifier
@@ -299,7 +357,7 @@ fun YouTubeSearchTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = { viewingAlbum = null }) {
-                    Text("← Volver a ${viewingArtist?.name ?: "Artista"}", fontWeight = FontWeight.SemiBold)
+                    Text("← Volver a ${currentArtist?.name ?: "Artista"}", fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -352,16 +410,12 @@ fun YouTubeSearchTab(
                                 if (albumTracks.isNotEmpty()) {
                                     val first = albumTracks.first()
                                     val rest = albumTracks.drop(1)
-                                    isExtractingStream = true
-                                    Toast.makeText(context, "Reproduciendo álbum...", Toast.LENGTH_SHORT).show()
-                                    coroutineScope.launch {
-                                        val res = YouTubeHelper.extractSongFromUrl(first.url, fetchRelated = false)
-                                        isExtractingStream = false
-                                        res.onSuccess { (song, _) ->
-                                            onPlayYouTubeWithQueue(song, rest)
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
-                                        }
+                                    launchStreamExtraction(
+                                        item = first,
+                                        fetchRelated = false,
+                                        loadingMessage = "Reproduciendo álbum..."
+                                    ) { song, _ ->
+                                        onPlayYouTubeWithQueue(song, rest)
                                     }
                                 }
                             },
@@ -392,17 +446,9 @@ fun YouTubeSearchTab(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 3.dp)
                             .clickable(enabled = !isExtractingStream) {
-                                isExtractingStream = true
-                                Toast.makeText(context, "Cargando audio...", Toast.LENGTH_SHORT).show()
-                                coroutineScope.launch {
-                                    val res = YouTubeHelper.extractSongFromUrl(item.url, fetchRelated = false)
-                                    isExtractingStream = false
-                                    res.onSuccess { (song, _) ->
-                                        val remainingFromHere = albumTracks.drop(index + 1)
-                                        onPlayYouTubeWithQueue(song, remainingFromHere)
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
-                                    }
+                                val remainingFromHere = albumTracks.drop(index + 1)
+                                launchStreamExtraction(item = item, fetchRelated = false) { song, _ ->
+                                    onPlayYouTubeWithQueue(song, remainingFromHere)
                                 }
                             },
                         shape = RoundedCornerShape(10.dp)
@@ -471,8 +517,7 @@ fun YouTubeSearchTab(
             }
         }
         // --- MODO 2: PERFIL DEL ARTISTA ---
-        else if (viewingArtist != null) {
-            val currentArtist = viewingArtist!!
+        else if (currentArtist != null) {
 
             Row(
                 modifier = Modifier
@@ -545,16 +590,12 @@ fun YouTubeSearchTab(
                                     if (artistTracks.isNotEmpty()) {
                                         val first = artistTracks.first()
                                         val rest = artistTracks.drop(1)
-                                        isExtractingStream = true
-                                        Toast.makeText(context, "Reproduciendo canciones...", Toast.LENGTH_SHORT).show()
-                                        coroutineScope.launch {
-                                            val res = YouTubeHelper.extractSongFromUrl(first.url, fetchRelated = false)
-                                            isExtractingStream = false
-                                            res.onSuccess { (song, _) ->
-                                                onPlayYouTubeWithQueue(song, rest)
-                                            }.onFailure { err ->
-                                                Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
-                                            }
+                                        launchStreamExtraction(
+                                            item = first,
+                                            fetchRelated = false,
+                                            loadingMessage = "Reproduciendo canciones..."
+                                        ) { song, _ ->
+                                            onPlayYouTubeWithQueue(song, rest)
                                         }
                                     }
                                 },
@@ -570,16 +611,12 @@ fun YouTubeSearchTab(
                                         val shuffled = artistTracks.shuffled()
                                         val first = shuffled.first()
                                         val rest = shuffled.drop(1)
-                                        isExtractingStream = true
-                                        Toast.makeText(context, "🔀 Modo aleatorio...", Toast.LENGTH_SHORT).show()
-                                        coroutineScope.launch {
-                                            val res = YouTubeHelper.extractSongFromUrl(first.url, fetchRelated = false)
-                                            isExtractingStream = false
-                                            res.onSuccess { (song, _) ->
-                                                onPlayYouTubeWithQueue(song, rest)
-                                            }.onFailure { err ->
-                                                Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
-                                            }
+                                        launchStreamExtraction(
+                                            item = first,
+                                            fetchRelated = false,
+                                            loadingMessage = "🔀 Modo aleatorio..."
+                                        ) { song, _ ->
+                                            onPlayYouTubeWithQueue(song, rest)
                                         }
                                     }
                                 },
@@ -688,16 +725,8 @@ fun YouTubeSearchTab(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 3.dp)
                                 .clickable(enabled = !isExtractingStream) {
-                                    isExtractingStream = true
-                                    Toast.makeText(context, "Cargando audio...", Toast.LENGTH_SHORT).show()
-                                    coroutineScope.launch {
-                                        val res = YouTubeHelper.extractSongFromUrl(item.url, fetchRelated = true)
-                                        isExtractingStream = false
-                                        res.onSuccess { (song, related) ->
-                                            onPlayYouTubeWithQueue(song, related)
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
-                                        }
+                                    launchStreamExtraction(item = item, fetchRelated = true) { song, related ->
+                                        onPlayYouTubeWithQueue(song, related)
                                     }
                                 },
                             shape = RoundedCornerShape(10.dp)
@@ -794,13 +823,19 @@ fun YouTubeSearchTab(
             ) {
                 OutlinedTextField(
                     value = ytQuery,
-                    onValueChange = { ytQuery = it },
+                    onValueChange = {
+                        ytQuery = it
+                        if (searchError != null) searchError = null
+                    },
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("Canción, artista o playlist...") },
                     leadingIcon = { Text("🔴", fontSize = 15.sp, modifier = Modifier.padding(start = 6.dp)) },
                     trailingIcon = {
                         if (ytQuery.isNotEmpty()) {
-                            IconButton(onClick = { ytQuery = "" }) {
+                            IconButton(onClick = {
+                                ytQuery = ""
+                                searchError = null
+                            }) {
                                 Text("✕", fontWeight = FontWeight.Bold)
                             }
                         }
@@ -843,6 +878,42 @@ fun YouTubeSearchTab(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 96.dp)
                 ) {
+                    searchError?.let { errorText ->
+                        item {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
+                                )
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(
+                                        text = "⚠️ $errorText",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = performSearchOrExtract,
+                                            enabled = ytQuery.isNotBlank() && !isSearching && !isExtractingStream,
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("🔄 Reintentar")
+                                        }
+                                        TextButton(onClick = { searchError = null }) {
+                                            Text("Cerrar")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 1. Escuchadas recientemente en YouTube
                     if (recentSongs.isNotEmpty()) {
                         item {
@@ -874,16 +945,8 @@ fun YouTubeSearchTab(
                                         modifier = Modifier
                                             .width(135.dp)
                                             .clickable(enabled = !isExtractingStream) {
-                                                isExtractingStream = true
-                                                Toast.makeText(context, "Cargando audio...", Toast.LENGTH_SHORT).show()
-                                                coroutineScope.launch {
-                                                    val res = YouTubeHelper.extractSongFromUrl(songItem.url, fetchRelated = true)
-                                                    isExtractingStream = false
-                                                    res.onSuccess { (song, related) ->
-                                                        onPlayYouTubeWithQueue(song, related)
-                                                    }.onFailure { err ->
-                                                        Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
-                                                    }
+                                                launchStreamExtraction(item = songItem, fetchRelated = true) { song, related ->
+                                                    onPlayYouTubeWithQueue(song, related)
                                                 }
                                             },
                                         shape = RoundedCornerShape(12.dp),
@@ -1051,13 +1114,13 @@ fun YouTubeSearchTab(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 94.dp)
                 ) {
-                    if (foundArtist != null) {
+                    foundArtist?.let { artistResult ->
                         item {
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 6.dp)
-                                    .clickable { openArtistDiscography(foundArtist!!) },
+                                    .clickable { openArtistDiscography(artistResult) },
                                 shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
@@ -1077,8 +1140,8 @@ fun YouTubeSearchTab(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         AsyncImage(
-                                            model = foundArtist!!.thumbnailUrl,
-                                            contentDescription = foundArtist!!.name,
+                                            model = artistResult.thumbnailUrl,
+                                            contentDescription = artistResult.name,
                                             modifier = Modifier.fillMaxSize(),
                                             contentScale = ContentScale.Crop
                                         )
@@ -1088,7 +1151,7 @@ fun YouTubeSearchTab(
 
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = foundArtist!!.name,
+                                            text = artistResult.name,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
@@ -1131,16 +1194,12 @@ fun YouTubeSearchTab(
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)
                                 .clickable(enabled = !isExtractingStream) {
-                                    isExtractingStream = true
-                                    Toast.makeText(context, "Iniciando radio de YouTube...", Toast.LENGTH_SHORT).show()
-                                    coroutineScope.launch {
-                                        val res = YouTubeHelper.extractSongFromUrl(item.url, fetchRelated = true)
-                                        isExtractingStream = false
-                                        res.onSuccess { (song, related) ->
-                                            onPlayYouTubeWithQueue(song, related)
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, getFriendlyErrorMessage(err), Toast.LENGTH_SHORT).show()
-                                        }
+                                    launchStreamExtraction(
+                                        item = item,
+                                        fetchRelated = true,
+                                        loadingMessage = "Iniciando radio de YouTube..."
+                                    ) { song, related ->
+                                        onPlayYouTubeWithQueue(song, related)
                                     }
                                 },
                             shape = RoundedCornerShape(12.dp),
@@ -1251,9 +1310,9 @@ fun YouTubeSearchTab(
         )
     }
 
-    if (songToAddToPlaylist != null) {
+    songToAddToPlaylist?.let { pendingSong ->
         AddToPlaylistDialog(
-            song = songToAddToPlaylist!!,
+            song = pendingSong,
             playlists = playlists,
             onDismiss = { songToAddToPlaylist = null },
             onAddToPlaylist = onAddSongToPlaylist,

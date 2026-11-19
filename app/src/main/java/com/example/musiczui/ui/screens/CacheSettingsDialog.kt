@@ -1,12 +1,19 @@
 package com.example.musiczui.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -19,6 +26,15 @@ fun CacheSettingsDialog(
     onClearCache: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val isBatteryUnrestricted = remember {
+        try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+        } catch (_: Exception) {
+            true
+        }
+    }
     val options = listOf(250, 500, 1000, 2000, 4000)
 
     AlertDialog(
@@ -33,7 +49,7 @@ fun CacheSettingsDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Aumenta el almacenamiento para guardar más canciones reproducidas en segundo plano y reproducir sin gastar datos.",
+                    text = "Guarda las canciones de YouTube de forma persistente en tu dispositivo (a prueba de limpieza del sistema) para escucharlas incluso sin conexión prolongada.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -135,6 +151,31 @@ fun CacheSettingsDialog(
                     )
                 ) {
                     Text("🗑 Vaciar caché ahora", fontWeight = FontWeight.SemiBold)
+                }
+
+                if (!isBatteryUnrestricted) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            try {
+                                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                try {
+                                    val fallback = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null)
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(fallback)
+                                } catch (_: Exception) {}
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("⚡ Batería sin restricciones (segundo plano)", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         },

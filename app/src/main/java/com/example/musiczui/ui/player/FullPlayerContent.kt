@@ -23,7 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,7 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.palette.graphics.Palette
-import coil.ImageLoader
+import coil.Coil
 import coil.request.ImageRequest
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
@@ -43,6 +42,7 @@ import com.example.musiczui.ui.player.components.DspStudioRack
 import com.example.musiczui.ui.player.components.LyricsDeck
 import com.example.musiczui.ui.player.components.PlayerTransportBar
 import com.example.musiczui.util.formatTimeMs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -115,29 +115,57 @@ fun FullPlayerContent(
     }
 
     LaunchedEffect(song.id, song.albumArtUri) {
-        if (paletteCache.containsKey(song.id)) {
-            dominantColor = paletteCache[song.id]!!
+        paletteCache[song.id]?.let {
+            dominantColor = it
             return@LaunchedEffect
         }
-        withContext(Dispatchers.IO) {
-            val loader = ImageLoader(context)
-            val req = ImageRequest.Builder(context)
-                .data(song.albumArtUri)
-                .allowHardware(false)
-                .build()
-            val result = loader.execute(req).drawable
-            if (result is BitmapDrawable) {
-                val palette = Palette.from(result.bitmap).generate()
-                val colorInt = palette.dominantSwatch?.rgb
-                    ?: palette.vibrantSwatch?.rgb
-                    ?: palette.mutedSwatch?.rgb
-                if (colorInt != null) {
-                    val extractedColor = Color(colorInt)
-                    paletteCache[song.id] = extractedColor
-                    dominantColor = extractedColor
+        val extractedColor = withContext(Dispatchers.IO) {
+            try {
+                val loader = Coil.imageLoader(context)
+                val req = ImageRequest.Builder(context)
+                    .data(song.albumArtUri)
+                    .size(256)
+                    .allowHardware(false)
+                    .build()
+                val result = loader.execute(req).drawable
+                if (result is BitmapDrawable && !result.bitmap.isRecycled) {
+                    val palette = Palette.from(result.bitmap).generate()
+                    val colorInt = palette.dominantSwatch?.rgb
+                        ?: palette.vibrantSwatch?.rgb
+                        ?: palette.mutedSwatch?.rgb
+                    colorInt?.let { Color(it) }
+                } else {
+                    null
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
             }
         }
+        if (extractedColor != null) {
+            if (paletteCache.size >= 150) {
+                paletteCache.keys.firstOrNull()?.let { paletteCache.remove(it) }
+            }
+            paletteCache[song.id] = extractedColor
+            dominantColor = extractedColor
+        }
+    }
+
+    val transportBar: @Composable () -> Unit = {
+        PlayerTransportBar(
+            isPlaying = isPlaying,
+            currentPosition = currentPosition,
+            totalDuration = totalDuration,
+            isShuffleEnabled = isShuffleEnabled,
+            repeatMode = repeatMode,
+            onTogglePlay = onTogglePlay,
+            onPrevious = onPrevious,
+            onNext = onNext,
+            onSeek = onSeek,
+            onShuffleToggle = onShuffleToggle,
+            onRepeatToggle = onRepeatToggle
+        )
     }
 
     Box(
@@ -198,7 +226,7 @@ fun FullPlayerContent(
                 FilterChip(
                     selected = selectedTab == PlayerViewTab.QUEUE,
                     onClick = { selectedTab = PlayerViewTab.QUEUE },
-                    label = { Text("📋 Cola (${queueList.size})", style = MaterialTheme.typography.bodySmall) },
+                    label = { Text("📋 Cola (${queueList.size + pendingYouTubeQueue.size})", style = MaterialTheme.typography.bodySmall) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -259,19 +287,7 @@ fun FullPlayerContent(
 
                             Spacer(modifier = Modifier.height(14.dp))
 
-                            PlayerTransportBar(
-                                isPlaying = isPlaying,
-                                currentPosition = currentPosition,
-                                totalDuration = totalDuration,
-                                isShuffleEnabled = isShuffleEnabled,
-                                repeatMode = repeatMode,
-                                onTogglePlay = onTogglePlay,
-                                onPrevious = onPrevious,
-                                onNext = onNext,
-                                onSeek = onSeek,
-                                onShuffleToggle = onShuffleToggle,
-                                onRepeatToggle = onRepeatToggle
-                            )
+                            transportBar()
                         }
                     }
 
@@ -297,19 +313,7 @@ fun FullPlayerContent(
 
                             Spacer(modifier = Modifier.height(14.dp))
 
-                            PlayerTransportBar(
-                                isPlaying = isPlaying,
-                                currentPosition = currentPosition,
-                                totalDuration = totalDuration,
-                                isShuffleEnabled = isShuffleEnabled,
-                                repeatMode = repeatMode,
-                                onTogglePlay = onTogglePlay,
-                                onPrevious = onPrevious,
-                                onNext = onNext,
-                                onSeek = onSeek,
-                                onShuffleToggle = onShuffleToggle,
-                                onRepeatToggle = onRepeatToggle
-                            )
+                            transportBar()
                         }
                     }
 
@@ -347,19 +351,7 @@ fun FullPlayerContent(
                             Spacer(modifier = Modifier.height(16.dp))
 
                             // Transport bar disponible directamente en el estudio para escuchar cambios
-                            PlayerTransportBar(
-                                isPlaying = isPlaying,
-                                currentPosition = currentPosition,
-                                totalDuration = totalDuration,
-                                isShuffleEnabled = isShuffleEnabled,
-                                repeatMode = repeatMode,
-                                onTogglePlay = onTogglePlay,
-                                onPrevious = onPrevious,
-                                onNext = onNext,
-                                onSeek = onSeek,
-                                onShuffleToggle = onShuffleToggle,
-                                onRepeatToggle = onRepeatToggle
-                            )
+                            transportBar()
                         }
                     }
                 }

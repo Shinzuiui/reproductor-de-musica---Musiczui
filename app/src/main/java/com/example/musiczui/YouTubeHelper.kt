@@ -1,6 +1,7 @@
 package com.example.musiczui
 
 import com.example.musiczui.model.*
+import com.example.musiczui.util.formatDurationSec
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -17,7 +18,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.channel.ChannelExtractor
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request as NewPipeRequest
@@ -196,19 +196,33 @@ object YouTubeHelper {
         }
     }
 
+    private fun selectBestAudioStreamUrl(streamInfo: StreamInfo): String? {
+        return streamInfo.audioStreams
+            .filter { it.content.isNotEmpty() }
+            .maxByOrNull { stream ->
+                val isOpus = stream.format?.name?.contains("WEBM", ignoreCase = true) == true
+                (if (isOpus) 1000 else 0) + stream.averageBitrate
+            }?.content
+    }
+
+    private fun StreamInfoItem.toSearchResult(fallbackArtist: String = "Artista"): YouTubeSearchResult {
+        return YouTubeSearchResult(
+            title = name ?: "Sin título",
+            uploader = uploaderName ?: fallbackArtist,
+            url = url,
+            thumbnailUrl = thumbnails.lastOrNull()?.url,
+            durationText = formatDurationSec(duration)
+        )
+    }
+
     @Throws(IOException::class)
     fun extractAudioStreamUrlSync(youtubeUrl: String): String {
         try {
             ensureInit()
             val service = ServiceList.YouTube
             val streamInfo = StreamInfo.getInfo(service, youtubeUrl)
-            val bestAudioStream = streamInfo.audioStreams
-                .filter { it.content.isNotEmpty() }
-                .maxByOrNull { stream ->
-                    val isOpus = stream.format?.name?.contains("WEBM", ignoreCase = true) == true
-                    (if (isOpus) 1000 else 0) + stream.averageBitrate
-                } ?: throw IOException("No se encontró stream de audio para $youtubeUrl")
-            return bestAudioStream.content
+            return selectBestAudioStreamUrl(streamInfo)
+                ?: throw IOException("No se encontró stream de audio para $youtubeUrl")
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             if (t is InterruptedException) {
@@ -231,15 +245,10 @@ object YouTubeHelper {
                     val service = ServiceList.YouTube
                     val streamInfo = StreamInfo.getInfo(service, youtubeUrl)
 
-                    val bestAudioStream = streamInfo.audioStreams
-                        .filter { it.content.isNotEmpty() }
-                        .maxByOrNull { stream ->
-                            val isOpus = stream.format?.name?.contains("WEBM", ignoreCase = true) == true
-                            (if (isOpus) 1000 else 0) + stream.averageBitrate
-                        }
+                    val bestUrl = selectBestAudioStreamUrl(streamInfo)
                         ?: return@withTimeout Result.failure(Exception("No se encontró stream de audio"))
 
-                    val streamAudioUri = Uri.parse(bestAudioStream.content)
+                    val streamAudioUri = Uri.parse(bestUrl)
                     val thumbnailUri = streamInfo.thumbnails.lastOrNull()?.url?.let { Uri.parse(it) }
 
                     val song = Song(
@@ -254,20 +263,7 @@ object YouTubeHelper {
                     val relatedSongs = if (fetchRelated) {
                         streamInfo.relatedItems
                             .filterIsInstance<StreamInfoItem>()
-                            .map { item ->
-                                val durationSec = item.duration
-                                val durationFormatted = if (durationSec > 0) {
-                                    "%02d:%02d".format(durationSec / 60, durationSec % 60)
-                                } else ""
-
-                                YouTubeSearchResult(
-                                    title = item.name ?: "Sin título",
-                                    uploader = item.uploaderName ?: "Artista",
-                                    url = item.url,
-                                    thumbnailUrl = item.thumbnails.lastOrNull()?.url,
-                                    durationText = durationFormatted
-                                )
-                            }
+                            .map { it.toSearchResult() }
                     } else {
                         emptyList()
                     }
@@ -315,20 +311,7 @@ object YouTubeHelper {
                     }
                 }
 
-                val tracks = allStreamItems.map { item ->
-                    val durationSec = item.duration
-                    val durationFormatted = if (durationSec > 0) {
-                        "%02d:%02d".format(durationSec / 60, durationSec % 60)
-                    } else ""
-
-                    YouTubeSearchResult(
-                        title = item.name ?: "Sin título",
-                        uploader = item.uploaderName ?: fallbackArtist,
-                        url = item.url,
-                        thumbnailUrl = item.thumbnails.lastOrNull()?.url,
-                        durationText = durationFormatted
-                    )
-                }
+                val tracks = allStreamItems.map { it.toSearchResult(fallbackArtist) }
 
                 // Protegemos todas las propiedades que puedan fallar en álbumes de YouTube Music
                 val title = runCatching { playlistExtractor.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Álbum"
@@ -394,20 +377,7 @@ object YouTubeHelper {
 
                             val list = extractor.initialPage.items
                                 .filterIsInstance<StreamInfoItem>()
-                                .map { item ->
-                                    val durationSec = item.duration
-                                    val durationFormatted = if (durationSec > 0) {
-                                        "%02d:%02d".format(durationSec / 60, durationSec % 60)
-                                    } else ""
-
-                                    YouTubeSearchResult(
-                                        title = item.name ?: "Sin título",
-                                        uploader = item.uploaderName ?: "Artista",
-                                        url = item.url,
-                                        thumbnailUrl = item.thumbnails.lastOrNull()?.url,
-                                        durationText = durationFormatted
-                                    )
-                                }
+                                .map { it.toSearchResult() }
                             Result.success(list)
                         } catch (e: CancellationException) {
                             throw e
@@ -479,20 +449,7 @@ object YouTubeHelper {
 
                             val rawSongs = allStreamItems
                                 .distinctBy { it.url }
-                                .map { item ->
-                                    val durationSec = item.duration
-                                    val durationFormatted = if (durationSec > 0) {
-                                        "%02d:%02d".format(durationSec / 60, durationSec % 60)
-                                    } else ""
-
-                                    YouTubeSearchResult(
-                                        title = item.name ?: "Sin título",
-                                        uploader = item.uploaderName ?: artistName,
-                                        url = item.url,
-                                        thumbnailUrl = item.thumbnails.lastOrNull()?.url,
-                                        durationText = durationFormatted
-                                    )
-                                }
+                                .map { it.toSearchResult(fallbackArtist = artistName) }
 
                             val cleanArtist = artistName.trim().lowercase()
                             val spamKeywords = listOf("tiktok", "tik tok", "sped up", "speed up", "slowed", "nightcore", "bass boost", "8d audio")

@@ -27,13 +27,16 @@ import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.util.toMediaItem
+import com.example.musiczui.util.toSong
 import com.example.musiczui.data.SettingsDataStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.log2
 import kotlin.math.pow
 import kotlinx.coroutines.Job
@@ -64,6 +67,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private var sleepTimerJob: Job? = null
     private var persistQueueJob: Job? = null
+    private var refreshCacheJob: Job? = null
+    private var hasSyncedFromLiveController = false
 
     // Estados reactivos de reproducción
     var currentSong by mutableStateOf<Song?>(null)
@@ -185,17 +190,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             currentPosition = 0L
 
             // Si estaba configurado apagar al terminar la canción actual:
-            if (isSleepTimerAtEndOfSong && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+            val stopForSleepTimer = isSleepTimerAtEndOfSong && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+            if (stopForSleepTimer) {
                 mediaController?.pause()
                 cancelSleepTimer()
                 Toast.makeText(context, "🌙 Temporizador: Reproducción finalizada", Toast.LENGTH_SHORT).show()
-                return
             }
 
             mediaController?.let { controller ->
                 currentQueueIndex = controller.currentMediaItemIndex.coerceAtLeast(0)
                 val remainingInPlayer = controller.mediaItemCount - (currentQueueIndex + 1)
-                if (pendingYouTubeQueue.isNotEmpty() && remainingInPlayer < 2) {
+                if (!stopForSleepTimer && pendingYouTubeQueue.isNotEmpty() && remainingInPlayer < 2) {
                     prefetchNextYouTubeTrack()
                 }
                 persistQueue()
@@ -209,16 +214,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     currentSong = found
                     isCurrentSongFavorite = favoriteSongs.any { it.id == found.id }
                     clearLoop()
-                    found.sourceUrl?.let { url ->
-                        recordRecentYouTubeSong(
-                            YouTubeSearchResult(
-                                title = found.title,
-                                uploader = found.artist,
-                                url = url,
-                                thumbnailUrl = found.albumArtUri?.toString(),
-                                durationText = ""
+                    if (!stopForSleepTimer) {
+                        found.sourceUrl?.let { url ->
+                            recordRecentYouTubeSong(
+                                YouTubeSearchResult(
+                                    title = found.title,
+                                    uploader = found.artist,
+                                    url = url,
+                                    thumbnailUrl = found.albumArtUri?.toString(),
+                                    durationText = ""
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -226,8 +233,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED && pendingYouTubeQueue.isNotEmpty()) {
-                playPendingYouTubeTrack(0)
+            if (playbackState == Player.STATE_ENDED) {
+                if (isSleepTimerAtEndOfSong) {
+                    cancelSleepTimer()
+                    Toast.makeText(context, "🌙 Temporizador: Reproducción finalizada", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (pendingYouTubeQueue.isNotEmpty()) {
+                    playPendingYouTubeTrack(0)
+                }
             }
         }
 
@@ -317,6 +331,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun syncFromActiveController(controller: MediaController) {
+        hasSyncedFromLiveController = true
+        isPlaying = controller.isPlaying
+        currentPosition = controller.currentPosition.coerceAtLeast(0L)
+        totalDuration = controller.duration.coerceAtLeast(0L)
+        currentQueueIndex = controller.currentMediaItemIndex.coerceAtLeast(0)
+
+        val activeQueue = (0 until controller.mediaItemCount).map { idx ->
+            controller.getMediaItemAt(idx).toSong()
+        }
+        queueList.clear()
+        queueList.addAll(activeQueue)
+
+        currentSong = queueList.getOrNull(currentQueueIndex) ?: controller.currentMediaItem?.toSong()
+        isCurrentSongFavorite = currentSong?.let { song -> favoriteSongs.any { it.id == song.id } } ?: false
+    }
+
     private fun connectMediaController() {
         try {
             val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -332,7 +363,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         repeatMode = controller.repeatMode
                         controller.addListener(playerListener)
                         applyCurrentDspToHardware()
-                        prepareRestoredTrackInPlayer()
+                        if (controller.mediaItemCount > 0) {
+                            syncFromActiveController(controller)
+                        } else {
+                            prepareRestoredTrackInPlayer()
+                        }
                     }
                 } catch (e: Exception) {
                     Log.e("Musiczui", "Error conectando MediaController en ViewModel", e)
@@ -389,6 +424,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val savedIndex = settingsDataStore.queueIndexFlow.first()
             val savedPendingYt = settingsDataStore.pendingYouTubeQueueFlow.first()
             val lastTrack = settingsDataStore.lastPlayedTrackFlow.first()
+
+            if (hasSyncedFromLiveController || (mediaController?.mediaItemCount ?: 0) > 0) {
+                if (pendingYouTubeQueue.isEmpty() && savedPendingYt.isNotEmpty()) {
+                    pendingYouTubeQueue.addAll(savedPendingYt)
+                }
+                return@launch
+            }
 
             if (savedQueue.isNotEmpty()) {
                 queueList.clear()
@@ -486,36 +528,54 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setEqualizerEnabled(enabled: Boolean) {
         isEqEnabled = enabled
-        PlaybackService.equalizer?.enabled = enabled
-        PlaybackService.bassBoost?.enabled = enabled && bassBoostStrength > 0f
+        try {
+            PlaybackService.equalizer?.enabled = enabled
+            PlaybackService.bassBoost?.enabled = enabled && bassBoostStrength > 0f
+        } catch (e: Exception) {
+            Log.w("Musiczui", "Fallo al alternar Equalizer/BassBoost nativo", e)
+        }
         persistEqSettings()
     }
 
     fun setBandLevel(bandIndex: Int, level: Int) {
         if (bandIndex in eqBandLevels.indices) {
             eqBandLevels[bandIndex] = level
-            PlaybackService.equalizer?.setBandLevel(bandIndex.toShort(), level.toShort())
+            try {
+                PlaybackService.equalizer?.setBandLevel(bandIndex.toShort(), level.toShort())
+            } catch (e: Exception) {
+                Log.w("Musiczui", "Fallo al ajustar banda $bandIndex del Equalizer", e)
+            }
             persistEqSettings()
         }
     }
 
     fun setBassBoost(strength: Float) {
         bassBoostStrength = strength
-        PlaybackService.bassBoost?.apply {
-            enabled = isEqEnabled && strength > 0f
-            setStrength((strength * 1000f).toInt().coerceIn(0, 1000).toShort())
+        try {
+            PlaybackService.bassBoost?.apply {
+                enabled = isEqEnabled && strength > 0f
+                setStrength((strength * 1000f).toInt().coerceIn(0, 1000).toShort())
+            }
+        } catch (e: Exception) {
+            Log.w("Musiczui", "Fallo al ajustar BassBoost nativo", e)
         }
         persistEqSettings()
     }
 
     fun applyEqPreset(presetIndex: Int) {
         val eq = PlaybackService.equalizer ?: return
-        if (presetIndex in 0 until eq.numberOfPresets.toInt()) {
-            eq.usePreset(presetIndex.toShort())
-            for (i in 0 until eq.numberOfBands.toInt()) {
-                eqBandLevels[i] = eq.getBandLevel(i.toShort()).toInt()
+        try {
+            if (presetIndex in 0 until eq.numberOfPresets.toInt()) {
+                eq.usePreset(presetIndex.toShort())
+                for (i in 0 until eq.numberOfBands.toInt()) {
+                    if (i in eqBandLevels.indices) {
+                        eqBandLevels[i] = eq.getBandLevel(i.toShort()).toInt()
+                    }
+                }
+                persistEqSettings()
             }
-            persistEqSettings()
+        } catch (e: Exception) {
+            Log.w("Musiczui", "Fallo al aplicar preset $presetIndex del Equalizer", e)
         }
     }
 
@@ -598,17 +658,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         pendingYouTubeQueue.clear()
         pendingYouTubeQueue.addAll(pendingTracks)
         playSongQueue(firstSong, listOf(firstSong), false)
-        firstSong.sourceUrl?.let { url ->
-            recordRecentYouTubeSong(
-                YouTubeSearchResult(
-                    title = firstSong.title,
-                    uploader = firstSong.artist,
-                    url = url,
-                    thumbnailUrl = firstSong.albumArtUri?.toString(),
-                    durationText = ""
-                )
-            )
-        }
         prefetchNextYouTubeTrack()
     }
 
@@ -778,15 +827,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // Asegura que los filtros y DSP estén activos en el hardware
         applyCurrentDspToHardware()
 
-        // Si ExoPlayer está vacío pero hay una canción restaurada en pantalla
-        if (controller.mediaItemCount == 0 && currentSong != null) {
-            val song = currentSong!!
-            if (isOfflineUncached(song)) {
-                Toast.makeText(context, "Sin conexión: esta canción no está guardada en caché", Toast.LENGTH_SHORT).show()
-                return
+        // Si ExoPlayer está vacío pero hay una cola o canción restaurada en pantalla
+        if (controller.mediaItemCount == 0 && (queueList.isNotEmpty() || currentSong != null)) {
+            currentSong?.let { song ->
+                if (isOfflineUncached(song)) {
+                    Toast.makeText(context, "Sin conexión: esta canción no está guardada en caché", Toast.LENGTH_SHORT).show()
+                    return
+                }
             }
-            controller.setMediaItem(song.toMediaItem(), currentPosition)
-            controller.prepare()
+            prepareRestoredTrackInPlayer()
             controller.volume = 1f
             controller.play()
             isPlaying = true
@@ -797,6 +846,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             controller.pause()
             isPlaying = false
         } else {
+            currentSong?.let { song ->
+                if (isOfflineUncached(song)) {
+                    Toast.makeText(context, "Sin conexión: esta canción no está guardada en caché", Toast.LENGTH_SHORT).show()
+                    return
+                }
+            }
+            if (controller.playbackState == Player.STATE_IDLE) {
+                controller.prepare()
+            } else if (controller.playbackState == Player.STATE_ENDED) {
+                controller.seekToDefaultPosition(controller.currentMediaItemIndex.coerceAtLeast(0))
+            }
             controller.volume = 1f
             controller.play()
             isPlaying = true
@@ -1040,25 +1100,36 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // --- ACCIONES DE CACHÉ DE YOUTUBE ---
 
     fun refreshCacheSize() {
-        val bytes = PlaybackService.getCacheSizeBytes(context)
-        val mb = (bytes / (1024.0 * 1024.0)).toFloat()
-        cacheUsedMb = mb
-        cacheSizeFormatted = "%.1f MB / %d MB".format(mb, cacheMaxMb)
+        refreshCacheJob?.cancel()
+        refreshCacheJob = viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                PlaybackService.getCacheSizeBytes(context)
+            }
+            val mb = (bytes / (1024.0 * 1024.0)).toFloat()
+            cacheUsedMb = mb
+            cacheSizeFormatted = "%.1f MB / %d MB".format(mb, cacheMaxMb)
+        }
     }
 
     fun updateCacheMaxMb(mb: Int) {
         cacheMaxMb = mb
         viewModelScope.launch {
             settingsDataStore.saveCacheMaxMb(mb)
-            PlaybackService.reconfigureCacheLimit(context, mb)
+            withContext(Dispatchers.IO) {
+                PlaybackService.reconfigureCacheLimit(context, mb)
+            }
             refreshCacheSize()
         }
     }
 
     fun clearYouTubeCache() {
-        PlaybackService.clearCache()
-        refreshCacheSize()
-        Toast.makeText(context, "Caché de YouTube vaciado", Toast.LENGTH_SHORT).show()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                PlaybackService.clearCache(context)
+            }
+            refreshCacheSize()
+            Toast.makeText(context, "Caché de YouTube vaciado", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun observePlaylists() {
@@ -1112,6 +1183,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             settingsDataStore.savePlaylists(playlists.toList())
         }
         Toast.makeText(context, "Playlist \"$clean\" creada", Toast.LENGTH_SHORT).show()
+    }
+
+    fun createPlaylistAndAddSong(name: String, song: Song) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        val newPlaylist = Playlist(name = clean, songs = listOf(song))
+        playlists.add(0, newPlaylist)
+        viewModelScope.launch {
+            settingsDataStore.savePlaylists(playlists.toList())
+        }
+        Toast.makeText(context, "Playlist \"$clean\" creada y canción agregada", Toast.LENGTH_SHORT).show()
     }
 
     fun renamePlaylist(id: String, newName: String) {

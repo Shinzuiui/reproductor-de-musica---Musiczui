@@ -26,8 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +35,7 @@ import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +92,18 @@ fun ArtworkDeck(
     var baseSeekPosition by remember { mutableStateOf<Long?>(null) }
     var lastTapTime by remember { mutableStateOf(0L) }
     var lastTapSide by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(song.id) {
+        seekJob?.cancel()
+        seekJob = null
+        showSeekRipple = false
+        accumulatedSeconds = 0
+        tapStreak = 0
+        seekSide = null
+        baseSeekPosition = null
+        lastTapTime = 0L
+        lastTapSide = null
+    }
 
     val coverScale by animateFloatAsState(
         targetValue = if (isPlaying) 1.0f else 0.90f,

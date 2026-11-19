@@ -69,6 +69,7 @@ import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeSearchResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private fun getFriendlyErrorMessage(context: Context, t: Throwable?): String {
@@ -117,11 +118,13 @@ fun YouTubeSearchTab(
     var artistTracks by remember { mutableStateOf(emptyList<YouTubeSearchResult>()) }
     var artistAlbums by remember { mutableStateOf(emptyList<YouTubeAlbumResult>()) }
     var isLoadingArtistDetails by remember { mutableStateOf(false) }
+    var artistLoadJob by remember { mutableStateOf<Job?>(null) }
 
     // Estados de navegación de un Álbum seleccionado
     var viewingAlbum by remember { mutableStateOf<YouTubeAlbumResult?>(null) }
     var albumTracks by remember { mutableStateOf(emptyList<YouTubeSearchResult>()) }
     var isLoadingAlbumTracks by remember { mutableStateOf(false) }
+    var albumLoadJob by remember { mutableStateOf<Job?>(null) }
 
     val recommendedGenres = remember {
         listOf(
@@ -197,6 +200,10 @@ fun YouTubeSearchTab(
     val performSearchOrExtract: () -> Unit = {
         val cleanInput = ytQuery.trim()
         if (cleanInput.isNotEmpty() && !isSearching && !isExtractingStream) {
+            artistLoadJob?.cancel()
+            albumLoadJob?.cancel()
+            isLoadingArtistDetails = false
+            isLoadingAlbumTracks = false
             viewingArtist = null
             viewingAlbum = null
             searchError = null
@@ -298,12 +305,15 @@ fun YouTubeSearchTab(
     }
 
     val openArtistDiscography: (YouTubeArtistResult) -> Unit = { artist ->
+        artistLoadJob?.cancel()
+        albumLoadJob?.cancel()
         viewingArtist = artist
         viewingAlbum = null
         isLoadingArtistDetails = true
+        isLoadingAlbumTracks = false
         artistTracks = emptyList()
         artistAlbums = emptyList()
-        coroutineScope.launch {
+        artistLoadJob = coroutineScope.launch {
             try {
                 val res = YouTubeHelper.getArtistDetails(artist.name, artist.url)
                 res.onSuccess { details ->
@@ -323,10 +333,11 @@ fun YouTubeSearchTab(
     }
 
     val openAlbumView: (YouTubeAlbumResult) -> Unit = { album ->
+        albumLoadJob?.cancel()
         viewingAlbum = album
         isLoadingAlbumTracks = true
         albumTracks = emptyList()
-        coroutineScope.launch {
+        albumLoadJob = coroutineScope.launch {
             try {
                 val res = YouTubeHelper.extractPlaylist(album.url, fallbackArtist = album.artist)
                 res.onSuccess { playlist ->
@@ -356,7 +367,11 @@ fun YouTubeSearchTab(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { viewingAlbum = null }) {
+                TextButton(onClick = {
+                    albumLoadJob?.cancel()
+                    isLoadingAlbumTracks = false
+                    viewingAlbum = null
+                }) {
                     Text("← Volver a ${currentArtist?.name ?: "Artista"}", fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -525,7 +540,13 @@ fun YouTubeSearchTab(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { viewingArtist = null }) {
+                TextButton(onClick = {
+                    artistLoadJob?.cancel()
+                    albumLoadJob?.cancel()
+                    isLoadingArtistDetails = false
+                    isLoadingAlbumTracks = false
+                    viewingArtist = null
+                }) {
                     Text("← Volver a la búsqueda", fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -656,7 +677,7 @@ fun YouTubeSearchTab(
                                 contentPadding = PaddingValues(horizontal = 14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(artistAlbums) { album ->
+                                items(artistAlbums, key = { "alb_card_${it.url}" }) { album ->
                                     Card(
                                         modifier = Modifier
                                             .width(135.dp)
@@ -940,7 +961,7 @@ fun YouTubeSearchTab(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                items(recentSongs) { songItem ->
+                                items(recentSongs, key = { "recent_${it.url}" }) { songItem ->
                                     Card(
                                         modifier = Modifier
                                             .width(135.dp)

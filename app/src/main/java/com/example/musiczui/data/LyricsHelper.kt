@@ -34,28 +34,35 @@ object LyricsHelper {
     private val cache = ConcurrentHashMap<String, LyricsResult>()
     private val notFoundKeys = ConcurrentHashMap.newKeySet<String>()
 
+    private val REGEX_PARENS_TAGS = Regex("""(?i)\(?(official\s*(music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\)?""")
+    private val REGEX_BRACKETS_TAGS = Regex("""(?i)\[?(official\s*(music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\]?""")
+    private val REGEX_FEAT = Regex("""(?i)\(?(ft\.|feat\.).*?\)""")
+    private val REGEX_WHITESPACE = Regex("""\s+""")
+    private val REGEX_TOPIC = Regex("""(?i)\s*-\s*topic$""")
+    private val REGEX_VEVO = Regex("""(?i)\s*vevo$""")
+    private val REGEX_LRC_LINE = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)""")
+
     fun cleanTitle(raw: String): String {
         return raw
-            .replace(Regex("""(?i)\(?(official\s*(music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\)?"""), "")
-            .replace(Regex("""(?i)\[?(official\s*(music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\]?"""), "")
-            .replace(Regex("""(?i)\(?(ft\.|feat\.).*?\)"""), "")
-            .replace(Regex("""\s+"""), " ")
+            .replace(REGEX_PARENS_TAGS, "")
+            .replace(REGEX_BRACKETS_TAGS, "")
+            .replace(REGEX_FEAT, "")
+            .replace(REGEX_WHITESPACE, " ")
             .trim()
     }
 
     fun cleanArtist(raw: String): String {
         return raw
-            .replace(Regex("""(?i)\s*-\s*topic$"""), "")
-            .replace(Regex("""(?i)\s*vevo$"""), "")
+            .replace(REGEX_TOPIC, "")
+            .replace(REGEX_VEVO, "")
             .trim()
     }
 
     fun parseLrc(lrcText: String): List<LyricLine> {
         val lines = mutableListOf<LyricLine>()
-        val regex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)""")
 
         lrcText.lines().forEach { rawLine ->
-            val match = regex.find(rawLine.trim())
+            val match = REGEX_LRC_LINE.find(rawLine.trim())
             if (match != null) {
                 val min = match.groupValues[1].toLongOrNull() ?: 0L
                 val sec = match.groupValues[2].toLongOrNull() ?: 0L
@@ -76,11 +83,19 @@ object LyricsHelper {
         return lines.sortedBy { it.timeMs }
     }
 
-    suspend fun getLyrics(title: String, artist: String, durationSec: Int = 0): LyricsResult? = withContext(Dispatchers.IO) {
+    suspend fun getLyrics(
+        title: String,
+        artist: String,
+        durationSec: Int = 0,
+        forceRefresh: Boolean = false
+    ): LyricsResult? = withContext(Dispatchers.IO) {
         val cTitle = cleanTitle(title)
         val cArtist = cleanArtist(artist)
         val cacheKey = "$cArtist||$cTitle".lowercase()
 
+        if (forceRefresh) {
+            notFoundKeys.remove(cacheKey)
+        }
         cache[cacheKey]?.let { return@withContext it }
         if (notFoundKeys.contains(cacheKey)) {
             return@withContext null
@@ -152,10 +167,13 @@ object LyricsHelper {
         null
     }
 
+    private fun JSONObject.optNonBlankString(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
     private fun parseLyricsJson(json: JSONObject): LyricsResult? {
         val instrumental = json.optBoolean("instrumental", false)
-        val synced = json.optString("syncedLyrics").takeIf { it.isNotBlank() }
-        val plain = json.optString("plainLyrics").takeIf { it.isNotBlank() }
+        val synced = json.optNonBlankString("syncedLyrics")
+        val plain = json.optNonBlankString("plainLyrics")
 
         if (instrumental) {
             return LyricsResult(isInstrumental = true)

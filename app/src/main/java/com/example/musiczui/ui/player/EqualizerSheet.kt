@@ -152,44 +152,59 @@ fun EqualizerSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             // Sliders individuales por banda de frecuencia
-            frequencies.forEachIndexed { index, freqHz ->
-                val currentLevel = levels.getOrElse(index) { 0 }
-                val label = if (freqHz >= 1000) "${freqHz / 1000} kHz" else "$freqHz Hz"
-                val dbVal = "%.1f dB".format(currentLevel / 100.0)
+            if (frequencies.isEmpty()) {
+                Text(
+                    text = "No se detectaron bandas de ecualización en este dispositivo.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                val safeMin = minLevel.toFloat()
+                val safeMax = maxLevel.toFloat().coerceAtLeast(safeMin + 1f)
+                frequencies.forEachIndexed { index, freqHz ->
+                    val currentLevel = levels.getOrElse(index) { 0 }
+                    val label = if (freqHz >= 1000) {
+                        if (freqHz % 1000 == 0) "${freqHz / 1000} kHz" else "%.1f kHz".format(freqHz / 1000.0)
+                    } else {
+                        "$freqHz Hz"
+                    }
+                    val dbVal = "%.1f dB".format(currentLevel / 100.0)
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
                     ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (currentLevel > 0) "+$dbVal" else dbVal,
-                            style = MonospaceNumbers,
-                            color = if (isEnabled) CyanNeon else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (currentLevel > 0) "+$dbVal" else dbVal,
+                                style = MonospaceNumbers,
+                                color = if (isEnabled) CyanNeon else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            )
+                        }
+
+                        Slider(
+                            value = currentLevel.toFloat().coerceIn(safeMin, safeMax),
+                            onValueChange = { onBandChange(index, it.toInt()) },
+                            valueRange = safeMin..safeMax,
+                            enabled = isEnabled,
+                            colors = SliderDefaults.colors(
+                                thumbColor = CyanNeon,
+                                activeTrackColor = CyanNeon,
+                                disabledThumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                                disabledActiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f)
+                            )
                         )
                     }
-
-                    Slider(
-                        value = currentLevel.toFloat(),
-                        onValueChange = { onBandChange(index, it.toInt()) },
-                        valueRange = minLevel.toFloat()..maxLevel.toFloat(),
-                        enabled = isEnabled,
-                        colors = SliderDefaults.colors(
-                            thumbColor = CyanNeon,
-                            activeTrackColor = CyanNeon,
-                            disabledThumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                            disabledActiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f)
-                        )
-                    )
                 }
             }
 

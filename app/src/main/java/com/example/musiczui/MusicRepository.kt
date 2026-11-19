@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Log
 import com.example.musiczui.model.Song
 
 fun getLocalSongs(context: Context): List<Song> {
@@ -24,31 +25,36 @@ fun getLocalSongs(context: Context): List<Song> {
 
     val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
 
-    context.contentResolver.query(
-        collection,
-        projection,
-        selection,
-        null,
-        "${MediaStore.Audio.Media.TITLE} ASC"
-    )?.use { cursor ->
-        val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-        val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-        val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-        val albumIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+    try {
+        context.contentResolver.query(
+            collection,
+            projection,
+            selection,
+            null,
+            "${MediaStore.Audio.Media.TITLE} ASC"
+        )?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val albumIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
 
-        val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
+            val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
 
-        while (cursor.moveToNext()) {
-            val id = cursor.getLong(idColumn)
-            val title = cursor.getString(titleColumn) ?: "Sin título"
-            val artist = cursor.getString(artistColumn) ?: "Desconocido"
-            val albumId = cursor.getLong(albumIdColumn)
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idColumn)
+                val title = cursor.getString(titleColumn)?.takeIf { it.isNotBlank() } ?: "Sin título"
+                val rawArtist = cursor.getString(artistColumn)
+                val artist = if (rawArtist.isNullOrBlank() || rawArtist == "<unknown>") "Desconocido" else rawArtist
+                val albumId = cursor.getLong(albumIdColumn)
 
-            val contentUri = ContentUris.withAppendedId(collection, id)
-            val albumArtUri = ContentUris.withAppendedId(albumArtBaseUri, albumId)
+                val contentUri = ContentUris.withAppendedId(collection, id)
+                val albumArtUri = if (albumId > 0L) ContentUris.withAppendedId(albumArtBaseUri, albumId) else null
 
-            songs.add(Song(id, title, artist, contentUri, albumArtUri))
+                songs.add(Song(id, title, artist, contentUri, albumArtUri))
+            }
         }
+    } catch (e: Exception) {
+        Log.w("Musiczui", "Error consultando canciones locales", e)
     }
     return songs
 }

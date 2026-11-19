@@ -232,7 +232,9 @@ class PlaybackService : MediaSessionService() {
             if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
             try {
                 equalizer?.release()
+                equalizer = null
                 bassBoost?.release()
+                bassBoost = null
 
                 // Se inicializan desactivados para evitar que AudioFlinger cargue librerías de efectos pesadas
                 // que degradan o entrecortan el audio al abrir la cámara. Se activan solo si el usuario los habilita.
@@ -290,13 +292,7 @@ class PlaybackService : MediaSessionService() {
                 val activeEvictor = cacheEvictor
                 if (activeCache != null && activeEvictor != null) {
                     val targetBytes = newMaxMb.toLong() * 1024L * 1024L
-                    Thread {
-                        try {
-                            activeEvictor.updateMaxBytes(activeCache, targetBytes)
-                        } catch (e: Exception) {
-                            Log.e("Musiczui", "Fallo al ajustar límite de SimpleCache", e)
-                        }
-                    }.start()
+                    activeEvictor.updateMaxBytes(activeCache, targetBytes)
                 }
             } catch (e: Exception) {
                 Log.e("Musiczui", "Fallo al reconfigurar SimpleCache", e)
@@ -341,14 +337,15 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        fun clearCache() {
+        fun clearCache(context: Context) {
             try {
-                downloadCache?.let { cache ->
-                    val keys = cache.keys.toList()
-                    for (key in keys) {
-                        cache.removeResource(key)
-                    }
+                val cache = getCache(context)
+                val keys = cache.keys.toList()
+                for (key in keys) {
+                    cache.removeResource(key)
                 }
+                resolvedStreamCache.clear()
+                forceResolveKeys.clear()
             } catch (e: Exception) {
                 Log.e("Musiczui", "Fallo al vaciar SimpleCache", e)
             }

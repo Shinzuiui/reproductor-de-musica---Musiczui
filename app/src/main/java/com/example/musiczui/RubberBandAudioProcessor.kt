@@ -8,69 +8,104 @@ import java.nio.ByteOrder
 
 class RubberBandAudioProcessor : BaseAudioProcessor() {
 
+    private val nativeLock = Any()
     private var handle: Long = 0L
+    private var configuredSampleRate: Int = 0
+    private var configuredChannelCount: Int = 0
+
+    @Volatile
     private var pitchSemiTones: Float = 0f
+    @Volatile
     private var tempo: Float = 1.0f
+    @Volatile
     private var reverbWet: Float = 0f
+    @Volatile
     private var formantPreserved: Boolean = false
+    @Volatile
     private var transientMode: Int = 1 // 0: Crisp (Beats), 1: Balanced (Mixed), 2: Smooth (Acoustic)
 
+    private fun isEffectActive(): Boolean =
+        tempo != 1.0f || pitchSemiTones != 0f || reverbWet > 0.001f
+
+    private fun ensureNativeHandleLocked(): Long {
+        if (handle == 0L && configuredSampleRate > 0 && configuredChannelCount > 0) {
+            handle = RubberBandNative.createInstance(configuredSampleRate, configuredChannelCount)
+            RubberBandNative.setPitchSemiTones(handle, pitchSemiTones)
+            RubberBandNative.setTempo(handle, tempo)
+            RubberBandNative.setFormantPreserved(handle, formantPreserved)
+            RubberBandNative.setTransientsOption(handle, transientMode)
+        }
+        return handle
+    }
+
     fun setPitchSemiTones(semiTones: Float) {
-        if (pitchSemiTones != semiTones) {
-            pitchSemiTones = semiTones
-            if (handle != 0L) {
-                RubberBandNative.setPitchSemiTones(handle, pitchSemiTones)
+        synchronized(nativeLock) {
+            if (pitchSemiTones != semiTones) {
+                pitchSemiTones = semiTones
+                if (handle != 0L) {
+                    RubberBandNative.setPitchSemiTones(handle, pitchSemiTones)
+                }
             }
         }
     }
 
     fun setTempo(newTempo: Float) {
-        if (tempo != newTempo) {
-            tempo = newTempo
-            if (handle != 0L) {
-                RubberBandNative.setTempo(handle, tempo)
+        synchronized(nativeLock) {
+            if (tempo != newTempo) {
+                tempo = newTempo
+                if (handle != 0L) {
+                    RubberBandNative.setTempo(handle, tempo)
+                }
             }
         }
     }
 
     fun setFormantPreserved(preserved: Boolean) {
-        if (formantPreserved != preserved) {
-            formantPreserved = preserved
-            if (handle != 0L) {
-                RubberBandNative.setFormantPreserved(handle, formantPreserved)
+        synchronized(nativeLock) {
+            if (formantPreserved != preserved) {
+                formantPreserved = preserved
+                if (handle != 0L) {
+                    RubberBandNative.setFormantPreserved(handle, formantPreserved)
+                }
             }
         }
     }
 
     fun setTransientMode(mode: Int) {
-        if (transientMode != mode) {
-            transientMode = mode
-            if (handle != 0L) {
-                RubberBandNative.setTransientsOption(handle, transientMode)
+        synchronized(nativeLock) {
+            if (transientMode != mode) {
+                transientMode = mode
+                if (handle != 0L) {
+                    RubberBandNative.setTransientsOption(handle, transientMode)
+                }
             }
         }
     }
 
     fun updateReverb(roomSize: Float, damp: Float, wet: Float) {
-        reverbWet = wet
-        RubberBandNative.setReverbParams(roomSize, damp, wet)
+        synchronized(nativeLock) {
+            reverbWet = wet
+            RubberBandNative.setReverbParams(roomSize, damp, wet)
+        }
     }
 
     fun resetEffects() {
-        pitchSemiTones = 0f
-        tempo = 1.0f
-        reverbWet = 0f
-        formantPreserved = false
-        transientMode = 1
+        synchronized(nativeLock) {
+            pitchSemiTones = 0f
+            tempo = 1.0f
+            reverbWet = 0f
+            formantPreserved = false
+            transientMode = 1
 
-        if (handle != 0L) {
-            RubberBandNative.setPitchSemiTones(handle, 0f)
-            RubberBandNative.setTempo(handle, 1.0f)
-            RubberBandNative.setFormantPreserved(handle, false)
-            RubberBandNative.setTransientsOption(handle, 1)
-            RubberBandNative.reset(handle)
+            if (handle != 0L) {
+                RubberBandNative.setPitchSemiTones(handle, 0f)
+                RubberBandNative.setTempo(handle, 1.0f)
+                RubberBandNative.setFormantPreserved(handle, false)
+                RubberBandNative.setTransientsOption(handle, 1)
+                RubberBandNative.reset(handle)
+            }
+            RubberBandNative.setReverbParams(0.5f, 0.2f, 0f)
         }
-        RubberBandNative.setReverbParams(0.5f, 0.2f, 0f)
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -78,17 +113,18 @@ class RubberBandAudioProcessor : BaseAudioProcessor() {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
 
-        if (handle != 0L) {
-            RubberBandNative.deleteInstance(handle)
+        synchronized(nativeLock) {
+            configuredSampleRate = inputAudioFormat.sampleRate
+            configuredChannelCount = inputAudioFormat.channelCount
+            if (handle != 0L) {
+                RubberBandNative.deleteInstance(handle)
+                handle = 0L
+            }
+            // Inicialización perezosa: solo reserva FFT R3 en memoria nativa si hay efectos activos
+            if (isEffectActive()) {
+                ensureNativeHandleLocked()
+            }
         }
-        handle = RubberBandNative.createInstance(
-            inputAudioFormat.sampleRate,
-            inputAudioFormat.channelCount
-        )
-        RubberBandNative.setPitchSemiTones(handle, pitchSemiTones)
-        RubberBandNative.setTempo(handle, tempo)
-        RubberBandNative.setFormantPreserved(handle, formantPreserved)
-        RubberBandNative.setTransientsOption(handle, transientMode)
 
         // Salida 16-bit PCM estándar compatible con toda la cadena interna de Media3
         return inputAudioFormat
@@ -98,54 +134,64 @@ class RubberBandAudioProcessor : BaseAudioProcessor() {
         if (!inputBuffer.hasRemaining()) return
 
         // 1. Bypass ultra-rápido: Si no hay efectos de pitch/tempo/reverb, pasamos el bloque directo
-        if (tempo == 1.0f && pitchSemiTones == 0f && reverbWet <= 0.001f) {
+        if (!isEffectActive()) {
             val bytes = inputBuffer.remaining()
             val outBuffer = replaceOutputBuffer(bytes)
             outBuffer.put(inputBuffer)
             outBuffer.flip()
 
-            if (handle != 0L && RubberBandNative.available(handle) > 0) {
-                RubberBandNative.reset(handle)
+            if (handle != 0L) {
+                synchronized(nativeLock) {
+                    if (handle != 0L && RubberBandNative.available(handle) > 0) {
+                        RubberBandNative.reset(handle)
+                    }
+                }
             }
             return
         }
 
-        if (handle == 0L) return
+        synchronized(nativeLock) {
+            val currentHandle = ensureNativeHandleLocked()
+            if (currentHandle == 0L) return
 
-        val channelCount = inputAudioFormat.channelCount
-        val bytesToRead = inputBuffer.remaining()
-        val numFrames = (bytesToRead / 2) / channelCount
+            val channelCount = inputAudioFormat.channelCount
+            val bytesToRead = inputBuffer.remaining()
+            val numFrames = (bytesToRead / 2) / channelCount
+            if (numFrames <= 0) return
 
-        RubberBandNative.processDirect(
-            handle,
-            inputBuffer,
-            inputBuffer.position(),
-            numFrames
-        )
-        inputBuffer.position(inputBuffer.position() + bytesToRead)
+            RubberBandNative.processDirect(
+                currentHandle,
+                inputBuffer,
+                inputBuffer.position(),
+                numFrames
+            )
+            inputBuffer.position(inputBuffer.position() + bytesToRead)
 
-        val availableFrames = RubberBandNative.available(handle)
-        if (availableFrames > 0) {
-            drainOutput(channelCount, availableFrames)
-        }
-    }
-
-    override fun onQueueEndOfStream() {
-        if (handle != 0L) {
-            val availableFrames = RubberBandNative.available(handle)
+            val availableFrames = RubberBandNative.available(currentHandle)
             if (availableFrames > 0) {
-                drainOutput(inputAudioFormat.channelCount, availableFrames)
+                drainOutputLocked(currentHandle, channelCount, availableFrames)
             }
         }
     }
 
-    private fun drainOutput(channelCount: Int, availableFrames: Int) {
+    override fun onQueueEndOfStream() {
+        synchronized(nativeLock) {
+            if (handle != 0L) {
+                val availableFrames = RubberBandNative.available(handle)
+                if (availableFrames > 0) {
+                    drainOutputLocked(handle, inputAudioFormat.channelCount, availableFrames)
+                }
+            }
+        }
+    }
+
+    private fun drainOutputLocked(currentHandle: Long, channelCount: Int, availableFrames: Int) {
         val bytesNeeded = availableFrames * channelCount * 2
         val outBuffer = replaceOutputBuffer(bytesNeeded)
         outBuffer.order(ByteOrder.LITTLE_ENDIAN)
 
         val retrievedFrames = RubberBandNative.retrieveDirect(
-            handle,
+            currentHandle,
             outBuffer,
             availableFrames
         )
@@ -153,19 +199,28 @@ class RubberBandAudioProcessor : BaseAudioProcessor() {
         if (retrievedFrames > 0) {
             outBuffer.position(0)
             outBuffer.limit(retrievedFrames * channelCount * 2)
+        } else {
+            outBuffer.position(0)
+            outBuffer.limit(0)
         }
     }
 
     override fun onFlush() {
-        if (handle != 0L) {
-            RubberBandNative.reset(handle)
+        synchronized(nativeLock) {
+            if (handle != 0L) {
+                RubberBandNative.reset(handle)
+            }
         }
     }
 
     override fun onReset() {
-        if (handle != 0L) {
-            RubberBandNative.deleteInstance(handle)
-            handle = 0L
+        synchronized(nativeLock) {
+            if (handle != 0L) {
+                RubberBandNative.deleteInstance(handle)
+                handle = 0L
+            }
+            configuredSampleRate = 0
+            configuredChannelCount = 0
         }
     }
 }

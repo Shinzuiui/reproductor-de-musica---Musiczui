@@ -1,6 +1,7 @@
 package com.example.musiczui.data
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -9,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class LyricLine(
@@ -29,7 +31,8 @@ object LyricsHelper {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private val cache = mutableMapOf<String, LyricsResult?>()
+    private val cache = ConcurrentHashMap<String, LyricsResult>()
+    private val notFoundKeys = ConcurrentHashMap.newKeySet<String>()
 
     fun cleanTitle(raw: String): String {
         return raw
@@ -78,10 +81,12 @@ object LyricsHelper {
         val cArtist = cleanArtist(artist)
         val cacheKey = "$cArtist||$cTitle".lowercase()
 
-        if (cache.containsKey(cacheKey)) {
-            return@withContext cache[cacheKey]
+        cache[cacheKey]?.let { return@withContext it }
+        if (notFoundKeys.contains(cacheKey)) {
+            return@withContext null
         }
 
+        var completedNetworkCheck = false
         try {
             // 1. Intento directo con /api/get
             val encTitle = URLEncoder.encode(cTitle, StandardCharsets.UTF_8.toString())
@@ -96,14 +101,16 @@ object LyricsHelper {
                 .header("User-Agent", "Musiczui-Player/1.0 (Android; Audiophile DSP)")
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful) {
-                val body = response.body?.string() ?: ""
-                val json = JSONObject(body)
-                val result = parseLyricsJson(json)
-                if (result != null) {
-                    cache[cacheKey] = result
-                    return@withContext result
+            client.newCall(request).execute().use { response ->
+                completedNetworkCheck = true
+                if (response.isSuccessful) {
+                    val body = response.body?.string() ?: ""
+                    val json = JSONObject(body)
+                    val result = parseLyricsJson(json)
+                    if (result != null) {
+                        cache[cacheKey] = result
+                        return@withContext result
+                    }
                 }
             }
 
@@ -117,24 +124,31 @@ object LyricsHelper {
                 .header("User-Agent", "Musiczui-Player/1.0 (Android; Audiophile DSP)")
                 .build()
 
-            val searchResp = client.newCall(searchReq).execute()
-            if (searchResp.isSuccessful) {
-                val body = searchResp.body?.string() ?: ""
-                val arr = JSONArray(body)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val result = parseLyricsJson(obj)
-                    if (result != null && (result.syncedLyrics.isNotEmpty() || !result.plainLyrics.isNullOrBlank() || result.isInstrumental)) {
-                        cache[cacheKey] = result
-                        return@withContext result
+            client.newCall(searchReq).execute().use { searchResp ->
+                completedNetworkCheck = true
+                if (searchResp.isSuccessful) {
+                    val body = searchResp.body?.string() ?: ""
+                    val arr = JSONArray(body)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val result = parseLyricsJson(obj)
+                        if (result != null && (result.syncedLyrics.isNotEmpty() || !result.plainLyrics.isNullOrBlank() || result.isInstrumental)) {
+                            cache[cacheKey] = result
+                            return@withContext result
+                        }
                     }
                 }
             }
-        } catch (e: Exception) {
-            Log.w("Musiczui", "Fallo al buscar letras: ${e.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            completedNetworkCheck = false
+            Log.w("Musiczui", "Fallo al buscar letras: ${t.message}")
         }
 
-        cache[cacheKey] = null
+        if (completedNetworkCheck) {
+            notFoundKeys.add(cacheKey)
+        }
         null
     }
 

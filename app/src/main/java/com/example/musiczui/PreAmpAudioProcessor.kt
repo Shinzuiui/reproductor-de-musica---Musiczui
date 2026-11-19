@@ -9,9 +9,11 @@ import kotlin.math.pow
 
 class PreAmpAudioProcessor : BaseAudioProcessor() {
 
+    @Volatile
     var gainDb: Float = 0.0f
         private set
 
+    @Volatile
     private var gainFactor: Float = 1.0f
     private var sampleArray = ShortArray(4096)
 

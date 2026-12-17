@@ -6,6 +6,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.example.musiczui.YouTubeHelper
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.YouTubeSearchResult
 
 fun Song.toMediaItem(): MediaItem {
     val cacheKey = YouTubeHelper.buildCacheKey(sourceUrl)
@@ -38,6 +39,15 @@ fun Song.toMediaItem(): MediaItem {
 
     return builder.build()
 }
+
+fun YouTubeSearchResult.toSong(): Song = Song(
+    id = url.hashCode().toLong(),
+    title = title,
+    artist = uploader,
+    uri = Uri.parse(url),
+    albumArtUri = thumbnailUrl?.let { Uri.parse(it) },
+    sourceUrl = url
+)
 
 fun MediaItem.toSong(): Song {
     val extras = mediaMetadata.extras

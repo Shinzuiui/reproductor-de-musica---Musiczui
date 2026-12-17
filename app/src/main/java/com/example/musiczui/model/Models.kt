@@ -70,5 +70,7 @@ data class Playlist(
     val id: String = java.util.UUID.randomUUID().toString(),
     val name: String,
     val songs: List<Song> = emptyList(),
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val sourceUrl: String? = null,
+    val lastSyncedAt: Long? = null
 )

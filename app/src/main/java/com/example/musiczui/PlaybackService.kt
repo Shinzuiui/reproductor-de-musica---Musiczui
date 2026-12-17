@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.widget.Toast
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -146,6 +147,7 @@ class PlaybackService : MediaSessionService() {
     private var retryCountForCurrentItem = 0
     private val underrunTimestamps = ArrayDeque<Long>()
     private var lastUnderrunRecoveryMs = 0L
+    private var activeErrorToast: Toast? = null
 
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "musiczui_playback_channel"
@@ -486,25 +488,35 @@ class PlaybackService : MediaSessionService() {
                     return
                 }
 
+                val rawTitle = currentItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                val shortTitle = rawTitle?.let { if (it.length > 26) it.take(25) + "…" else it }
+                val trackLabel = if (shortTitle != null) "\"$shortTitle\"" else "esta canción"
+
                 if (!networkUp) {
                     val offlineIdx = findNextPlayableOfflineIndex(player, failingIndex)
                     if (offlineIdx != C.INDEX_UNSET) {
+                        showPlaybackErrorToast("Sin conexión: $trackLabel sin caché, saltando…")
                         retryCountForCurrentItem = 0
                         player.seekToDefaultPosition(offlineIdx)
                         player.prepare()
                         player.play()
                     } else {
+                        showPlaybackErrorToast("Sin conexión: esta canción no está guardada en caché")
                         player.pause()
                     }
                     return
                 }
 
+                val reason = YouTubeHelper.getShortPlaybackErrorReason(error, this@PlaybackService)
                 retryCountForCurrentItem = 0
                 if (consecutiveSkipFailures < 5 && player.hasNextMediaItem()) {
                     consecutiveSkipFailures++
+                    showPlaybackErrorToast("No se puede reproducir $trackLabel ($reason), saltando…")
                     player.seekToNextMediaItem()
                     player.prepare()
                     player.play()
+                } else {
+                    showPlaybackErrorToast("No se puede reproducir $trackLabel ($reason)")
                 }
             }
         })
@@ -666,6 +678,15 @@ class PlaybackService : MediaSessionService() {
             audioFocusChangeListener?.let { am.abandonAudioFocus(it) }
         }
         hasAudioFocus = false
+    }
+
+    private fun showPlaybackErrorToast(message: String) {
+        mainHandler.post {
+            activeErrorToast?.cancel()
+            activeErrorToast = Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).apply {
+                show()
+            }
+        }
     }
 
     private fun preWarmNextTrack(player: Player) {

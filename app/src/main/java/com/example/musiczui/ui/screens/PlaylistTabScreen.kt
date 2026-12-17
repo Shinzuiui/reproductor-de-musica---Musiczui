@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.musiczui.YouTubeHelper
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.ui.theme.CyanNeon
@@ -39,13 +40,25 @@ fun PlaylistTabScreen(
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onRemoveSongFromPlaylist: (String, Long) -> Unit,
-    onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit
+    onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit,
+    syncingPlaylistIds: Set<String> = emptySet(),
+    onSyncYouTubePlaylist: (String, String?, Boolean, ((Boolean, String) -> Unit)?) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
 
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     val activePlaylist = remember(selectedPlaylistId, playlists) {
         playlists.firstOrNull { it.id == selectedPlaylistId }
+    }
+
+    LaunchedEffect(activePlaylist?.id) {
+        val pl = activePlaylist ?: return@LaunchedEffect
+        if (!pl.sourceUrl.isNullOrBlank() && YouTubeHelper.isNetworkAvailable(context)) {
+            val elapsed = System.currentTimeMillis() - (pl.lastSyncedAt ?: 0L)
+            if (elapsed >= 5 * 60_000L && !syncingPlaylistIds.contains(pl.id)) {
+                onSyncYouTubePlaylist(pl.id, null, true, null)
+            }
+        }
     }
 
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -57,6 +70,10 @@ fun PlaylistTabScreen(
     var showImportDialog by remember { mutableStateOf(false) }
     var importUrl by remember { mutableStateOf("") }
     var isImporting by remember { mutableStateOf(false) }
+
+    var playlistToLinkUrl by remember { mutableStateOf<Playlist?>(null) }
+    var linkUrlValue by remember { mutableStateOf("") }
+    var isLinkingAndSyncing by remember { mutableStateOf(false) }
 
     // --- DIÁLOGO: CREAR PLAYLIST ---
     if (showCreateDialog) {
@@ -139,7 +156,7 @@ fun PlaylistTabScreen(
             text = {
                 Column {
                     Text(
-                        text = "Pega el enlace de una playlist de YouTube o YouTube Music (ej: https://music.youtube.com/playlist?list=...):",
+                        text = "Pega el enlace de una playlist Pública u Oculta (No listada) de YouTube o YouTube Music (ej: https://music.youtube.com/playlist?list=...):",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -152,6 +169,12 @@ fun PlaylistTabScreen(
                         enabled = !isImporting,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Las listas importadas se podrán sincronizar después para sumar canciones nuevas.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                     )
                     if (isImporting) {
                         Spacer(modifier = Modifier.height(12.dp))
@@ -197,17 +220,87 @@ fun PlaylistTabScreen(
         )
     }
 
+    // --- DIÁLOGO: VINCULAR ENLACE DE YOUTUBE PARA SINCRONIZACIÓN ---
+    if (playlistToLinkUrl != null) {
+        val targetPlaylist = playlistToLinkUrl!!
+        AlertDialog(
+            onDismissRequest = { if (!isLinkingAndSyncing) playlistToLinkUrl = null },
+            title = { Text("🔗 Vincular Playlist de YouTube", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        text = "Pega el enlace Público u Oculto (No listado) de YouTube Music para sincronizar nuevas canciones en \"${targetPlaylist.name}\":",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = linkUrlValue,
+                        onValueChange = { linkUrlValue = it },
+                        placeholder = { Text("https://music.youtube.com/playlist?list=...") },
+                        singleLine = true,
+                        enabled = !isLinkingAndSyncing,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    if (isLinkingAndSyncing) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (linkUrlValue.isNotBlank() && !isLinkingAndSyncing) {
+                            isLinkingAndSyncing = true
+                            onSyncYouTubePlaylist(targetPlaylist.id, linkUrlValue.trim(), false) { success, msg ->
+                                isLinkingAndSyncing = false
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                if (success) {
+                                    playlistToLinkUrl = null
+                                    linkUrlValue = ""
+                                }
+                            }
+                        }
+                    },
+                    enabled = linkUrlValue.isNotBlank() && !isLinkingAndSyncing
+                ) {
+                    Text(if (isLinkingAndSyncing) "Sincronizando..." else "Vincular y sincronizar")
+                }
+            },
+            dismissButton = {
+                if (!isLinkingAndSyncing) {
+                    TextButton(onClick = { playlistToLinkUrl = null }) {
+                        Text("Cancelar")
+                    }
+                }
+            }
+        )
+    }
+
     // --- VISTA 1: DETALLE DE UNA PLAYLIST SELECCIONADA ---
     if (activePlaylist != null) {
+        val isSyncingActive = syncingPlaylistIds.contains(activePlaylist.id)
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = { selectedPlaylistId = null }) {
                     Text("← Todas las playlists", fontWeight = FontWeight.SemiBold)
+                }
+
+                if (activePlaylist.sourceUrl.isNullOrBlank()) {
+                    TextButton(onClick = {
+                        linkUrlValue = ""
+                        playlistToLinkUrl = activePlaylist
+                    }) {
+                        Text("🔗 Vincular YT", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 
@@ -227,14 +320,32 @@ fun PlaylistTabScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${activePlaylist.songs.size} canciones",
+                        text = buildString {
+                            append("${activePlaylist.songs.size} canciones")
+                            if (!activePlaylist.sourceUrl.isNullOrBlank()) {
+                                append(if (isSyncingActive) " • Sincronizando…" else " • 🔗 YouTube")
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                if (activePlaylist.songs.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!activePlaylist.sourceUrl.isNullOrBlank()) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                onSyncYouTubePlaylist(activePlaylist.id, null, false) { _, msg ->
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = !isSyncingActive
+                        ) {
+                            Text(if (isSyncingActive) "⏳" else "🔄", fontSize = 16.sp)
+                        }
+                    }
+
+                    if (activePlaylist.songs.isNotEmpty()) {
                         Button(
                             onClick = {
                                 onSongSelected(activePlaylist.songs.first(), activePlaylist.songs)
@@ -253,6 +364,14 @@ fun PlaylistTabScreen(
                         }
                     }
                 }
+            }
+
+            if (isSyncingActive) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -504,6 +623,7 @@ fun PlaylistTabScreen(
                                 Spacer(modifier = Modifier.width(14.dp))
 
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val isSyncingItem = syncingPlaylistIds.contains(playlist.id)
                                     Text(
                                         text = playlist.name,
                                         style = MaterialTheme.typography.titleMedium,
@@ -513,13 +633,19 @@ fun PlaylistTabScreen(
                                     )
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
-                                        text = "${playlist.songs.size} canciones",
+                                        text = buildString {
+                                            append("${playlist.songs.size} canciones")
+                                            if (!playlist.sourceUrl.isNullOrBlank()) {
+                                                append(if (isSyncingItem) " • Sincronizando…" else " • 🔗 YT")
+                                            }
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
 
                                 Box {
+                                    val isSyncingItem = syncingPlaylistIds.contains(playlist.id)
                                     IconButton(onClick = { menuExpanded = true }) {
                                         Icon(imageVector = Icons.Default.MoreVert, contentDescription = "Opciones")
                                     }
@@ -541,6 +667,27 @@ fun PlaylistTabScreen(
                                                 onClick = {
                                                     menuExpanded = false
                                                     onShufflePlayAll(playlist.songs)
+                                                }
+                                            )
+                                        }
+                                        if (!playlist.sourceUrl.isNullOrBlank()) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (isSyncingItem) "⏳ Sincronizando…" else "🔄 Sincronizar con YouTube") },
+                                                enabled = !isSyncingItem,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onSyncYouTubePlaylist(playlist.id, null, false) { _, msg ->
+                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            )
+                                        } else {
+                                            DropdownMenuItem(
+                                                text = { Text("🔗 Vincular enlace YouTube") },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    linkUrlValue = ""
+                                                    playlistToLinkUrl = playlist
                                                 }
                                             )
                                         }

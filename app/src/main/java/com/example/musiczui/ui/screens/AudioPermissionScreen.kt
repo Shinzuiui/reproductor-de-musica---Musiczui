@@ -5,11 +5,20 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,7 +27,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.musiczui.ui.components.SpatialActionButton
+import com.example.musiczui.ui.components.SpatialAmbientBackdrop
+import com.example.musiczui.ui.components.SpatialGlassSurface
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
 
 @Composable
 fun AudioPermissionScreen(onPermissionGranted: () -> Unit) {
@@ -47,18 +65,75 @@ fun AudioPermissionScreen(onPermissionGranted: () -> Unit) {
         if (audioGranted) onPermissionGranted()
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+    SpatialAmbientBackdrop(
+        dominantColor = Color(0xFF282F48)
     ) {
-        if (hasPermission) {
-            Text(text = "¡Permiso concedido!")
-        } else {
-            Text(text = "La app necesita acceso a tu música y notificaciones.")
-            Spacer(modifier = Modifier.height(16.dp))
-            Button(onClick = { permissionLauncher.launch(permissionsToRequest) }) {
-                Text(text = "Conceder Permiso")
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            SpatialGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(30.dp),
+                containerColor = SpatialGlassSurfaceRaised
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 26.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    SpatialGlassSurface(
+                        modifier = Modifier.size(72.dp),
+                        shape = CircleShape,
+                        containerColor = SpatialGlassSurfaceRaised
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.LibraryMusic,
+                                contentDescription = null,
+                                tint = SpatialFrostWhite,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    Text(
+                        text = if (hasPermission) "Listo para reproducir" else "Bienvenido a Musiczui",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = SpatialTextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = if (hasPermission) {
+                            "Acceso concedido. Cargando tu biblioteca..."
+                        } else {
+                            "Necesitamos acceso a tu música local y notificaciones para reproducir audio en segundo plano."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SpatialTextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+
+                    if (!hasPermission) {
+                        Spacer(modifier = Modifier.height(22.dp))
+                        SpatialActionButton(
+                            text = "Conceder permisos",
+                            icon = Icons.Rounded.LibraryMusic,
+                            primary = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { permissionLauncher.launch(permissionsToRequest) }
+                        )
+                    }
+                }
             }
         }
     }

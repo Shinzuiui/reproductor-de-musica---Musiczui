@@ -1,0 +1,1573 @@
+package com.example.musiczui.ui.components
+
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
+import android.util.LruCache
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.palette.graphics.Palette
+import coil.Coil
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.musiczui.ui.theme.LocalSpatialStyle
+import com.example.musiczui.ui.theme.LocalSpatialWaveformConfig
+import com.example.musiczui.ui.theme.SpatialBorderActive
+import com.example.musiczui.ui.theme.SpatialBorderFaint
+import com.example.musiczui.ui.theme.SpatialBorderLight
+import com.example.musiczui.ui.theme.SpatialBorderSubtle
+import com.example.musiczui.ui.theme.SpatialCanvasDark
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassActive
+import com.example.musiczui.ui.theme.SpatialGlassDock
+import com.example.musiczui.ui.theme.SpatialGlassRecessed
+import com.example.musiczui.ui.theme.SpatialGlassSheet
+import com.example.musiczui.ui.theme.SpatialGlassSurface
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialIce
+import com.example.musiczui.ui.theme.SpatialObsidian
+import com.example.musiczui.ui.theme.SpatialRose
+import com.example.musiczui.ui.theme.SpatialTextMuted
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
+import com.example.musiczui.ui.theme.SpatialThemeMode
+import com.example.musiczui.ui.theme.resolveSpatialStyle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private fun boostAmbientColor(rgb: Int): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(rgb, hsv)
+    if (hsv[1] > 0.06f) {
+        hsv[1] = hsv[1].coerceIn(0.42f, 0.82f)
+    }
+    hsv[2] = hsv[2].coerceIn(0.42f, 0.78f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+/**
+ * Extrae y cachea el par de colores dominante y secundario de una carátula,
+ * elevando tonos oscuros para que la fusión con el fondo sea siempre luminosa y viva.
+ */
+@Composable
+fun rememberArtworkPaletteColors(
+    songId: Long?,
+    albumArtUri: Uri?,
+    paletteCache: MutableMap<Long, Color>,
+    secondaryPaletteCache: MutableMap<Long, Color>? = null,
+    defaultPrimary: Color = SpatialThemeMode.DYNAMIC_ARTWORK.topColor,
+    defaultSecondary: Color = SpatialThemeMode.DYNAMIC_ARTWORK.midColor
+): Pair<Color, Color> {
+    val context = LocalContext.current
+    // Mantener vivos los últimos colores válidos al cambiar de pista para evitar destellos negros
+    var colors by remember {
+        val p = if (songId != null) paletteCache[songId] ?: defaultPrimary else defaultPrimary
+        val s = if (songId != null) secondaryPaletteCache?.get(songId) ?: defaultSecondary else defaultSecondary
+        mutableStateOf(p to s)
+    }
+
+    LaunchedEffect(songId, albumArtUri) {
+        if (songId == null) {
+            colors = defaultPrimary to defaultSecondary
+            return@LaunchedEffect
+        }
+        val cachedPrimary = paletteCache[songId]
+        val cachedSecondary = secondaryPaletteCache?.get(songId)
+        if (cachedPrimary != null && (secondaryPaletteCache == null || cachedSecondary != null)) {
+            colors = cachedPrimary to (cachedSecondary ?: defaultSecondary)
+            return@LaunchedEffect
+        }
+        if (albumArtUri == null) {
+            colors = defaultPrimary to defaultSecondary
+            return@LaunchedEffect
+        }
+
+        val extracted = withContext(Dispatchers.IO) {
+            try {
+                val loader = Coil.imageLoader(context)
+                val req = ImageRequest.Builder(context)
+                    .data(albumArtUri)
+                    .size(256)
+                    .allowHardware(false)
+                    .build()
+                val drawable = loader.execute(req).drawable
+                if (drawable is BitmapDrawable && !drawable.bitmap.isRecycled) {
+                    val palette = Palette.from(drawable.bitmap).generate()
+                    val primaryInt = palette.vibrantSwatch?.rgb
+                        ?: palette.lightVibrantSwatch?.rgb
+                        ?: palette.darkVibrantSwatch?.rgb
+                        ?: palette.dominantSwatch?.rgb
+                        ?: palette.mutedSwatch?.rgb
+                    val secondaryInt = palette.lightVibrantSwatch?.rgb
+                        ?: palette.darkVibrantSwatch?.rgb
+                        ?: palette.vibrantSwatch?.rgb
+                        ?: palette.dominantSwatch?.rgb
+                        ?: palette.mutedSwatch?.rgb
+                        ?: primaryInt
+                    if (primaryInt != null) {
+                        boostAmbientColor(primaryInt) to boostAmbientColor(secondaryInt ?: primaryInt)
+                    } else null
+                } else {
+                    null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (extracted != null) {
+            if (paletteCache.size >= 150) {
+                paletteCache.keys.firstOrNull()?.let {
+                    paletteCache.remove(it)
+                    secondaryPaletteCache?.remove(it)
+                }
+            }
+            paletteCache[songId] = extracted.first
+            secondaryPaletteCache?.set(songId, extracted.second)
+            colors = extracted
+        }
+    }
+
+    return colors
+}
+
+@Composable
+fun rememberDominantArtworkColor(
+    songId: Long?,
+    albumArtUri: Uri?,
+    paletteCache: MutableMap<Long, Color>,
+    defaultColor: Color = SpatialThemeMode.DYNAMIC_ARTWORK.topColor
+): Color = rememberArtworkPaletteColors(
+    songId = songId,
+    albumArtUri = albumArtUri,
+    paletteCache = paletteCache,
+    defaultPrimary = defaultColor
+).first
+
+private val ambientBackdropCache = LruCache<Uri, ImageBitmap>(12)
+
+private fun fastBlurAmbientBitmap(
+    source: Bitmap,
+    targetSize: Int = 72,
+    radius: Int = 6,
+    passes: Int = 3
+): ImageBitmap? {
+    if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
+    val maxDim = maxOf(source.width, source.height).coerceAtLeast(1)
+    val w = ((source.width.toFloat() / maxDim) * targetSize).toInt().coerceIn(8, targetSize)
+    val h = ((source.height.toFloat() / maxDim) * targetSize).toInt().coerceIn(8, targetSize)
+
+    var scaled: Bitmap? = null
+    var argb: Bitmap? = null
+    return try {
+        scaled = if (source.width == w && source.height == h) source else {
+            Bitmap.createScaledBitmap(source, w, h, true)
+        }
+        argb = if (scaled.config == Bitmap.Config.ARGB_8888) scaled else {
+            scaled.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val safeArgb = argb ?: return null
+        val pix = IntArray(w * h)
+        val tmp = IntArray(w * h)
+        safeArgb.getPixels(pix, 0, w, 0, 0, w, h)
+
+        val window = radius * 2 + 1
+        val halfWindow = window / 2
+
+        repeat(passes) {
+            for (y in 0 until h) {
+                val rowOffset = y * w
+                var sumA = 0
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (dx in -radius..radius) {
+                    val c = pix[rowOffset + dx.coerceIn(0, w - 1)]
+                    sumA += (c ushr 24) and 0xFF
+                    sumR += (c ushr 16) and 0xFF
+                    sumG += (c ushr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                for (x in 0 until w) {
+                    val a = (sumA + halfWindow) / window
+                    val r = (sumR + halfWindow) / window
+                    val g = (sumG + halfWindow) / window
+                    val b = (sumB + halfWindow) / window
+                    tmp[rowOffset + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    if (x + 1 < w) {
+                        val addIdx = rowOffset + (x + radius + 1).coerceIn(0, w - 1)
+                        val remIdx = rowOffset + (x - radius).coerceIn(0, w - 1)
+                        val addC = pix[addIdx]
+                        val remC = pix[remIdx]
+                        sumA += ((addC ushr 24) and 0xFF) - ((remC ushr 24) and 0xFF)
+                        sumR += ((addC ushr 16) and 0xFF) - ((remC ushr 16) and 0xFF)
+                        sumG += ((addC ushr 8) and 0xFF) - ((remC ushr 8) and 0xFF)
+                        sumB += (addC and 0xFF) - (remC and 0xFF)
+                    }
+                }
+            }
+
+            for (x in 0 until w) {
+                var sumA = 0
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (dy in -radius..radius) {
+                    val c = tmp[dy.coerceIn(0, h - 1) * w + x]
+                    sumA += (c ushr 24) and 0xFF
+                    sumR += (c ushr 16) and 0xFF
+                    sumG += (c ushr 8) and 0xFF
+                    sumB += c and 0xFF
+                }
+                for (y in 0 until h) {
+                    val a = (sumA + halfWindow) / window
+                    val r = (sumR + halfWindow) / window
+                    val g = (sumG + halfWindow) / window
+                    val b = (sumB + halfWindow) / window
+                    pix[y * w + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    if (y + 1 < h) {
+                        val addIdx = (y + radius + 1).coerceIn(0, h - 1) * w + x
+                        val remIdx = (y - radius).coerceIn(0, h - 1) * w + x
+                        val addC = tmp[addIdx]
+                        val remC = tmp[remIdx]
+                        sumA += ((addC ushr 24) and 0xFF) - ((remC ushr 24) and 0xFF)
+                        sumR += ((addC ushr 16) and 0xFF) - ((remC ushr 16) and 0xFF)
+                        sumG += ((addC ushr 8) and 0xFF) - ((remC ushr 8) and 0xFF)
+                        sumB += (addC and 0xFF) - (remC and 0xFF)
+                    }
+                }
+            }
+        }
+
+        val outBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        outBitmap.setPixels(pix, 0, w, 0, 0, w, h)
+        outBitmap.asImageBitmap()
+    } finally {
+        if (argb != null && argb !== source && argb !== scaled && !argb.isRecycled) {
+            argb.recycle()
+        }
+        if (scaled != null && scaled !== source && !scaled.isRecycled) {
+            scaled.recycle()
+        }
+    }
+}
+
+/**
+ * Fondo ambiental espacial estilo visionOS / Apple Music.
+ * Proyecta degradados fluidos del tema elegido o funde la carátula activa detrás de las superficies de cristal.
+ */
+@Composable
+fun SpatialAmbientBackdrop(
+    dominantColor: Color? = null,
+    artworkUri: Uri? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val style = LocalSpatialStyle.current
+    val resolvedTop by animateColorAsState(
+        targetValue = dominantColor?.takeIf { style.usesArtworkBlend } ?: style.topGlow,
+        animationSpec = tween(durationMillis = 700),
+        label = "ambientTop"
+    )
+    val resolvedMid by animateColorAsState(
+        targetValue = style.midGlow,
+        animationSpec = tween(durationMillis = 700),
+        label = "ambientMid"
+    )
+    val resolvedBottom by animateColorAsState(
+        targetValue = style.bottomBase,
+        animationSpec = tween(durationMillis = 700),
+        label = "ambientBottom"
+    )
+
+    val context = LocalContext.current
+    var settledBackdrop by remember {
+        mutableStateOf<Pair<Uri, ImageBitmap>?>(
+            if (style.usesArtworkBlend && artworkUri != null) {
+                ambientBackdropCache.get(artworkUri)?.let { artworkUri to it }
+            } else null
+        )
+    }
+
+    LaunchedEffect(style.usesArtworkBlend, artworkUri) {
+        if (!style.usesArtworkBlend || artworkUri == null) {
+            settledBackdrop = null
+            return@LaunchedEffect
+        }
+        if (settledBackdrop?.first == artworkUri) return@LaunchedEffect
+        ambientBackdropCache.get(artworkUri)?.let { cached ->
+            settledBackdrop = artworkUri to cached
+            return@LaunchedEffect
+        }
+
+        val loadedBitmap = withContext(Dispatchers.IO) {
+            try {
+                val loader = Coil.imageLoader(context)
+                val req = ImageRequest.Builder(context)
+                    .data(artworkUri)
+                    .size(256)
+                    .allowHardware(false)
+                    .build()
+                val drawable = loader.execute(req).drawable
+                val bmp = (drawable as? BitmapDrawable)?.bitmap
+                if (bmp != null && !bmp.isRecycled) {
+                    fastBlurAmbientBitmap(bmp)?.also { blurred ->
+                        ambientBackdropCache.put(artworkUri, blurred)
+                    }
+                } else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (loadedBitmap != null) {
+            settledBackdrop = artworkUri to loadedBitmap
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(resolvedTop, resolvedMid, resolvedBottom)
+                )
+            )
+    ) {
+        if (style.usesArtworkBlend) {
+            Crossfade(
+                targetState = settledBackdrop,
+                animationSpec = tween(durationMillis = 650),
+                label = "AmbientArtworkCrossfade"
+            ) { target ->
+                if (target != null) {
+                    Image(
+                        bitmap = target.second,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Medium,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .scale(1.35f)
+                            .alpha(0.56f)
+                    )
+                }
+            }
+        }
+
+        // Halo superior colorido para fusionar el tema / portada con el fondo
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            resolvedTop.copy(alpha = 0.66f),
+                            resolvedMid.copy(alpha = 0.34f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        // Velo suave en la zona inferior para asegurar legibilidad sin apagar el color arriba
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.09f),
+                            resolvedBottom.copy(alpha = 0.34f),
+                            resolvedBottom.copy(alpha = 0.68f)
+                        )
+                    )
+                )
+        )
+
+        content()
+    }
+}
+
+/**
+ * Contenedor de vidrio esmerilado espacial con reflejo especular superior y presión táctil física.
+ */
+@Composable
+fun SpatialGlassSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(22.dp),
+    containerColor: Color = SpatialGlassSurface,
+    selected: Boolean = false,
+    accentColor: Color = SpatialFrostWhite,
+    borderWidth: Dp = 1.dp,
+    elevationShadow: Dp = 0.dp,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (onClick != null && isPressed && enabled) 0.985f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "glassPressScale"
+    )
+
+    val topTint = if (selected) {
+        accentColor.copy(alpha = 0.20f)
+    } else {
+        containerColor.copy(alpha = (containerColor.alpha + 0.04f).coerceAtMost(1f))
+    }
+    val bottomTint = if (selected) {
+        accentColor.copy(alpha = 0.09f)
+    } else {
+        containerColor
+    }
+
+    val rimBrush = if (selected) {
+        Brush.linearGradient(
+            colors = listOf(
+                accentColor.copy(alpha = 0.55f),
+                SpatialBorderSubtle,
+                accentColor.copy(alpha = 0.22f)
+            )
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                SpatialBorderLight,
+                SpatialBorderFaint,
+                SpatialBorderSubtle
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .scale(pressScale)
+            .then(
+                if (elevationShadow > 0.dp) {
+                    Modifier.shadow(
+                        elevation = elevationShadow,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = 0.65f),
+                        spotColor = Color.Black.copy(alpha = 0.65f)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(colors = listOf(topTint, bottomTint))
+            )
+            .border(
+                width = borderWidth,
+                brush = rimBrush,
+                shape = shape
+            )
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        enabled = enabled,
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        content = content
+    )
+}
+
+/**
+ * Cápsula interactiva de vidrio (filtros, categorías, presets, acciones secundarias).
+ */
+@Composable
+fun SpatialPillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    accentColor: Color = SpatialFrostWhite
+) {
+    val contentColor = when {
+        !enabled -> SpatialTextMuted.copy(alpha = 0.5f)
+        selected && accentColor == SpatialFrostWhite -> SpatialObsidian
+        selected -> accentColor
+        else -> SpatialTextSecondary
+    }
+    val fillBrush = when {
+        !enabled -> Brush.horizontalGradient(
+            listOf(SpatialGlassSurface.copy(alpha = 0.04f), SpatialGlassSurface.copy(alpha = 0.04f))
+        )
+        selected && accentColor == SpatialFrostWhite -> Brush.horizontalGradient(
+            listOf(Color.White.copy(alpha = 0.94f), Color.White.copy(alpha = 0.84f))
+        )
+        selected -> Brush.horizontalGradient(
+            listOf(accentColor.copy(alpha = 0.24f), accentColor.copy(alpha = 0.14f))
+        )
+        else -> Brush.horizontalGradient(
+            listOf(SpatialGlassSurface, SpatialGlassSurface.copy(alpha = 0.05f))
+        )
+    }
+    val borderBrush = if (selected) {
+        Brush.linearGradient(listOf(accentColor.copy(alpha = 0.7f), accentColor.copy(alpha = 0.25f)))
+    } else {
+        Brush.linearGradient(listOf(SpatialBorderSubtle, SpatialBorderFaint))
+    }
+
+    Row(
+        modifier = modifier
+            .height(34.dp)
+            .clip(CircleShape)
+            .background(fillBrush)
+            .border(1.dp, borderBrush, CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Botón de acción luminoso (blanco esmerilado visionOS) o secundario de vidrio.
+ */
+@Composable
+fun SpatialActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    primary: Boolean = true,
+    enabled: Boolean = true
+) {
+    val bgBrush = when {
+        !enabled -> Brush.horizontalGradient(
+            listOf(Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.05f))
+        )
+        primary -> Brush.horizontalGradient(
+            listOf(Color.White.copy(alpha = 0.96f), Color.White.copy(alpha = 0.86f))
+        )
+        else -> Brush.horizontalGradient(
+            listOf(SpatialGlassSurfaceRaised, SpatialGlassSurface)
+        )
+    }
+    val fgColor = when {
+        !enabled -> SpatialTextMuted
+        primary -> SpatialObsidian
+        else -> SpatialTextPrimary
+    }
+    val borderColor = if (primary && enabled) SpatialBorderActive else SpatialBorderSubtle
+
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .clip(CircleShape)
+            .background(bgBrush)
+            .border(1.dp, borderColor, CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = fgColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Botón circular de cristal translúcido para cabeceras y docks de herramientas.
+ */
+@Composable
+fun SpatialGlassIconButton(
+    onClick: () -> Unit,
+    icon: ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    iconSize: Dp = 20.dp,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    tint: Color = if (selected) SpatialFrostWhite else SpatialTextSecondary,
+    containerColor: Color = if (selected) SpatialGlassActive else SpatialGlassSurfaceRaised
+) {
+    SpatialGlassSurface(
+        modifier = modifier.size(size),
+        shape = CircleShape,
+        containerColor = containerColor,
+        selected = selected,
+        enabled = enabled,
+        onClick = onClick
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) tint else SpatialTextMuted,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
+}
+
+/**
+ * Cabecera espacial inspirada en Original 1X (eyebrow + título grande + subtítulo + acciones circulares).
+ */
+@Composable
+fun SpatialSectionHeader(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    eyebrow: String? = null,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            if (!eyebrow.isNullOrBlank()) {
+                Text(
+                    text = eyebrow.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SpatialTextMuted
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = SpatialTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = SpatialTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = actions
+        )
+    }
+}
+
+/**
+ * Barra de búsqueda encapsulada en vidrio hundido (estilo "Search in Albums" de Original 1X).
+ */
+@Composable
+fun SpatialSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector = Icons.Rounded.Search,
+    onSearchAction: (() -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(CircleShape)
+            .background(SpatialGlassRecessed)
+            .background(SpatialGlassSurface.copy(alpha = 0.06f))
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(listOf(SpatialBorderSubtle, SpatialBorderFaint)),
+                shape = CircleShape
+            )
+            .padding(start = 14.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = leadingIcon,
+            contentDescription = null,
+            tint = SpatialTextMuted,
+            modifier = Modifier.size(19.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (query.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SpatialTextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = SpatialTextPrimary),
+                cursorBrush = SolidColor(SpatialFrostWhite),
+                keyboardOptions = KeyboardOptions(
+                    imeAction = if (onSearchAction != null) ImeAction.Search else ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onSearch = { onSearchAction?.invoke() }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            IconButton(
+                onClick = { onQueryChange("") },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Limpiar búsqueda",
+                    tint = SpatialTextSecondary,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+        trailingAction?.invoke()
+    }
+}
+
+/**
+ * Tarjeta de carátula cuadrada estilo Apple Music Spatial Grid (Original 1X).
+ */
+@Composable
+fun SpatialSquareMediaCard(
+    title: String,
+    subtitle: String,
+    artworkModel: Any?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fallbackIcon: ImageVector = Icons.Rounded.MusicNote,
+    overlayBadge: (@Composable BoxScope.() -> Unit)? = null,
+    trailingControl: (@Composable () -> Unit)? = null
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.97f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "squareCardPress"
+    )
+
+    Column(
+        modifier = modifier
+            .scale(pressScale)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .shadow(10.dp, RoundedCornerShape(18.dp), spotColor = Color.Black.copy(alpha = 0.6f))
+                .clip(RoundedCornerShape(18.dp))
+                .background(SpatialGlassSurfaceRaised)
+                .border(
+                    width = 1.dp,
+                    brush = Brush.linearGradient(listOf(SpatialBorderLight, SpatialBorderFaint)),
+                    shape = RoundedCornerShape(18.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = fallbackIcon,
+                contentDescription = null,
+                tint = SpatialTextMuted,
+                modifier = Modifier.size(34.dp)
+            )
+            if (artworkModel != null) {
+                AsyncImage(
+                    model = artworkModel,
+                    contentDescription = title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+            overlayBadge?.invoke(this)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = SpatialTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SpatialTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            trailingControl?.invoke()
+        }
+    }
+}
+
+/**
+ * Fila reutilizable de canción con vidrio translúcido, indicador de reproducción y menú contextual.
+ */
+@Composable
+fun SpatialSongRowCard(
+    title: String,
+    subtitle: String,
+    artworkUri: Any?,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIndex: Int? = null,
+    trailingBadge: String? = null,
+    isOfflineDownloaded: Boolean = false,
+    menuContent: (@Composable (dismissMenu: () -> Unit) -> Unit)? = null
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    SpatialGlassSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.5.dp),
+        shape = RoundedCornerShape(18.dp),
+        containerColor = if (isPlaying) SpatialGlassSurfaceRaised else SpatialGlassSurface.copy(alpha = 0.06f),
+        selected = isPlaying,
+        accentColor = SpatialFrostWhite,
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (leadingIndex != null) {
+                Text(
+                    text = leadingIndex.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isPlaying) SpatialRose else SpatialTextMuted,
+                    fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Medium,
+                    modifier = Modifier.width(26.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1A1D27)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = SpatialTextMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+                AsyncImage(
+                    model = artworkUri,
+                    contentDescription = title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                if (isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "Reproduciendo",
+                            tint = SpatialRose,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (isPlaying) SpatialRose else SpatialTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (isOfflineDownloaded) {
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadDone,
+                            contentDescription = "Disponible sin conexión",
+                            tint = SpatialIce,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SpatialTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (!trailingBadge.isNullOrBlank()) {
+                Surface(
+                    shape = CircleShape,
+                    color = SpatialGlassRecessed,
+                    modifier = Modifier.padding(end = 4.dp)
+                ) {
+                    Text(
+                        text = trailingBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SpatialTextSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (menuContent != null) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Opciones",
+                            tint = SpatialTextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    SpatialDropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        menuContent { menuExpanded = false }
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun SpatialDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val style = LocalSpatialStyle.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = style.menuSurfaceColor,
+        border = BorderStroke(1.dp, style.menuBorderColor),
+        tonalElevation = 12.dp,
+        content = content
+    )
+}
+
+/**
+ * Selector rápido de tema/fondo en menú desplegable teñido con el estilo activo.
+ */
+@Composable
+fun SpatialThemePickerButton(
+    selectedTheme: SpatialThemeMode,
+    onSelectTheme: (SpatialThemeMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val style = LocalSpatialStyle.current
+    val waveformConfig = LocalSpatialWaveformConfig.current
+
+    Box(modifier = modifier) {
+        SpatialGlassIconButton(
+            onClick = { expanded = true },
+            icon = Icons.Rounded.Palette,
+            contentDescription = "Cambiar tema y fondo",
+            tint = style.accentColor
+        )
+
+        SpatialDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            Text(
+                text = "TEMA Y FONDO",
+                style = MaterialTheme.typography.labelSmall,
+                color = SpatialTextMuted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+            SpatialThemeMode.entries.forEach { themeOption ->
+                val isSelected = themeOption == selectedTheme
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                text = themeOption.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) SpatialFrostWhite else SpatialTextSecondary
+                            )
+                            Text(
+                                text = themeOption.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(themeOption.topColor, themeOption.accentColor)
+                                    )
+                                )
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) SpatialFrostWhite else SpatialBorderSubtle,
+                                    shape = CircleShape
+                                )
+                        )
+                    },
+                    trailingIcon = {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = style.accentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectTheme(themeOption)
+                    }
+                )
+            }
+
+            HorizontalDivider(
+                color = SpatialBorderSubtle,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            Text(
+                text = "ESTILO DE ONDA",
+                style = MaterialTheme.typography.labelSmall,
+                color = SpatialTextMuted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+            val isZoomedSelected = waveformConfig.zoomLevel >= 0.5f
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = "Cinta con zoom (SoundCloud)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isZoomedSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isZoomedSelected) SpatialFrostWhite else SpatialTextSecondary
+                        )
+                        Text(
+                            text = "Ondas grandes en movimiento",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SpatialTextMuted
+                        )
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = if (isZoomedSelected) style.accentColor else SpatialTextMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (isZoomedSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = style.accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    waveformConfig.onSelectZoomLevel(1f)
+                }
+            )
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = "Vista completa",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (!isZoomedSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (!isZoomedSelected) SpatialFrostWhite else SpatialTextSecondary
+                        )
+                        Text(
+                            text = "Toda la canción en la barra",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SpatialTextMuted
+                        )
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Waves,
+                        contentDescription = null,
+                        tint = if (!isZoomedSelected) style.accentColor else SpatialTextMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (!isZoomedSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = style.accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    waveformConfig.onSelectZoomLevel(0f)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun SpatialDropdownItem(
+    text: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tint: Color = SpatialTextPrimary
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) tint else SpatialTextMuted
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) tint else SpatialTextMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        },
+        enabled = enabled,
+        onClick = onClick
+    )
+}
+
+data class SpatialNavItem(
+    val index: Int,
+    val label: String,
+    val icon: ImageVector
+)
+
+/**
+ * Cápsula flotante inferior de navegación (adaptación móvil de la barra lateral flotante de Original 1X).
+ */
+@Composable
+fun SpatialBottomNavDock(
+    items: List<SpatialNavItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val style = LocalSpatialStyle.current
+    SpatialGlassSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp),
+        shape = CircleShape,
+        containerColor = style.dockSurfaceColor,
+        elevationShadow = 20.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { item ->
+                val isSelected = item.index == selectedIndex
+                val fgColor by animateColorAsState(
+                    targetValue = if (isSelected) SpatialFrostWhite else Color(0xCCF8FAFC),
+                    animationSpec = tween(220),
+                    label = "navFg"
+                )
+                val bgColor by animateColorAsState(
+                    targetValue = if (isSelected) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+                    animationSpec = tween(220),
+                    label = "navBg"
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(bgColor)
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(
+                                    width = 1.dp,
+                                    brush = Brush.verticalGradient(
+                                        listOf(SpatialBorderLight, SpatialBorderFaint)
+                                    ),
+                                    shape = CircleShape
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable { onSelect(item.index) }
+                        .padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = item.label,
+                        tint = fgColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = fgColor,
+                        letterSpacing = 0.2.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Diálogo modal con cristal ahumado espacial y borde especular, unificado en toda la app.
+ */
+@Composable
+fun SpatialDialog(
+    onDismissRequest: () -> Unit,
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    content: @Composable ColumnScope.() -> Unit,
+    actions: @Composable RowScope.() -> Unit
+) {
+    val style = LocalSpatialStyle.current
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        SpatialGlassSurface(
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 420.dp),
+            shape = RoundedCornerShape(28.dp),
+            containerColor = style.menuSurfaceColor,
+            elevationShadow = 28.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 20.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (icon != null) {
+                        SpatialGlassSurface(
+                            modifier = Modifier.size(36.dp),
+                            shape = CircleShape,
+                            containerColor = SpatialGlassSurfaceRaised
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = SpatialFrostWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = SpatialTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                content()
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = actions
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Campo de texto empotrado en cristal ahumado para diálogos.
+ */
+@Composable
+fun SpatialInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    enabled: Boolean = true
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label?.let { { Text(it) } },
+        placeholder = { Text(placeholder, color = SpatialTextMuted) },
+        singleLine = true,
+        enabled = enabled,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = SpatialGlassRecessed,
+            unfocusedContainerColor = SpatialGlassRecessed,
+            disabledContainerColor = SpatialGlassRecessed.copy(alpha = 0.25f),
+            focusedBorderColor = SpatialBorderActive,
+            unfocusedBorderColor = SpatialBorderSubtle,
+            focusedTextColor = SpatialTextPrimary,
+            unfocusedTextColor = SpatialTextPrimary,
+            focusedLabelColor = SpatialTextSecondary,
+            unfocusedLabelColor = SpatialTextMuted,
+            cursorColor = SpatialFrostWhite
+        )
+    )
+}
+
+/**
+ * Contenedor estándar para tarjetas de vidrio en ajustes / DSP Studio / diálogos.
+ */
+@Composable
+fun SpatialPanelCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(20.dp),
+    contentPadding: PaddingValues = PaddingValues(14.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    SpatialGlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        containerColor = SpatialGlassSurfaceRaised
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(contentPadding),
+            content = content
+        )
+    }
+}

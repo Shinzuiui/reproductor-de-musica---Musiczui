@@ -1,7 +1,10 @@
 package com.example.musiczui.ui.player.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,13 +12,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,24 +33,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.example.musiczui.ui.components.SpatialGlassSurface
 import com.example.musiczui.ui.theme.MonospaceNumbers
+import com.example.musiczui.ui.theme.SpatialBorderSubtle
+import com.example.musiczui.ui.theme.SpatialDanger
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
 import kotlin.math.abs
 
 @Composable
 fun DspSliderCard(
     title: String,
-    icon: String,
+    icon: ImageVector,
     value: Float,
     displayValue: String,
     range: ClosedFloatingPointRange<Float>,
     defaultValue: Float,
     step: Float? = null,
-    accentColor: Color = MaterialTheme.colorScheme.primary,
+    accentColor: Color = SpatialFrostWhite,
     onValueChange: (Float) -> Unit,
     warningText: String? = null,
     contentBelow: (@Composable () -> Unit)? = null
@@ -54,19 +68,16 @@ fun DspSliderCard(
         lastHapticValue = value
     }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp)),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(16.dp)
+    SpatialGlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        containerColor = SpatialGlassSurfaceRaised
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            // Fila de Encabezado: Título con ícono y Badge de valor táctil
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -74,74 +85,85 @@ fun DspSliderCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(icon, fontSize = 16.sp)
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = SpatialTextPrimary
                     )
                 }
 
                 // Badge táctil: al tocarlo vuelve al valor por defecto
-                Surface(
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.16f))
+                        .border(1.dp, accentColor.copy(alpha = 0.35f), CircleShape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onValueChange(defaultValue)
-                        },
-                    color = accentColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = displayValue,
-                            style = MonospaceNumbers,
-                            color = accentColor
-                        )
-                        if (abs(value - defaultValue) > 0.01f) {
-                            Text(
-                                text = "↺",
-                                fontSize = 12.sp,
-                                color = accentColor.copy(alpha = 0.7f)
-                            )
                         }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = displayValue,
+                        style = MonospaceNumbers,
+                        color = accentColor
+                    )
+                    if (abs(value - defaultValue) > 0.01f) {
+                        Icon(
+                            imageVector = Icons.Rounded.Replay,
+                            contentDescription = "Restablecer",
+                            tint = accentColor.copy(alpha = 0.85f),
+                            modifier = Modifier.size(13.dp)
+                        )
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Slider con botones de ajuste fino (opcionales)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (step != null) {
-                    TextButton(
-                        onClick = {
-                            val nextVal = (value - step).coerceAtLeast(range.start)
-                            onValueChange(nextVal)
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        },
-                        modifier = Modifier.size(36.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, SpatialBorderSubtle, CircleShape)
+                            .clickable {
+                                val nextVal = (value - step).coerceAtLeast(range.start)
+                                onValueChange(nextVal)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("-", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(
+                            imageVector = Icons.Rounded.Remove,
+                            contentDescription = "Disminuir",
+                            tint = SpatialTextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
 
                 Slider(
                     value = value.coerceIn(range.start, range.endInclusive),
                     onValueChange = { newVal ->
-                        // Detectar cruce por el punto medio/default para háptica
                         if ((lastHapticValue < defaultValue && newVal >= defaultValue) ||
                             (lastHapticValue > defaultValue && newVal <= defaultValue)
                         ) {
@@ -151,44 +173,48 @@ fun DspSliderCard(
                         onValueChange(newVal)
                     },
                     valueRange = range,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 4.dp),
+                    modifier = Modifier.weight(1f),
                     colors = SliderDefaults.colors(
                         thumbColor = accentColor,
                         activeTrackColor = accentColor,
-                        inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
+                        inactiveTrackColor = Color.White.copy(alpha = 0.16f)
                     )
                 )
 
                 if (step != null) {
-                    TextButton(
-                        onClick = {
-                            val nextVal = (value + step).coerceAtMost(range.endInclusive)
-                            onValueChange(nextVal)
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        },
-                        modifier = Modifier.size(36.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, SpatialBorderSubtle, CircleShape)
+                            .clickable {
+                                val nextVal = (value + step).coerceAtMost(range.endInclusive)
+                                onValueChange(nextVal)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("+", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Aumentar",
+                            tint = SpatialTextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }
 
-            // Advertencia visual (por ejemplo corte anti-clipping)
             if (warningText != null) {
                 Text(
                     text = warningText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SpatialDanger,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
                 )
             }
 
-            // Opciones booleanas complementarias (Vinilo, Formantes, etc.)
             contentBelow?.invoke()
         }
     }
 }
-

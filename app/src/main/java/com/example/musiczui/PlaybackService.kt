@@ -18,8 +18,13 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -27,7 +32,9 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -45,6 +52,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -148,13 +156,19 @@ class PlaybackService : MediaSessionService() {
     private val underrunTimestamps = ArrayDeque<Long>()
     private var lastUnderrunRecoveryMs = 0L
     private var activeErrorToast: Toast? = null
+    private var cacheDataSourceFactory: CacheDataSource.Factory? = null
+    private var preWarmJob: Job? = null
+    private var activeCacheWriter: CacheWriter? = null
+    private var preWarmingKey: String? = null
 
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "musiczui_playback_channel"
 
         var rubberBandProcessor: RubberBandAudioProcessor? = null
         var preAmpProcessor: PreAmpAudioProcessor? = null
+        private var sharedDatabaseProvider: StandaloneDatabaseProvider? = null
         private var downloadCache: SimpleCache? = null
+        private var offlineCache: SimpleCache? = null
         private var cacheEvictor: DynamicLruCacheEvictor? = null
 
         var equalizer: Equalizer? = null
@@ -171,6 +185,52 @@ class PlaybackService : MediaSessionService() {
 
         private fun getCacheDir(context: Context): File =
             File(context.noBackupFilesDir, "youtube_media_cache")
+
+        private fun getOfflineCacheDir(context: Context): File =
+            File(context.noBackupFilesDir, "offline_media_cache")
+
+        fun registerSourceUrl(cacheKey: String?, sourceUrl: String?) {
+            if (!cacheKey.isNullOrBlank() && !sourceUrl.isNullOrBlank()) {
+                sourceUrlByCacheKey[cacheKey] = sourceUrl
+            }
+        }
+
+        fun createHttpDataSourceFactory(): DefaultHttpDataSource.Factory =
+            DefaultHttpDataSource.Factory()
+                .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(20_000)
+                .setAllowCrossProtocolRedirects(true)
+
+        fun createResolvingDataSourceFactory(): ResolvingDataSource.Factory =
+            ResolvingDataSource.Factory(createHttpDataSourceFactory()) { dataSpec ->
+                val scheme = dataSpec.uri.scheme
+                if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
+                    val cacheKey = dataSpec.key ?: YouTubeHelper.buildCacheKey(dataSpec.uri.toString())
+                    val resolvedUrl = resolveFreshStreamUrl(cacheKey, dataSpec.uri)
+                    dataSpec.withUri(Uri.parse(resolvedUrl))
+                } else {
+                    dataSpec
+                }
+            }
+
+        fun createTempCacheDataSourceFactory(context: Context): CacheDataSource.Factory =
+            CacheDataSource.Factory()
+                .setCache(getCache(context))
+                .setUpstreamDataSourceFactory(createResolvingDataSourceFactory())
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        fun createOfflineDownloadCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
+            val tempReadUpstream = CacheDataSource.Factory()
+                .setCache(getCache(context))
+                .setUpstreamDataSourceFactory(createResolvingDataSourceFactory())
+                .setCacheWriteDataSinkFactory(null)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            return CacheDataSource.Factory()
+                .setCache(getOfflineCache(context))
+                .setUpstreamDataSourceFactory(tempReadUpstream)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        }
 
         private fun isFreshGoogleVideoUrl(uri: Uri): Boolean {
             val uriStr = uri.toString()
@@ -261,6 +321,14 @@ class PlaybackService : MediaSessionService() {
         }
 
         @Synchronized
+        private fun getDatabaseProvider(context: Context): StandaloneDatabaseProvider {
+            if (sharedDatabaseProvider == null) {
+                sharedDatabaseProvider = StandaloneDatabaseProvider(context.applicationContext)
+            }
+            return sharedDatabaseProvider!!
+        }
+
+        @Synchronized
         fun getCache(context: Context): SimpleCache {
             if (downloadCache == null) {
                 val appCtx = context.applicationContext
@@ -269,8 +337,7 @@ class PlaybackService : MediaSessionService() {
                 val maxMb = sp.getInt("cache_max_mb", 500)
                 val evictor = DynamicLruCacheEvictor(maxMb.toLong() * 1024L * 1024L)
                 cacheEvictor = evictor
-                val databaseProvider = StandaloneDatabaseProvider(appCtx)
-                downloadCache = SimpleCache(cacheDir, evictor, databaseProvider)
+                downloadCache = SimpleCache(cacheDir, evictor, getDatabaseProvider(appCtx))
 
                 // Limpia la ubicación antigua en cacheDir (volátil bajo presión de almacenamiento)
                 val legacyDir = File(appCtx.cacheDir, "youtube_media_cache")
@@ -283,6 +350,19 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             return downloadCache!!
+        }
+
+        @Synchronized
+        fun getOfflineCache(context: Context): SimpleCache {
+            if (offlineCache == null) {
+                val appCtx = context.applicationContext
+                offlineCache = SimpleCache(
+                    getOfflineCacheDir(appCtx),
+                    NoOpCacheEvictor(),
+                    getDatabaseProvider(appCtx)
+                )
+            }
+            return offlineCache!!
         }
 
         fun reconfigureCacheLimit(context: Context, newMaxMb: Int) {
@@ -301,25 +381,64 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        private fun walkDirSize(dir: File): Long {
+            if (!dir.exists()) return 0L
+            return dir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+        }
+
         fun getCacheSizeBytes(context: Context? = null): Long {
             downloadCache?.let { return it.cacheSpace }
             if (context != null) {
-                val cacheDir = getCacheDir(context.applicationContext)
-                if (cacheDir.exists()) {
-                    return cacheDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
-                }
+                return walkDirSize(getCacheDir(context.applicationContext))
             }
             return 0L
         }
 
-        fun hasAnyCachedDataByKey(context: Context, cacheKey: String?): Boolean {
+        fun getOfflineCacheSizeBytes(context: Context): Long {
+            offlineCache?.let { return it.cacheSpace }
+            return walkDirSize(getOfflineCacheDir(context.applicationContext))
+        }
+
+        private fun isCacheFullyPopulated(cache: SimpleCache, key: String): Boolean {
+            val contentLength = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+            if (contentLength <= 0L) return false
+            val totalCached = cache.getCachedSpans(key).sumOf { it.length }
+            return totalCached >= contentLength
+        }
+
+        private fun hasMinBytesInCache(cache: SimpleCache, key: String, minBytes: Long): Boolean {
+            return cache.getCachedSpans(key).sumOf { it.length } >= minBytes
+        }
+
+        fun isTrackOfflineDownloadedByKey(context: Context, cacheKey: String?): Boolean {
             if (cacheKey.isNullOrBlank()) return false
             return try {
-                val totalBytes = getCache(context).getCachedSpans(cacheKey).sumOf { it.length }
-                totalBytes > 32L * 1024L
+                isCacheFullyPopulated(getOfflineCache(context), cacheKey)
             } catch (_: Exception) {
                 false
             }
+        }
+
+        fun isTrackOfflineDownloaded(context: Context, sourceUrl: String?): Boolean {
+            return isTrackOfflineDownloadedByKey(context, YouTubeHelper.buildCacheKey(sourceUrl))
+        }
+
+        fun hasMinimumCachedDataByKey(
+            context: Context,
+            cacheKey: String?,
+            minBytes: Long = 32L * 1024L
+        ): Boolean {
+            if (cacheKey.isNullOrBlank()) return false
+            return try {
+                hasMinBytesInCache(getOfflineCache(context), cacheKey, minBytes) ||
+                    hasMinBytesInCache(getCache(context), cacheKey, minBytes)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun hasAnyCachedDataByKey(context: Context, cacheKey: String?): Boolean {
+            return hasMinimumCachedDataByKey(context, cacheKey, 32L * 1024L)
         }
 
         fun hasAnyCachedData(context: Context, sourceUrl: String?): Boolean {
@@ -329,13 +448,34 @@ class PlaybackService : MediaSessionService() {
         fun isTrackFullyCached(context: Context, sourceUrl: String?): Boolean {
             val key = YouTubeHelper.buildCacheKey(sourceUrl) ?: return false
             return try {
-                val cache = getCache(context)
-                val contentLength = ContentMetadata.getContentLength(cache.getContentMetadata(key))
-                if (contentLength <= 0L) return false
-                val totalCached = cache.getCachedSpans(key).sumOf { it.length }
-                totalCached >= contentLength
+                isCacheFullyPopulated(getOfflineCache(context), key) ||
+                    isCacheFullyPopulated(getCache(context), key)
             } catch (_: Exception) {
                 false
+            }
+        }
+
+        fun pruneUnusedOfflineCache(context: Context, activeOfflineKeys: Set<String>) {
+            try {
+                val cache = getOfflineCache(context)
+                for (key in cache.keys.toList()) {
+                    if (key !in activeOfflineKeys) {
+                        cache.removeResource(key)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("Musiczui", "Fallo al limpiar descargas huérfanas", e)
+            }
+        }
+
+        fun clearOfflineCache(context: Context) {
+            try {
+                val cache = getOfflineCache(context)
+                for (key in cache.keys.toList()) {
+                    cache.removeResource(key)
+                }
+            } catch (e: Exception) {
+                Log.e("Musiczui", "Fallo al vaciar descargas offline", e)
             }
         }
 
@@ -367,7 +507,25 @@ class PlaybackService : MediaSessionService() {
             .setPcmBufferMultiplicationFactor(12)
             .build()
 
-        // 2. RenderersFactory con cadena DSP sin Sonic interno para preservar ruta directa
+        // 2. RenderersFactory con AudioProcessorChain propio: mantiene RubberBand sin Sonic y calibra el reloj al tempo
+        val audioProcessorChain = object : AudioProcessorChain {
+            override fun getAudioProcessors(): Array<AudioProcessor> =
+                arrayOf(rubberBandProcessor!!, preAmpProcessor!!)
+
+            override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
+                val clampedSpeed = playbackParameters.speed.coerceIn(0.25f, 4.0f)
+                rubberBandProcessor?.setTempo(clampedSpeed)
+                return PlaybackParameters(clampedSpeed, 1.0f)
+            }
+
+            override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean = false
+
+            override fun getMediaDuration(playoutDuration: Long): Long =
+                rubberBandProcessor?.getMediaDurationUs(playoutDuration) ?: playoutDuration
+
+            override fun getSkippedOutputFrameCount(): Long = 0L
+        }
+
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -377,7 +535,7 @@ class PlaybackService : MediaSessionService() {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
-                    .setAudioProcessors(arrayOf(rubberBandProcessor!!, preAmpProcessor!!))
+                    .setAudioProcessorChain(audioProcessorChain)
                     .build()
             }
         }
@@ -394,30 +552,17 @@ class PlaybackService : MediaSessionService() {
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        // 4. Cadena HTTP -> ResolvingDataSource (renovación en caliente) -> CacheDataSource (clave estable)
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
-            .setAllowCrossProtocolRedirects(true)
+        // 4. Cadena: descargas protegidas (solo lectura) -> caché temporal LRU -> ResolvingDataSource -> HTTP
+        val tempCacheFactory = createTempCacheDataSourceFactory(this)
+        cacheDataSourceFactory = tempCacheFactory
 
-        val resolvingDataSourceFactory = ResolvingDataSource.Factory(httpDataSourceFactory) { dataSpec ->
-            val scheme = dataSpec.uri.scheme
-            if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
-                val cacheKey = dataSpec.key ?: YouTubeHelper.buildCacheKey(dataSpec.uri.toString())
-                val resolvedUrl = resolveFreshStreamUrl(cacheKey, dataSpec.uri)
-                dataSpec.withUri(Uri.parse(resolvedUrl))
-            } else {
-                dataSpec
-            }
-        }
-
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(getCache(this))
-            .setUpstreamDataSourceFactory(resolvingDataSourceFactory)
+        val offlineReadPlaybackFactory = CacheDataSource.Factory()
+            .setCache(getOfflineCache(this))
+            .setUpstreamDataSourceFactory(tempCacheFactory)
+            .setCacheWriteDataSinkFactory(null)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        val hybridDataSourceFactory = DefaultDataSource.Factory(this, cacheDataSourceFactory)
+        val hybridDataSourceFactory = DefaultDataSource.Factory(this, offlineReadPlaybackFactory)
 
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(hybridDataSourceFactory)
@@ -457,6 +602,20 @@ class PlaybackService : MediaSessionService() {
                 if (playbackState == Player.STATE_READY) {
                     consecutiveSkipFailures = 0
                     retryCountForCurrentItem = 0
+                    preWarmNextTrack(player)
+                } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    preAmpProcessor?.resetLevel()
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) {
+                    preAmpProcessor?.resetLevel()
+                }
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (player.playbackState != Player.STATE_IDLE) {
                     preWarmNextTrack(player)
                 }
             }
@@ -691,23 +850,66 @@ class PlaybackService : MediaSessionService() {
 
     private fun preWarmNextTrack(player: Player) {
         val nextIdx = player.nextMediaItemIndex
-        if (nextIdx == C.INDEX_UNSET || nextIdx !in 0 until player.mediaItemCount) return
+        if (nextIdx == C.INDEX_UNSET || nextIdx !in 0 until player.mediaItemCount) {
+            activeCacheWriter?.cancel()
+            preWarmJob?.cancel()
+            preWarmingKey = null
+            return
+        }
         val nextItem = player.getMediaItemAt(nextIdx)
         val cacheKey = nextItem.localConfiguration?.customCacheKey
             ?: nextItem.mediaMetadata.extras?.getString("cacheKey")
             ?: return
         if (!cacheKey.startsWith("yt_")) return
+        if (isTrackOfflineDownloadedByKey(applicationContext, cacheKey) ||
+            hasMinimumCachedDataByKey(applicationContext, cacheKey, 512L * 1024L)
+        ) {
+            return
+        }
+        if (preWarmingKey == cacheKey && preWarmJob?.isActive == true) return
 
         val uri = nextItem.localConfiguration?.uri ?: nextItem.requestMetadata.mediaUri ?: return
-        serviceScope.launch {
+        val factory = cacheDataSourceFactory ?: return
+
+        activeCacheWriter?.cancel()
+        preWarmJob?.cancel()
+        preWarmingKey = cacheKey
+
+        preWarmJob = serviceScope.launch {
             try {
-                if (hasAnyCachedDataByKey(applicationContext, cacheKey)) return@launch
+                if (hasMinimumCachedDataByKey(applicationContext, cacheKey, 512L * 1024L)) return@launch
                 if (!YouTubeHelper.isNetworkAvailable(applicationContext)) return@launch
-                resolveFreshStreamUrl(cacheKey, uri)
+
+                val resolvedUrl = resolveFreshStreamUrl(cacheKey, uri)
+                if (hasMinimumCachedDataByKey(applicationContext, cacheKey, 512L * 1024L)) return@launch
+
+                // Pre-carga los primeros ~512 KB (~15-30s de audio + cabecera) en SimpleCache
+                // para eliminar la mini-pausa al transicionar a la siguiente pista de YouTube.
+                val preBufferSpec = DataSpec.Builder()
+                    .setUri(Uri.parse(resolvedUrl))
+                    .setKey(cacheKey)
+                    .setFlags(DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
+                    .setPosition(0L)
+                    .setLength(512L * 1024L)
+                    .build()
+
+                val writer = CacheWriter(
+                    factory.createDataSourceForDownloading(),
+                    preBufferSpec,
+                    null,
+                    null
+                )
+                activeCacheWriter = writer
+                writer.cache()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                // Pre-calentamiento en segundo plano silencioso; se reintenta al transicionar si es necesario
+                // Pre-calentamiento silencioso en segundo plano; se resuelve al transicionar si falla
+            } finally {
+                if (preWarmingKey == cacheKey) {
+                    preWarmingKey = null
+                    activeCacheWriter = null
+                }
             }
         }
     }
@@ -747,6 +949,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         abandonAppAudioFocus()
+        activeCacheWriter?.cancel()
+        preWarmJob?.cancel()
         serviceScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         releaseAudioEffects()

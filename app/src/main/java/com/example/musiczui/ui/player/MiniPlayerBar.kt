@@ -1,12 +1,18 @@
 package com.example.musiczui.ui.player
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,28 +22,48 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.musiczui.model.Song
-import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.components.SpatialGlassSurface
+import com.example.musiczui.ui.theme.LocalSpatialStyle
+import com.example.musiczui.ui.theme.SpatialBorderSubtle
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialTextMuted
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun MiniPlayerBar(
@@ -45,45 +71,124 @@ fun MiniPlayerBar(
     isPlaying: Boolean,
     currentPosition: Long,
     totalDuration: Long,
+    dominantColor: Color = SpatialFrostWhite,
+    canSwipePrevious: Boolean = false,
+    canSwipeNext: Boolean = true,
     onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit = {},
     onNext: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val progress = if (totalDuration > 0) {
+    val style = LocalSpatialStyle.current
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val canPrevState by rememberUpdatedState(canSwipePrevious)
+    val canNextState by rememberUpdatedState(canSwipeNext)
+    val onPrevState by rememberUpdatedState(onPrevious)
+    val onNextState by rememberUpdatedState(onNext)
+
+    val dragOffsetX = remember(song.id) { Animatable(0f) }
+    var barWidthPx by remember { mutableFloatStateOf(1f) }
+
+    LaunchedEffect(song.id) {
+        dragOffsetX.snapTo(0f)
+    }
+
+    val progress = if (totalDuration > 0L) {
         (currentPosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
-    Surface(
-        modifier = Modifier
+    SpatialGlassSurface(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .shadow(14.dp, RoundedCornerShape(20.dp), spotColor = CyanNeon.copy(alpha = 0.25f))
-            .clip(RoundedCornerShape(20.dp))
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                shape = RoundedCornerShape(20.dp)
-            )
-            .clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        tonalElevation = 8.dp
+            .padding(horizontal = 14.dp)
+            .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .shadow(
+                elevation = 18.dp,
+                shape = RoundedCornerShape(24.dp),
+                ambientColor = dominantColor.copy(alpha = 0.25f),
+                spotColor = Color.Black.copy(alpha = 0.7f)
+            ),
+        shape = RoundedCornerShape(24.dp),
+        containerColor = style.dockSurfaceColor,
+        onClick = onClick
     ) {
-        Column {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(song.id) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val cur = dragOffsetX.value
+                            val damped = when {
+                                cur + dragAmount < 0f && !canNextState -> dragAmount * 0.20f
+                                cur + dragAmount > 0f && !canPrevState -> dragAmount * 0.20f
+                                else -> dragAmount
+                            }
+                            val nextVal = (cur + damped).coerceIn(-220f, 220f)
+                            coroutineScope.launch {
+                                dragOffsetX.snapTo(nextVal)
+                            }
+                        },
+                        onDragEnd = {
+                            val offset = dragOffsetX.value
+                            val threshold = (barWidthPx * 0.18f).coerceAtMost(140f)
+                            coroutineScope.launch {
+                                when {
+                                    offset < -threshold && canNextState -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dragOffsetX.animateTo(-140f, tween(90))
+                                        onNextState()
+                                        delay(160L)
+                                        dragOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                                    }
+                                    offset > threshold && canPrevState -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dragOffsetX.animateTo(140f, tween(90))
+                                        onPrevState()
+                                        delay(160L)
+                                        dragOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                                    }
+                                    else -> {
+                                        dragOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                                    }
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            coroutineScope.launch {
+                                dragOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                            }
+                        }
+                    )
+                }
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .graphicsLayer {
+                        translationX = dragOffsetX.value * 0.36f
+                    }
+                    .padding(start = 10.dp, end = 6.dp, top = 9.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Carátula cuadrada redondeada con ícono fallback
+                // Carátula cuadrada redondeada con borde sutil
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surface),
+                        .background(Color(0xFF1C1F2B))
+                        .border(1.dp, SpatialBorderSubtle, RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("🎵", fontSize = 20.sp)
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = SpatialTextMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
                     AsyncImage(
                         model = song.albumArtUri,
                         contentDescription = song.title,
@@ -92,9 +197,8 @@ fun MiniPlayerBar(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(14.dp))
+                Spacer(modifier = Modifier.width(12.dp))
 
-                // Título y Artista
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = song.title,
@@ -102,51 +206,74 @@ fun MiniPlayerBar(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = SpatialTextPrimary
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(1.dp))
                     Text(
                         text = song.artist,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = SpatialTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Play / Pausa
-                IconButton(
-                    onClick = onTogglePlay,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(CyanNeon.copy(alpha = 0.15f))
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pausa" else "Play",
-                        tint = CyanNeon,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                    IconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(SpatialGlassSurfaceRaised)
+                            .border(1.dp, SpatialBorderSubtle, CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pausa" else "Play",
+                            tint = SpatialFrostWhite,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
 
-                Spacer(modifier = Modifier.width(4.dp))
-
-                // Siguiente
-                IconButton(onClick = onNext) {
-                    Text("⏭", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    IconButton(
+                        onClick = onNext,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Siguiente",
+                            tint = SpatialTextSecondary,
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
                 }
             }
 
-            // Indicador de Progreso en la base
-            LinearProgressIndicator(
-                progress = { progress },
+            // Línea de progreso espacial ultrafina integrada en la base de la cápsula (Original 1X)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp),
-                color = CyanNeon,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+                    .padding(horizontal = 16.dp)
+                    .height(2.5.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f))
+            ) {
+                if (progress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(SpatialFrostWhite.copy(alpha = 0.92f))
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(3.dp))
         }
     }
 }

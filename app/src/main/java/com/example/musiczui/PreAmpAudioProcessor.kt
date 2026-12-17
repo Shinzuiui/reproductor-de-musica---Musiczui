@@ -5,6 +5,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.pow
 
 class PreAmpAudioProcessor : BaseAudioProcessor() {
@@ -17,11 +18,19 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
     private var gainFactor: Float = 1.0f
     private var sampleArray = ShortArray(4096)
 
+    @Volatile
+    var liveAudioLevel: Float = 0.0f
+        private set
+
     fun setGain(db: Float) {
         if (gainDb != db) {
             gainDb = db.coerceIn(-10.0f, 10.0f)
             gainFactor = 10.0.pow(gainDb / 20.0).toFloat()
         }
+    }
+
+    fun resetLevel() {
+        liveAudioLevel = 0.0f
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -31,21 +40,51 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
         return inputAudioFormat
     }
 
+    override fun onFlush() {
+        liveAudioLevel = 0.0f
+    }
+
+    override fun onReset() {
+        liveAudioLevel = 0.0f
+    }
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
-
-        // 1. Bypass transparente: si la ganancia es 0 dB, copia el bloque sin tocar muestras
-        if (gainDb == 0.0f) {
-            val bytes = inputBuffer.remaining()
-            val outBuffer = replaceOutputBuffer(bytes)
-            outBuffer.put(inputBuffer)
-            outBuffer.flip()
-            return
-        }
 
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         val remainingBytes = inputBuffer.remaining()
         val totalSamples = remainingBytes / 2
+
+        // Muestreo rápido lock-free para animar el visualizador de onda sin perturbar el audio ni asignar memoria
+        if (totalSamples > 0) {
+            val startPos = inputBuffer.position()
+            val stride = (totalSamples / 16).coerceAtLeast(1)
+            var peak = 0f
+            var idx = 0
+            while (idx < totalSamples) {
+                val byteIndex = startPos + idx * 2
+                if (byteIndex + 1 < inputBuffer.limit()) {
+                    val sample = abs(inputBuffer.getShort(byteIndex).toInt()) / 32768.0f
+                    if (sample > peak) peak = sample
+                }
+                idx += stride
+            }
+            val boosted = (peak * 1.45f).coerceIn(0f, 1f)
+            val prev = liveAudioLevel
+            liveAudioLevel = if (boosted >= prev) {
+                prev * 0.45f + boosted * 0.55f
+            } else {
+                prev * 0.80f + boosted * 0.20f
+            }
+        }
+
+        // 1. Bypass transparente: si la ganancia es 0 dB, copia el bloque sin tocar muestras
+        if (gainDb == 0.0f) {
+            val outBuffer = replaceOutputBuffer(remainingBytes)
+            outBuffer.put(inputBuffer)
+            outBuffer.flip()
+            return
+        }
 
         val outBuffer = replaceOutputBuffer(remainingBytes)
         outBuffer.order(ByteOrder.LITTLE_ENDIAN)

@@ -2,50 +2,109 @@ package com.example.musiczui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.Player
 import com.example.musiczui.model.Song
+import com.example.musiczui.ui.components.SpatialAmbientBackdrop
+import com.example.musiczui.ui.components.SpatialBottomNavDock
+import com.example.musiczui.ui.components.SpatialNavItem
+import com.example.musiczui.ui.components.rememberArtworkPaletteColors
+import com.example.musiczui.ui.player.EqualizerSheet
 import com.example.musiczui.ui.player.FullPlayerContent
 import com.example.musiczui.ui.player.MiniPlayerBar
+import com.example.musiczui.ui.player.SleepTimerSheet
 import com.example.musiczui.ui.screens.AudioPermissionScreen
+import com.example.musiczui.ui.screens.PlaylistTabScreen
 import com.example.musiczui.ui.screens.SongListScreen
+import com.example.musiczui.ui.screens.YouTubeSearchTab
+import com.example.musiczui.ui.theme.LocalSpatialStyle
+import com.example.musiczui.ui.theme.LocalSpatialWaveformConfig
 import com.example.musiczui.ui.theme.MusiczuiTheme
+import com.example.musiczui.ui.theme.SpatialWaveformConfig
+import com.example.musiczui.ui.theme.resolveSpatialStyle
 import com.example.musiczui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
         setContent {
             MusiczuiTheme {
                 MainAppHost()
@@ -99,172 +158,584 @@ fun MainAppHost() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MusicPlayerContainer(
     allSongs: List<Song>,
     viewModel: PlayerViewModel
 ) {
-    var showPlayerSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize()
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            SongListScreen(
-                songs = allSongs,
-                favoriteSongs = viewModel.favoriteSongs,
-                currentPlayingSongId = viewModel.currentSong?.id,
-                onSongSelected = { song, activeQueue ->
-                    viewModel.playSongQueue(song, activeQueue, viewModel.isShuffleEnabled)
-                    showPlayerSheet = true
-                },
-                onPlayYouTubeWithQueue = { song, pending ->
-                    viewModel.playYouTubeWithQueue(song, pending)
-                    showPlayerSheet = true
-                },
-                onShufflePlayAll = { activeQueue ->
-                    if (activeQueue.isNotEmpty()) {
-                        viewModel.playShuffledQueue(activeQueue)
-                        showPlayerSheet = true
-                    }
-                },
-                onPlayNext = { viewModel.playNextInQueue(it) },
-                onAddToQueue = { viewModel.addToEndOfQueue(it) },
-                playlists = viewModel.playlists,
-                onCreatePlaylist = { viewModel.createPlaylist(it) },
-                onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
-                onDeletePlaylist = { viewModel.deletePlaylist(it) },
-                onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
-                onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
-                onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
-                onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },
-                syncingPlaylistIds = viewModel.syncingPlaylistIds,
-                onSyncYouTubePlaylist = { id, url, silent, cb ->
-                    viewModel.syncYouTubePlaylist(id, url, silent, cb)
-                },
-                recentYouTubeSongs = viewModel.recentYouTubeSongs,
-                cacheMaxMb = viewModel.cacheMaxMb,
-                cacheUsedMb = viewModel.cacheUsedMb,
-                onSetCacheMaxMb = { viewModel.updateCacheMaxMb(it) },
-                onClearCache = { viewModel.clearYouTubeCache() },
-                onClearRecentSongs = { viewModel.clearRecentYouTubeSongs() }
-            )
+    val selectedTab = viewModel.selectedTab
+    val showPlayerSheet = viewModel.isPlayerSheetOpen
+    val selectedThemeMode = viewModel.selectedThemeMode
+    val currentSong = viewModel.currentSong
 
-            AnimatedVisibility(
-                visible = viewModel.currentSong != null,
-                enter = slideInVertically(initialOffsetY = { it }),
-                exit = slideOutVertically(targetOffsetY = { it }),
-                modifier = Modifier.align(Alignment.BottomCenter)
+    val (primaryGlow, secondaryGlow) = rememberArtworkPaletteColors(
+        songId = currentSong?.id,
+        albumArtUri = currentSong?.albumArtUri,
+        paletteCache = viewModel.paletteCache,
+        secondaryPaletteCache = viewModel.secondaryPaletteCache
+    )
+
+    val resolvedStyle = remember(selectedThemeMode, primaryGlow, secondaryGlow, currentSong?.id) {
+        resolveSpatialStyle(
+            mode = selectedThemeMode,
+            artworkPrimary = if (currentSong != null) primaryGlow else null,
+            artworkSecondary = if (currentSong != null) secondaryGlow else null
+        )
+    }
+
+    val density = LocalDensity.current
+    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
+    val bottomReservedPadding = when {
+        isKeyboardOpen -> 16.dp
+        currentSong != null -> 164.dp
+        else -> 92.dp
+    }
+
+    val navItems = remember {
+        listOf(
+            SpatialNavItem(0, "Local", Icons.Rounded.LibraryMusic),
+            SpatialNavItem(1, "YouTube", Icons.Rounded.Explore),
+            SpatialNavItem(2, "Favoritos", Icons.Rounded.Favorite),
+            SpatialNavItem(3, "Playlists", Icons.AutoMirrored.Rounded.QueueMusic)
+        )
+    }
+
+    val waveformZoomLevel = viewModel.waveformZoomLevel
+
+    CompositionLocalProvider(
+        LocalSpatialStyle provides resolvedStyle,
+        LocalSpatialWaveformConfig provides SpatialWaveformConfig(
+            zoomLevel = waveformZoomLevel,
+            onSelectZoomLevel = viewModel::updateWaveformZoomLevel
+        )
+    ) {
+        SpatialAmbientBackdrop(
+            dominantColor = resolvedStyle.topGlow,
+            artworkUri = currentSong?.albumArtUri
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
             ) {
-                viewModel.currentSong?.let { song ->
-                    MiniPlayerBar(
-                        song = song,
-                        isPlaying = viewModel.isPlaying,
-                        currentPosition = viewModel.currentPosition,
-                        totalDuration = viewModel.totalDuration,
-                        onTogglePlay = { viewModel.togglePlayPause() },
-                        onNext = { viewModel.skipToNextTrack() },
-                        onClick = { showPlayerSheet = true }
-                    )
+                MainTabsHost(
+                    allSongs = allSongs,
+                    selectedTab = selectedTab,
+                    bottomReservedPadding = bottomReservedPadding,
+                    viewModel = viewModel
+                )
+
+                // Dock inferior espacial flotante: Minirreproductor + Cápsula de Navegación
+                AnimatedVisibility(
+                    visible = !isKeyboardOpen,
+                    enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+                    exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(bottom = 10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AnimatedVisibility(
+                            visible = currentSong != null,
+                            enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+                            exit = fadeOut() + slideOutVertically(targetOffsetY = { it })
+                        ) {
+                            LiveMiniPlayerDockSlot(
+                                viewModel = viewModel,
+                                dominantColor = resolvedStyle.topGlow
+                            )
+                        }
+
+                        SpatialBottomNavDock(
+                            items = navItems,
+                            selectedIndex = selectedTab,
+                            onSelect = viewModel::updateSelectedTab
+                        )
+                    }
                 }
             }
-        }
 
-        if (showPlayerSheet && viewModel.currentSong != null) {
-            ModalBottomSheet(
-                onDismissRequest = { showPlayerSheet = false },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = MaterialTheme.colorScheme.surface,
-                dragHandle = { BottomSheetDefaults.DragHandle() }
-            ) {
-                FullPlayerContent(
-                    song = viewModel.currentSong!!,
-                    isPlaying = viewModel.isPlaying,
-                    currentPosition = viewModel.currentPosition,
-                    totalDuration = viewModel.totalDuration,
-                    isFavorite = viewModel.isCurrentSongFavorite,            // <-- Conectar estado
-                    onToggleFavorite = { viewModel.toggleFavorite(it) },
-                    speed = viewModel.speed,
-                    pitchSemiTones = viewModel.pitchSemiTones,
-                    reverbWet = viewModel.reverbWet,
-                    isVinylLinked = viewModel.isVinylLinked,
-                    isFormantPreserved = viewModel.isFormantPreserved,
-                    transientMode = viewModel.transientMode,
-                    isShuffleEnabled = viewModel.isShuffleEnabled,
-                    repeatMode = viewModel.repeatMode,
-                    queueList = viewModel.queueList,
-                    currentQueueIndex = viewModel.currentQueueIndex,
-                    paletteCache = viewModel.paletteCache,
-                    onSpeedChange = { viewModel.updateSpeed(it) },
-                    onPitchChange = { viewModel.updatePitch(it) },
-                    onReverbChange = { viewModel.updateReverb(it) },
-                    onVinylLinkedToggle = { viewModel.toggleVinylLinked() },
-                    onFormantToggle = { viewModel.toggleFormant() },
-                    onTransientModeChange = { viewModel.updateTransientMode(it) },
-                    onShuffleToggle = { viewModel.toggleShuffle() },
-                    onRepeatToggle = { viewModel.toggleRepeat() },
-                    onApplyPreset = { s, p, r -> viewModel.applyPreset(s, p, r) },
-                    onSelectQueueIndex = { viewModel.skipToQueueIndex(it) },
-                    onMoveQueueItemToNext = { viewModel.moveQueueItemToNext(it) },
-                    onRemoveQueueItem = { viewModel.removeQueueItem(it) },
-                    loopA = viewModel.loopA,
-                    loopB = viewModel.loopB,
-                    isLoopActive = viewModel.isLoopActive,
-                    onSetLoopA = { viewModel.setLoopA() },
-                    onSetLoopB = { viewModel.setLoopB() },
-                    onToggleLoop = { viewModel.toggleLoop() },
-                    onClearLoop = { viewModel.clearLoop() },
-                    pendingYouTubeQueue = viewModel.pendingYouTubeQueue,
-                    onSelectPendingTrack = { viewModel.playPendingYouTubeTrack(it) },
-                    onTogglePlay = { viewModel.togglePlayPause() },
-                    onPrevious = { viewModel.skipToPreviousTrack() },
-                    onNext = { viewModel.skipToNextTrack() },
-                    onSeek = { viewModel.seekTo(it) },
-                    sleepTimerRemainingSeconds = viewModel.sleepTimerRemainingSeconds,
-                    isSleepTimerAtEndOfSong = viewModel.isSleepTimerAtEndOfSong,
-                    onOpenSleepTimer = { showSleepTimerSheet = true },
-                    onOpenEqualizer = {
-                        viewModel.syncEqualizerFromHardware()
-                        showEqualizerSheet = true
-                    },
-                    preAmpGainDb = viewModel.preAmpGainDb,
-                    onPreAmpChange = { viewModel.updatePreAmpGain(it) },
+            val isPlayerOverlayVisible = showPlayerSheet && currentSong != null
+            var lastDisplayedPlayerSong by remember { mutableStateOf(currentSong) }
+            if (currentSong != null) {
+                lastDisplayedPlayerSong = currentSong
+            }
+
+            LivePlayerSheetOverlay(
+                viewModel = viewModel,
+                isVisible = isPlayerOverlayVisible,
+                lastDisplayedPlayerSong = lastDisplayedPlayerSong,
+                onOpenSleepTimer = { showSleepTimerSheet = true },
+                onOpenEqualizer = {
+                    viewModel.syncEqualizerFromHardware()
+                    showEqualizerSheet = true
+                }
+            )
+
+            if (showSleepTimerSheet) {
+                SleepTimerSheet(
+                    onDismiss = { showSleepTimerSheet = false },
+                    remainingSeconds = viewModel.sleepTimerRemainingSeconds,
+                    isEndOfSongActive = viewModel.isSleepTimerAtEndOfSong,
+                    onSetTimerMinutes = { viewModel.setSleepTimer(it) },
+                    onSetTimerEndOfSong = { viewModel.setSleepTimerEndOfSong() },
+                    onCancelTimer = { viewModel.cancelSleepTimer() }
+                )
+            }
+
+            if (showEqualizerSheet) {
+                EqualizerSheet(
+                    onDismiss = { showEqualizerSheet = false },
+                    isEnabled = viewModel.isEqEnabled,
+                    frequencies = viewModel.eqBandFrequencies,
+                    levels = viewModel.eqBandLevels,
+                    minLevel = viewModel.eqMinLevel,
+                    maxLevel = viewModel.eqMaxLevel,
+                    bassBoostStrength = viewModel.bassBoostStrength,
+                    presets = viewModel.eqPresets,
+                    onToggleEnabled = { viewModel.setEqualizerEnabled(it) },
+                    onBandChange = { band, level -> viewModel.setBandLevel(band, level) },
+                    onBassBoostChange = { viewModel.setBassBoost(it) },
+                    onSelectPreset = { viewModel.applyEqPreset(it) }
                 )
             }
         }
-        if (showSleepTimerSheet) {
-            com.example.musiczui.ui.player.SleepTimerSheet(
-                onDismiss = { showSleepTimerSheet = false },
-                remainingSeconds = viewModel.sleepTimerRemainingSeconds,
-                isEndOfSongActive = viewModel.isSleepTimerAtEndOfSong,
-                onSetTimerMinutes = { viewModel.setSleepTimer(it) },
-                onSetTimerEndOfSong = { viewModel.setSleepTimerEndOfSong() },
-                onCancelTimer = { viewModel.cancelSleepTimer() }
-            )
-        }
+    }
+}
 
-        if (showEqualizerSheet) {
-            com.example.musiczui.ui.player.EqualizerSheet(
-                onDismiss = { showEqualizerSheet = false },
-                isEnabled = viewModel.isEqEnabled,
-                frequencies = viewModel.eqBandFrequencies,
-                levels = viewModel.eqBandLevels,
-                minLevel = viewModel.eqMinLevel,
-                maxLevel = viewModel.eqMaxLevel,
-                bassBoostStrength = viewModel.bassBoostStrength,
-                presets = viewModel.eqPresets,
-                onToggleEnabled = { viewModel.setEqualizerEnabled(it) },
-                onBandChange = { band, level -> viewModel.setBandLevel(band, level) },
-                onBassBoostChange = { viewModel.setBassBoost(it) },
-                onSelectPreset = { viewModel.applyEqPreset(it) }
+@Composable
+private fun MainTabsHost(
+    allSongs: List<Song>,
+    selectedTab: Int,
+    bottomReservedPadding: androidx.compose.ui.unit.Dp,
+    viewModel: PlayerViewModel,
+    modifier: Modifier = Modifier
+) {
+    val visitedTabs = remember { BooleanArray(4) }
+    val normalizedTab = selectedTab.coerceIn(0, 3)
+    visitedTabs[normalizedTab] = true
+
+    val openLocalSong: (Song, List<Song>) -> Unit = remember(viewModel) {
+        { song, activeQueue ->
+            viewModel.playSongQueue(song, activeQueue, viewModel.isShuffleEnabled)
+            viewModel.updatePlayerSheetOpen(true)
+        }
+    }
+    val shufflePlayList: (List<Song>) -> Unit = remember(viewModel) {
+        { activeQueue ->
+            if (activeQueue.isNotEmpty()) {
+                viewModel.playShuffledQueue(activeQueue)
+                viewModel.updatePlayerSheetOpen(true)
+            }
+        }
+    }
+
+    val currentPlayingId = viewModel.currentSong?.id
+    val selectedThemeMode = viewModel.selectedThemeMode
+
+    Box(modifier = modifier.fillMaxSize()) {
+        for (tabIndex in 0..3) {
+            if (!visitedTabs[tabIndex]) continue
+            val isSelected = normalizedTab == tabIndex
+            key(tabIndex) {
+                CachedTabSlot(isSelected = isSelected) {
+                    when (tabIndex) {
+                        1 -> YouTubeSearchTab(
+                            ytQuery = viewModel.ytQuery,
+                            onYtQueryChange = viewModel::updateYtQuery,
+                            isSearching = viewModel.ytIsSearching,
+                            isExtractingStream = viewModel.ytIsExtractingStream,
+                            searchError = viewModel.ytSearchError,
+                            onDismissSearchError = viewModel::dismissYtSearchError,
+                            searchResults = viewModel.ytSearchResults,
+                            foundArtist = viewModel.ytFoundArtist,
+                            viewingArtist = viewModel.ytViewingArtist,
+                            artistTracks = viewModel.ytArtistTracks,
+                            artistAlbums = viewModel.ytArtistAlbums,
+                            isLoadingArtistDetails = viewModel.ytIsLoadingArtistDetails,
+                            viewingAlbum = viewModel.ytViewingAlbum,
+                            albumTracks = viewModel.ytAlbumTracks,
+                            isLoadingAlbumTracks = viewModel.ytIsLoadingAlbumTracks,
+                            onPerformSearchOrExtract = {
+                                viewModel.submitYouTubeSearchOrUrl { song, pending ->
+                                    viewModel.playYouTubeWithQueue(song, pending)
+                                    viewModel.updatePlayerSheetOpen(true)
+                                }
+                            },
+                            canGoBackSearch = viewModel.canGoBackInYouTubeSearch,
+                            onGoBackSearch = viewModel::goBackInYouTubeSearch,
+                            onExtractItem = viewModel::launchYouTubeItemExtraction,
+                            onOpenArtist = viewModel::openYouTubeArtist,
+                            onCloseArtist = viewModel::closeYouTubeArtist,
+                            onOpenAlbum = viewModel::openYouTubeAlbum,
+                            onCloseAlbum = viewModel::closeYouTubeAlbum,
+                            selectedThemeMode = selectedThemeMode,
+                            onSelectThemeMode = viewModel::updateSpatialThemeMode,
+                            onPlayYouTubeWithQueue = { song, pending ->
+                                viewModel.playYouTubeWithQueue(song, pending)
+                                viewModel.updatePlayerSheetOpen(true)
+                            },
+                            onPlayNext = { viewModel.playNextInQueue(it) },
+                            onAddToQueue = { viewModel.addToEndOfQueue(it) },
+                            recentSongs = viewModel.recentYouTubeSongs,
+                            cacheMaxMb = viewModel.cacheMaxMb,
+                            cacheUsedMb = viewModel.cacheUsedMb,
+                            offlineUsedMb = viewModel.offlineUsedMb,
+                            onSetCacheMaxMb = { viewModel.updateCacheMaxMb(it) },
+                            onClearCache = { viewModel.clearYouTubeCache() },
+                            onClearOfflineDownloads = { viewModel.clearAllOfflineDownloads() },
+                            onClearRecentSongs = { viewModel.clearRecentYouTubeSongs() },
+                            favoriteSongs = viewModel.favoriteSongs,
+                            playlists = viewModel.playlists,
+                            onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
+                            onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
+                            isTabVisible = isSelected,
+                            bottomContentPadding = bottomReservedPadding
+                        )
+
+                        3 -> PlaylistTabScreen(
+                            playlists = viewModel.playlists,
+                            currentPlayingSongId = currentPlayingId,
+                            onSongSelected = openLocalSong,
+                            onShufflePlayAll = shufflePlayList,
+                            onPlayNext = { viewModel.playNextInQueue(it) },
+                            onAddToQueue = { viewModel.addToEndOfQueue(it) },
+                            onCreatePlaylist = { viewModel.createPlaylist(it) },
+                            onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
+                            onDeletePlaylist = { viewModel.deletePlaylist(it) },
+                            onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
+                            onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },
+                            syncingPlaylistIds = viewModel.syncingPlaylistIds,
+                            onSyncYouTubePlaylist = { id, url, silent, cb ->
+                                viewModel.syncYouTubePlaylist(id, url, silent, cb)
+                            },
+                            downloadState = viewModel.downloadState,
+                            onDownloadPlaylist = { viewModel.downloadPlaylistOffline(it) },
+                            onCancelDownload = { viewModel.cancelPlaylistDownload(it) },
+                            onRemoveOfflineDownload = { viewModel.removePlaylistOfflineDownload(it) },
+                            selectedPlaylistId = viewModel.selectedPlaylistId,
+                            onSelectPlaylistId = viewModel::updateSelectedPlaylistId,
+                            selectedThemeMode = selectedThemeMode,
+                            onSelectThemeMode = viewModel::updateSpatialThemeMode,
+                            isTabVisible = isSelected,
+                            bottomContentPadding = bottomReservedPadding
+                        )
+
+                        else -> SongListScreen(
+                            songs = allSongs,
+                            favoriteSongs = viewModel.favoriteSongs,
+                            isFavoritesMode = tabIndex == 2,
+                            currentPlayingSongId = currentPlayingId,
+                            playlists = viewModel.playlists,
+                            selectedThemeMode = selectedThemeMode,
+                            onSelectThemeMode = viewModel::updateSpatialThemeMode,
+                            onNavigateToLocal = { viewModel.updateSelectedTab(0) },
+                            bottomContentPadding = bottomReservedPadding,
+                            onSongSelected = openLocalSong,
+                            onShufflePlayAll = shufflePlayList,
+                            onPlayNext = { viewModel.playNextInQueue(it) },
+                            onAddToQueue = { viewModel.addToEndOfQueue(it) },
+                            onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
+                            onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CachedTabSlot(
+    isSelected: Boolean,
+    content: @Composable () -> Unit
+) {
+    val alpha by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = tween(durationMillis = 100),
+        label = "TabVisibilityFade"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(if (isSelected) 1f else 0f)
+            .layout { measurable, constraints ->
+                if (!isSelected && alpha <= 0.01f) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        placeable.place(0, 0)
+                    }
+                }
+            }
+            .graphicsLayer {
+                this.alpha = alpha
+            }
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun LiveMiniPlayerDockSlot(
+    viewModel: PlayerViewModel,
+    dominantColor: Color
+) {
+    val song = viewModel.currentSong ?: return
+    val miniCanNext = viewModel.currentQueueIndex + 1 in viewModel.queueList.indices ||
+        viewModel.pendingYouTubeQueue.isNotEmpty() ||
+        (viewModel.repeatMode == Player.REPEAT_MODE_ALL && viewModel.queueList.size > 1)
+    val miniCanPrev = viewModel.currentQueueIndex > 0
+    MiniPlayerBar(
+        song = song,
+        isPlaying = viewModel.isPlaying,
+        currentPosition = viewModel.currentPosition,
+        totalDuration = viewModel.totalDuration,
+        dominantColor = dominantColor,
+        canSwipePrevious = miniCanPrev,
+        canSwipeNext = miniCanNext,
+        onTogglePlay = { viewModel.togglePlayPause() },
+        onPrevious = { viewModel.skipToPreviousTrackDirect() },
+        onNext = { viewModel.skipToNextTrack() },
+        onClick = { viewModel.updatePlayerSheetOpen(true) }
+    )
+}
+
+@Composable
+private fun LivePlayerSheetOverlay(
+    viewModel: PlayerViewModel,
+    isVisible: Boolean,
+    lastDisplayedPlayerSong: Song?,
+    onOpenSleepTimer: () -> Unit,
+    onOpenEqualizer: () -> Unit
+) {
+    BackHandler(enabled = isVisible) {
+        viewModel.updatePlayerSheetOpen(false)
+    }
+
+    val sheetDragY = remember { Animatable(0f) }
+    val sheetScope = rememberCoroutineScope()
+    var sheetHeightPx by remember { mutableFloatStateOf(1600f) }
+
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            sheetDragY.snapTo(0f)
+        }
+    }
+
+    val dismissVelocityThresholdPx = 700f
+    val resolveDismissThresholdPx = { (sheetHeightPx * 0.13f).coerceAtLeast(140f) }
+
+    val playerSheetNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val cur = sheetDragY.value
+                if (cur > 0f && available.y < 0f) {
+                    val consumedY = available.y.coerceAtLeast(-cur)
+                    sheetScope.launch {
+                        sheetDragY.snapTo((cur + consumedY).coerceAtLeast(0f))
+                    }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    val cur = sheetDragY.value
+                    sheetScope.launch {
+                        sheetDragY.snapTo((cur + available.y).coerceAtLeast(0f))
+                    }
+                    return Offset(0f, available.y)
+                }
+                return if (available.y < 0f) Offset(0f, available.y) else Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val cur = sheetDragY.value
+                if (cur > 0f) {
+                    if (cur > resolveDismissThresholdPx() || available.y > dismissVelocityThresholdPx) {
+                        viewModel.updatePlayerSheetOpen(false)
+                    } else {
+                        sheetDragY.animateTo(
+                            0f,
+                            spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                        )
+                    }
+                    return available
+                }
+                return if (available.y < 0f) Velocity(0f, available.y) else Velocity.Zero
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = isVisible,
+        enter = fadeIn(tween(180)) + slideInVertically(tween(260)) { it },
+        exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it }
+    ) {
+        val activePlayerSong = lastDisplayedPlayerSong ?: return@AnimatedVisibility
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Fondo atenuado progresivo según el desplazamiento vertical de la lámina
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val dragFraction = (sheetDragY.value / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val scrimAlpha = (0.70f * (1f - dragFraction)).coerceIn(0f, 0.70f)
+                        if (scrimAlpha > 0f) {
+                            drawRect(color = Color.Black, alpha = scrimAlpha)
+                        }
+                    }
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() }
+                    ) { viewModel.updatePlayerSheetOpen(false) }
             )
+
+            // Contenedor estacionario que captura arrastre y velocidad real 1:1 en todas las pestañas
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.95f)
+                    .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                    .nestedScroll(playerSheetNestedScroll)
+                    .pointerInput(Unit) {
+                        val velocityTracker = VelocityTracker()
+                        var seededStart = false
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                velocityTracker.resetTracking()
+                                seededStart = false
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                if (!seededStart) {
+                                    velocityTracker.addPosition(change.previousUptimeMillis, change.previousPosition)
+                                    seededStart = true
+                                }
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                val cur = sheetDragY.value
+                                if (dragAmount > 0f || cur > 0f) {
+                                    change.consume()
+                                    sheetScope.launch {
+                                        sheetDragY.snapTo((cur + dragAmount).coerceAtLeast(0f))
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                val cur = sheetDragY.value
+                                if (cur > 0f) {
+                                    val velocityY = velocityTracker.calculateVelocity().y
+                                    if (cur > resolveDismissThresholdPx() || velocityY > dismissVelocityThresholdPx) {
+                                        viewModel.updatePlayerSheetOpen(false)
+                                    } else {
+                                        sheetScope.launch {
+                                            sheetDragY.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                if (sheetDragY.value > 0f) {
+                                    sheetScope.launch {
+                                        sheetDragY.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
+            ) {
+                // Superficie visual animada sin interferir con el tracking de coordenadas del gesto
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationY = sheetDragY.value.coerceAtLeast(0f)
+                        }
+                        .clip(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                ) {
+                    FullPlayerContent(
+                        song = activePlayerSong,
+                        isPlaying = viewModel.isPlaying,
+                        currentPosition = viewModel.currentPosition,
+                        totalDuration = viewModel.totalDuration,
+                        isFavorite = viewModel.isCurrentSongFavorite,
+                        onToggleFavorite = { viewModel.toggleFavorite(it) },
+                        speed = viewModel.speed,
+                        pitchSemiTones = viewModel.pitchSemiTones,
+                        reverbWet = viewModel.reverbWet,
+                        isVinylLinked = viewModel.isVinylLinked,
+                        isFormantPreserved = viewModel.isFormantPreserved,
+                        transientMode = viewModel.transientMode,
+                        isShuffleEnabled = viewModel.isShuffleEnabled,
+                        repeatMode = viewModel.repeatMode,
+                        audioLevel = viewModel.liveAudioLevel,
+                        selectedThemeMode = viewModel.selectedThemeMode,
+                        onSelectThemeMode = viewModel::updateSpatialThemeMode,
+                        queueList = viewModel.queueList,
+                        currentQueueIndex = viewModel.currentQueueIndex,
+                        paletteCache = viewModel.paletteCache,
+                        onSpeedChange = { viewModel.updateSpeed(it) },
+                        onPitchChange = { viewModel.updatePitch(it) },
+                        onReverbChange = { viewModel.updateReverb(it) },
+                        onVinylLinkedToggle = { viewModel.toggleVinylLinked() },
+                        onFormantToggle = { viewModel.toggleFormant() },
+                        onTransientModeChange = { viewModel.updateTransientMode(it) },
+                        onShuffleToggle = { viewModel.toggleShuffle() },
+                        onRepeatToggle = { viewModel.toggleRepeat() },
+                        onApplyPreset = { s, p, r -> viewModel.applyPreset(s, p, r) },
+                        onSelectQueueIndex = { viewModel.skipToQueueIndex(it) },
+                        onMoveQueueItem = { from, to -> viewModel.moveQueueItem(from, to) },
+                        onMovePendingItem = { from, to -> viewModel.movePendingYouTubeItem(from, to) },
+                        onRemoveQueueItem = { viewModel.removeQueueItem(it) },
+                        loopA = viewModel.loopA,
+                        loopB = viewModel.loopB,
+                        isLoopActive = viewModel.isLoopActive,
+                        onSetLoopA = { viewModel.setLoopA() },
+                        onSetLoopB = { viewModel.setLoopB() },
+                        onToggleLoop = { viewModel.toggleLoop() },
+                        onClearLoop = { viewModel.clearLoop() },
+                        pendingYouTubeQueue = viewModel.pendingYouTubeQueue,
+                        onSelectPendingTrack = { viewModel.playPendingYouTubeTrack(it) },
+                        onTogglePlay = { viewModel.togglePlayPause() },
+                        onPrevious = { viewModel.skipToPreviousTrack() },
+                        onSwipePrevious = { viewModel.skipToPreviousTrackDirect() },
+                        onNext = { viewModel.skipToNextTrack() },
+                        onSeek = { viewModel.seekTo(it) },
+                        sleepTimerRemainingSeconds = viewModel.sleepTimerRemainingSeconds,
+                        isSleepTimerAtEndOfSong = viewModel.isSleepTimerAtEndOfSong,
+                        isEqEnabled = viewModel.isEqEnabled,
+                        onOpenSleepTimer = onOpenSleepTimer,
+                        onOpenEqualizer = onOpenEqualizer,
+                        onDismiss = { viewModel.updatePlayerSheetOpen(false) },
+                        preAmpGainDb = viewModel.preAmpGainDb,
+                        onPreAmpChange = { viewModel.updatePreAmpGain(it) },
+                        playlists = viewModel.playlists,
+                        onAddSongToPlaylist = { id, s -> viewModel.addSongToPlaylist(id, s) },
+                        onCreatePlaylistAndAdd = { name, s -> viewModel.createPlaylistAndAddSong(name, s) }
+                    )
+                }
+            }
         }
     }
 }

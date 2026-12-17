@@ -1,8 +1,18 @@
 package com.example.musiczui.ui.player.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,43 +20,508 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
-import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.components.SpatialGlassIconButton
+import com.example.musiczui.ui.theme.LocalSpatialStyle
+import com.example.musiczui.ui.theme.LocalSpatialWaveformConfig
 import com.example.musiczui.ui.theme.MonospaceNumbers
+import com.example.musiczui.ui.theme.SpatialBorderActive
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialObsidian
+import com.example.musiczui.ui.theme.SpatialTextMuted
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
 import com.example.musiczui.util.formatTimeMs
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private fun generateWaveformEnvelope(songId: Long, barCount: Int): FloatArray {
+    var state = songId * 6364136223846793005L + 1442695040888963407L
+    if (state == 0L) state = 0x5DEECE66DL
+    val phaseA = ((state ushr 12) and 0xFFL) / 255f * (2f * PI.toFloat())
+    val phaseB = ((state ushr 24) and 0xFFL) / 255f * (2f * PI.toFloat())
+
+    return FloatArray(barCount) { idx ->
+        state = state * 6364136223846793005L + 1442695040888963407L
+        val norm = idx / (barCount - 1).coerceAtLeast(1).toFloat()
+        // Contorno musical con entrada progresiva, secciones intensas y caída al final
+        val introOutro = (sin(norm * PI).toFloat()).coerceIn(0.32f, 1.0f)
+        val phrase = 0.55f + 0.30f * sin(norm * 6.5f + phaseA) + 0.15f * sin(norm * 15f + phaseB)
+        val jitter = ((state ushr 33) and 0xFFFFL) / 65535f
+        val barVal = (phrase * 0.65f + jitter * 0.42f) * introOutro
+        barVal.coerceIn(0.16f, 1.0f)
+    }
+}
+
+private data class WaveformViewport(
+    val viewStart: Float,
+    val viewEnd: Float,
+    val windowSpan: Float
+)
+
+private fun computeWaveformViewport(progressFraction: Float, zoomLevel: Float): WaveformViewport {
+    val clampedFrac = progressFraction.coerceIn(0f, 1f)
+    val clampedZoom = zoomLevel.coerceIn(0f, 1f)
+    val zExp = clampedZoom.toDouble().pow(1.35).toFloat()
+    val windowSpan = 1f / (1f + zExp * 6.42f)
+    val centerBlend = (clampedZoom * 2.2f).coerceIn(0f, 1f)
+    val playheadScreenFrac = clampedFrac * (1f - centerBlend) + 0.5f * centerBlend
+    val viewStart = clampedFrac - playheadScreenFrac * windowSpan
+    return WaveformViewport(
+        viewStart = viewStart,
+        viewEnd = viewStart + windowSpan,
+        windowSpan = windowSpan
+    )
+}
+
+@Composable
+private fun SoundCloudWaveformSeekBar(
+    songId: Long,
+    progressProvider: () -> Float,
+    isPlaying: Boolean,
+    audioLevel: Float,
+    isScrubbing: Boolean,
+    zoomLevel: Float,
+    onZoomLevelChange: (Float) -> Unit,
+    accentColor: Color,
+    onScrubStart: () -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubEnd: () -> Unit,
+    onScrubCancel: () -> Unit,
+    onTapSeek: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // 216 = 54 * 4 barras para subdivisión progresiva continua al hacer pinch-to-zoom sin saltos
+    val barCount = 216
+    val waveformBars = remember(songId) { generateWaveformEnvelope(songId, barCount) }
+    val haptic = LocalHapticFeedback.current
+    val smoothedAudioLevel by animateFloatAsState(
+        targetValue = if (isPlaying) audioLevel.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 85),
+        label = "waveformAudioPulse"
+    )
+
+    var isPinching by remember { mutableStateOf(false) }
+    var localZoomTarget by remember { mutableFloatStateOf(zoomLevel.coerceIn(0f, 1f)) }
+    LaunchedEffect(zoomLevel) {
+        if (!isPinching) {
+            localZoomTarget = zoomLevel.coerceIn(0f, 1f)
+        }
+    }
+    val animatedZoom by animateFloatAsState(
+        targetValue = localZoomTarget,
+        animationSpec = tween(durationMillis = if (isPinching) 0 else 280),
+        label = "waveformPinchZoom"
+    )
+
+    val progressProviderState by rememberUpdatedState(progressProvider)
+    val latestZoomState by rememberUpdatedState(animatedZoom)
+    val onZoomCommitState by rememberUpdatedState(onZoomLevelChange)
+    val onScrubStartState by rememberUpdatedState(onScrubStart)
+    val onScrubChangeState by rememberUpdatedState(onScrubChange)
+    val onScrubEndState by rememberUpdatedState(onScrubEnd)
+    val onScrubCancelState by rememberUpdatedState(onScrubCancel)
+    val onTapSeekState by rememberUpdatedState(onTapSeek)
+
+    val playedColor = lerp(SpatialFrostWhite, accentColor, 0.38f)
+    val unplayedColor = Color.White.copy(alpha = 0.22f)
+    val cursorGlowColor = SpatialFrostWhite
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(78.dp)
+            .pointerInput(songId) {
+                awaitEachGesture {
+                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    var mode = 0 // 0: toque pendiente, 1: arrastre horizontal, 2: pinch-to-zoom (2+ dedos)
+                    var cancelledByVertical = false
+                    var totalDragX = 0f
+                    var totalDragY = 0f
+                    var prevPinchSpan = 0f
+                    var prevDragX = firstDown.position.x
+                    var scrubFrac = progressProviderState().coerceIn(0f, 1f)
+                    var activeZoom = latestZoomState
+                    val slop = viewConfiguration.touchSlop
+                    var lastHapticBar = -1
+                    var lastBoundaryHaptic = -1
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+
+                        if (pressed.size >= 2) {
+                            val p0 = pressed[0].position
+                            val p1 = pressed[1].position
+                            val dxSpan = abs(p0.x - p1.x)
+                            val dySpan = abs(p0.y - p1.y)
+                            val span = maxOf(hypot(dxSpan, dySpan), dxSpan * 1.15f)
+
+                            if (mode != 2) {
+                                if (mode == 1) {
+                                    onScrubCancelState()
+                                }
+                                mode = 2
+                                isPinching = true
+                                activeZoom = latestZoomState
+                                prevPinchSpan = span
+                            } else if (prevPinchSpan > 18f && span > 18f) {
+                                val deltaZoom = (span - prevPinchSpan) / (size.width.coerceAtLeast(1) * 0.42f)
+                                val nextZoom = (activeZoom + deltaZoom).coerceIn(0f, 1f)
+                                if (nextZoom != activeZoom) {
+                                    activeZoom = nextZoom
+                                    localZoomTarget = nextZoom
+                                    val edgeHit = when {
+                                        nextZoom <= 0.02f -> 0
+                                        nextZoom >= 0.98f -> 1
+                                        else -> -1
+                                    }
+                                    if (edgeHit != -1 && edgeHit != lastBoundaryHaptic) {
+                                        lastBoundaryHaptic = edgeHit
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (edgeHit == -1) {
+                                        lastBoundaryHaptic = -1
+                                    }
+                                }
+                                prevPinchSpan = span
+                            } else {
+                                prevPinchSpan = span
+                            }
+                            pressed.forEach { it.consume() }
+                            continue
+                        }
+
+                        if (mode == 2) {
+                            pressed.forEach { it.consume() }
+                            continue
+                        }
+
+                        val pointer = pressed[0]
+                        val dx = pointer.position.x - prevDragX
+                        val dy = pointer.position.y - pointer.previousPosition.y
+                        prevDragX = pointer.position.x
+                        totalDragX += dx
+                        totalDragY += dy
+
+                        if (mode == 0) {
+                            if (abs(totalDragX) > slop && abs(totalDragX) >= abs(totalDragY)) {
+                                mode = 1
+                                activeZoom = latestZoomState
+                                scrubFrac = progressProviderState().coerceIn(0f, 1f)
+                                onScrubStartState()
+                                onScrubChangeState(scrubFrac)
+                            } else if (abs(totalDragY) > slop && abs(totalDragY) > abs(totalDragX)) {
+                                cancelledByVertical = true
+                                break
+                            }
+                        }
+
+                        if (mode == 1) {
+                            pointer.consume()
+                            val w = size.width.coerceAtLeast(1).toFloat()
+                            val viewport = computeWaveformViewport(scrubFrac, activeZoom)
+                            scrubFrac = if (activeZoom < 0.16f) {
+                                (pointer.position.x / w).coerceIn(0f, 1f)
+                            } else {
+                                (scrubFrac - (dx / w) * viewport.windowSpan).coerceIn(0f, 1f)
+                            }
+                            val hoveredBar = (scrubFrac * (barCount - 1)).roundToInt()
+                            if (hoveredBar != lastHapticBar) {
+                                lastHapticBar = hoveredBar
+                                if (activeZoom >= 0.4f || hoveredBar % 4 == 0) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                            onScrubChangeState(scrubFrac)
+                        }
+                    }
+
+                    when (mode) {
+                        2 -> {
+                            isPinching = false
+                            val snapped = when {
+                                activeZoom <= 0.06f -> 0f
+                                activeZoom >= 0.94f -> 1f
+                                else -> activeZoom
+                            }
+                            localZoomTarget = snapped
+                            onZoomCommitState(snapped)
+                        }
+                        1 -> onScrubEndState()
+                        0 -> {
+                            if (!cancelledByVertical) {
+                                val w = size.width.coerceAtLeast(1).toFloat()
+                                val curFrac = progressProviderState().coerceIn(0f, 1f)
+                                val viewport = computeWaveformViewport(curFrac, latestZoomState)
+                                val targetFrac = (viewport.viewStart + (firstDown.position.x / w) * viewport.windowSpan)
+                                    .coerceIn(0f, 1f)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTapSeekState(targetFrac)
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        val totalW = size.width
+        val totalH = size.height
+        if (totalW <= 0f || totalH <= 0f) return@Canvas
+
+        val horizonY = totalH * 0.68f
+        val maxUpperH = horizonY - 6.dp.toPx()
+        val maxLowerH = (totalH - horizonY) - 4.dp.toPx()
+
+        // Línea base horizonte SoundCloud
+        drawLine(
+            color = Color.White.copy(alpha = 0.10f),
+            start = Offset(0f, horizonY),
+            end = Offset(totalW, horizonY),
+            strokeWidth = 1.dp.toPx()
+        )
+
+        val currentFrac = progressProvider().coerceIn(0f, 1f)
+        val z = animatedZoom.coerceIn(0f, 1f)
+        val viewport = computeWaveformViewport(currentFrac, z)
+        val totalIndices = (barCount - 1).toFloat()
+        val fineStepPx = totalW / (viewport.windowSpan * totalIndices)
+        val fineStepDp = fineStepPx / density
+
+        val halfLodAlpha = ((fineStepDp - 2.3f) / 1.9f).coerceIn(0f, 1f)
+        val quarterLodAlpha = ((fineStepDp - 5.2f) / 2.6f).coerceIn(0f, 1f)
+
+        val barW = (3.5f + 1.9f * z).dp.toPx()
+        val corner = CornerRadius(barW / 2f, barW / 2f)
+
+        val minIdx = floor(viewport.viewStart * totalIndices).toInt().coerceAtLeast(0)
+        val maxIdx = ceil(viewport.viewEnd * totalIndices).toInt().coerceAtMost(barCount - 1)
+        val cursorFloat = currentFrac * totalIndices
+
+        for (i in minIdx..maxIdx) {
+            val lodAlpha = when {
+                i % 4 == 0 -> 1f
+                i % 4 == 2 -> halfLodAlpha
+                else -> quarterLodAlpha
+            }
+            if (lodAlpha <= 0.02f) continue
+
+            val barFrac = i / totalIndices
+            val screenCenterX = ((barFrac - viewport.viewStart) / viewport.windowSpan) * totalW
+            if (screenCenterX < -barW || screenCenterX > totalW + barW) continue
+
+            val distFromEdgeNorm = abs((screenCenterX / totalW) - 0.5f) * 2f
+            val edgeAlpha = if (z <= 0.02f) {
+                1f
+            } else {
+                val edgeFade = (1f - ((distFromEdgeNorm - 0.74f).coerceAtLeast(0f) / 0.30f)).coerceIn(0f, 1f)
+                (1f - z) + z * edgeFade
+            }
+            val combinedAlpha = lodAlpha * edgeAlpha
+            if (combinedAlpha <= 0.02f) continue
+
+            val distPx = abs(screenCenterX - (((currentFrac - viewport.viewStart) / viewport.windowSpan) * totalW))
+            val pulseRadiusPx = (3.8f + 1.8f * z) * barW
+            val windowFactor = (1f - (distPx / pulseRadiusPx)).coerceIn(0f, 1f)
+            val livePulse = if (isPlaying && !isScrubbing) {
+                smoothedAudioLevel * windowFactor * 0.34f
+            } else if (isScrubbing) {
+                windowFactor * 0.20f
+            } else {
+                0f
+            }
+
+            val amp = (waveformBars[i] + livePulse).coerceIn(0.16f, 1.0f) * (0.45f + 0.55f * lodAlpha)
+            val upperH = (maxUpperH * amp).coerceAtLeast(5.dp.toPx())
+            val lowerH = (maxLowerH * amp * 0.78f).coerceAtLeast(2.5.dp.toPx())
+
+            val cursorTolerance = if (quarterLodAlpha > 0.4f) 0.75f else if (halfLodAlpha > 0.4f) 1.5f else 2.6f
+            val isPlayed = barFrac <= currentFrac + 0.002f
+            val isCursorBar = abs(i - cursorFloat) < cursorTolerance
+
+            val baseTop = when {
+                isCursorBar -> cursorGlowColor
+                isPlayed -> playedColor
+                else -> unplayedColor
+            }
+            val topBarColor = baseTop.copy(alpha = baseTop.alpha * combinedAlpha)
+            val reflectionAlpha = when {
+                isCursorBar -> 0.45f
+                isPlayed -> 0.34f
+                else -> 0.16f
+            } * combinedAlpha
+            val reflectionColor = baseTop.copy(alpha = reflectionAlpha)
+
+            val x = screenCenterX - barW / 2f
+            drawRoundRect(
+                color = topBarColor,
+                topLeft = Offset(x, horizonY - upperH - 0.8.dp.toPx()),
+                size = Size(barW, upperH),
+                cornerRadius = corner
+            )
+            drawRoundRect(
+                color = reflectionColor,
+                topLeft = Offset(x, horizonY + 1.2.dp.toPx()),
+                size = Size(barW, lowerH),
+                cornerRadius = corner
+            )
+        }
+
+        // Aguja luminosa central cuando hay zoom aplicado
+        val needleAlpha = (z * 3.5f).coerceIn(0f, 1f)
+        if (needleAlpha > 0.02f) {
+            val playheadX = ((currentFrac - viewport.viewStart) / viewport.windowSpan) * totalW
+            drawRoundRect(
+                color = accentColor.copy(alpha = (if (isScrubbing) 0.40f else 0.24f) * needleAlpha),
+                topLeft = Offset(playheadX - 3.dp.toPx(), 4.dp.toPx()),
+                size = Size(6.dp.toPx(), totalH - 8.dp.toPx()),
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+            drawRoundRect(
+                color = SpatialFrostWhite.copy(alpha = needleAlpha),
+                topLeft = Offset(playheadX - 1.dp.toPx(), 6.dp.toPx()),
+                size = Size(2.dp.toPx(), totalH - 12.dp.toPx()),
+                cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpatialSlimProgressSlider(
+    progressFraction: Float,
+    accentColor: Color,
+    isScrubbing: Boolean,
+    onScrubStart: () -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubEnd: () -> Unit,
+    onTapSeek: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val onScrubStartState by rememberUpdatedState(onScrubStart)
+    val onScrubChangeState by rememberUpdatedState(onScrubChange)
+    val onScrubEndState by rememberUpdatedState(onScrubEnd)
+    val onTapSeekState by rememberUpdatedState(onTapSeek)
+
+    val thumbRadiusTarget by animateFloatAsState(
+        targetValue = if (isScrubbing) 8.5f else 6f,
+        animationSpec = tween(140),
+        label = "slimThumbRadius"
+    )
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTapSeekState(frac)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        onScrubStartState()
+                        onScrubChangeState((offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        onScrubChangeState((change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    },
+                    onDragEnd = { onScrubEndState() },
+                    onDragCancel = { onScrubEndState() }
+                )
+            }
+    ) {
+        val trackH = 4.dp.toPx()
+        val centerY = size.height / 2f
+        val thumbR = thumbRadiusTarget.dp.toPx()
+        val usableW = (size.width - thumbR * 2f).coerceAtLeast(1f)
+        val clampedFrac = progressFraction.coerceIn(0f, 1f)
+        val thumbX = thumbR + usableW * clampedFrac
+
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.18f),
+            topLeft = Offset(thumbR, centerY - trackH / 2f),
+            size = Size(usableW, trackH),
+            cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
+        )
+        if (clampedFrac > 0f) {
+            drawRoundRect(
+                color = SpatialFrostWhite,
+                topLeft = Offset(thumbR, centerY - trackH / 2f),
+                size = Size(usableW * clampedFrac, trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
+            )
+        }
+        drawCircle(
+            color = accentColor.copy(alpha = if (isScrubbing) 0.45f else 0.25f),
+            radius = thumbR * 1.65f,
+            center = Offset(thumbX, centerY)
+        )
+        drawCircle(
+            color = SpatialFrostWhite,
+            radius = thumbR,
+            center = Offset(thumbX, centerY)
+        )
+    }
+}
 
 @Composable
 fun PlayerTransportBar(
+    songId: Long = 0L,
     isPlaying: Boolean,
     currentPosition: Long,
     totalDuration: Long,
+    speed: Float = 1f,
     isShuffleEnabled: Boolean,
     repeatMode: Int,
+    audioLevel: Float = 0f,
+    showWaveform: Boolean = true,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -55,14 +530,63 @@ fun PlayerTransportBar(
     onRepeatToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val style = LocalSpatialStyle.current
+    val waveformConfig = LocalSpatialWaveformConfig.current
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPosition by remember { mutableFloatStateOf(0f) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
 
-    val displayTime = if (isScrubbing) scrubPosition.toLong() else currentPosition
-    val formattedCurrentTime = remember(displayTime / 1000) {
+    // Interpolación a 60/120 FPS sincronizada al refresco de pantalla para movimiento fluido en cinta
+    var smoothPositionMs by remember(songId) { mutableLongStateOf(currentPosition) }
+    var anchorPosMs by remember(songId) { mutableLongStateOf(currentPosition) }
+    var anchorWallNs by remember(songId) { mutableLongStateOf(System.nanoTime()) }
+    val latestSpeed by rememberUpdatedState(speed.coerceIn(0.25f, 4.0f))
+    val latestDuration by rememberUpdatedState(totalDuration)
+    val latestIsScrubbing by rememberUpdatedState(isScrubbing)
+
+    LaunchedEffect(songId, currentPosition, isPlaying) {
+        val nowNs = System.nanoTime()
+        val drift = currentPosition - smoothPositionMs
+        if (!isPlaying || abs(drift) > 180L || currentPosition < smoothPositionMs) {
+            smoothPositionMs = currentPosition
+            anchorPosMs = currentPosition
+        } else {
+            anchorPosMs = smoothPositionMs + (drift * 0.45f).toLong()
+        }
+        anchorWallNs = nowNs
+    }
+
+    LaunchedEffect(songId, isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        while (true) {
+            withFrameMillis { _ ->
+                if (!latestIsScrubbing) {
+                    val elapsedMs = ((System.nanoTime() - anchorWallNs).coerceAtLeast(0L)) / 1_000_000L
+                    val predicted = anchorPosMs + (elapsedMs * latestSpeed).toLong()
+                    smoothPositionMs = if (latestDuration > 0L) {
+                        predicted.coerceIn(0L, latestDuration)
+                    } else {
+                        predicted.coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
+    }
+
+    val playbackFraction = if (totalDuration > 0L) {
+        (currentPosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    val activeFraction = if (isScrubbing) scrubFraction else playbackFraction
+    val displayTime = if (isScrubbing && totalDuration > 0L) {
+        (scrubFraction * totalDuration).toLong()
+    } else {
+        currentPosition
+    }
+
+    val formattedCurrentTime = remember(displayTime / 1000L) {
         formatTimeMs(displayTime)
     }
-    val formattedTotalDuration = remember(totalDuration / 1000) {
+    val formattedTotalDuration = remember(totalDuration / 1000L) {
         formatTimeMs(totalDuration)
     }
 
@@ -70,131 +594,174 @@ fun PlayerTransportBar(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Barra de Progreso y Tiempos
+        if (showWaveform) {
+            SoundCloudWaveformSeekBar(
+                songId = songId,
+                progressProvider = {
+                    when {
+                        isScrubbing -> scrubFraction
+                        totalDuration > 0L -> (smoothPositionMs.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+                        else -> 0f
+                    }
+                },
+                isPlaying = isPlaying,
+                audioLevel = audioLevel,
+                isScrubbing = isScrubbing,
+                zoomLevel = waveformConfig.zoomLevel,
+                onZoomLevelChange = waveformConfig.onSelectZoomLevel,
+                accentColor = style.accentColor,
+                onScrubStart = { isScrubbing = true },
+                onScrubChange = { scrubFraction = it },
+                onScrubEnd = {
+                    if (totalDuration > 0L) {
+                        val seekMs = (scrubFraction * totalDuration).toLong()
+                        smoothPositionMs = seekMs
+                        anchorPosMs = seekMs
+                        anchorWallNs = System.nanoTime()
+                        onSeek(seekMs)
+                    }
+                    isScrubbing = false
+                },
+                onScrubCancel = { isScrubbing = false },
+                onTapSeek = { frac ->
+                    if (totalDuration > 0L) {
+                        val seekMs = (frac * totalDuration).toLong()
+                        smoothPositionMs = seekMs
+                        anchorPosMs = seekMs
+                        anchorWallNs = System.nanoTime()
+                        onSeek(seekMs)
+                    }
+                }
+            )
+        } else {
+            SpatialSlimProgressSlider(
+                progressFraction = activeFraction,
+                accentColor = style.accentColor,
+                isScrubbing = isScrubbing,
+                onScrubStart = { isScrubbing = true },
+                onScrubChange = { scrubFraction = it },
+                onScrubEnd = {
+                    if (totalDuration > 0L) {
+                        onSeek((scrubFraction * totalDuration).toLong())
+                    }
+                    isScrubbing = false
+                },
+                onTapSeek = { frac ->
+                    if (totalDuration > 0L) {
+                        onSeek((frac * totalDuration).toLong())
+                    }
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = formattedCurrentTime,
                 style = MonospaceNumbers,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (isScrubbing) style.accentColor else SpatialTextSecondary
             )
             Text(
                 text = formattedTotalDuration,
                 style = MonospaceNumbers,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = SpatialTextSecondary
             )
         }
 
-        Slider(
-            value = if (totalDuration > 0) displayTime.toFloat().coerceIn(0f, totalDuration.toFloat()) else 0f,
-            onValueChange = {
-                isScrubbing = true
-                scrubPosition = it
-            },
-            onValueChangeFinished = {
-                onSeek(scrubPosition.toLong())
-                isScrubbing = false
-            },
-            valueRange = 0f..(if (totalDuration > 0) totalDuration.toFloat() else 1f),
-            colors = SliderDefaults.colors(
-                thumbColor = CyanNeon,
-                activeTrackColor = CyanNeon,
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
-            )
-        )
+        Spacer(modifier = Modifier.height(8.dp))
 
-        Spacer(modifier = Modifier.height(4.dp))
-
-        // Controles de Transporte (Thumb-Friendly)
+        // Controles de transporte espaciales
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Shuffle
-            FilledTonalIconButton(
+            SpatialGlassIconButton(
                 onClick = onShuffleToggle,
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = if (isShuffleEnabled)
-                        MaterialTheme.colorScheme.primaryContainer
-                    else
-                        Color.Transparent
-                )
-            ) {
-                Text(
-                    text = "🔀",
-                    fontSize = 20.sp,
-                    color = if (isShuffleEnabled)
-                        MaterialTheme.colorScheme.primary
-                    else
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+                icon = Icons.Rounded.Shuffle,
+                contentDescription = "Modo aleatorio",
+                size = 42.dp,
+                iconSize = 20.dp,
+                selected = isShuffleEnabled,
+                tint = if (isShuffleEnabled) style.accentColor else SpatialTextMuted
+            )
 
-            // Anterior
             IconButton(
                 onClick = onPrevious,
                 modifier = Modifier.size(52.dp)
             ) {
-                Text("⏮", fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurface)
-            }
-
-            // Play / Pausa Principal (Botón Grande)
-            Button(
-                onClick = onTogglePlay,
-                modifier = Modifier.size(68.dp),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = CyanNeon,
-                    contentColor = Color(0xFF0A0C10)
-                ),
-                contentPadding = PaddingValues(0.dp)
-            ) {
                 Icon(
-                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-                    modifier = Modifier.size(36.dp)
+                    imageVector = Icons.Rounded.SkipPrevious,
+                    contentDescription = "Anterior",
+                    tint = SpatialTextPrimary,
+                    modifier = Modifier.size(34.dp)
                 )
             }
 
-            // Siguiente
+            // Botón hero luminoso Play/Pausa
+            Box(
+                modifier = Modifier
+                    .size(66.dp)
+                    .shadow(
+                        elevation = 20.dp,
+                        shape = CircleShape,
+                        ambientColor = style.accentColor.copy(alpha = 0.38f),
+                        spotColor = Color.White.copy(alpha = 0.35f)
+                    )
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.White, Color(0xFFE7E9F0))
+                        )
+                    )
+                    .border(1.dp, SpatialBorderActive, CircleShape)
+                    .clickable(onClick = onTogglePlay),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pausar" else "Reproducir",
+                    tint = SpatialObsidian,
+                    modifier = Modifier.size(35.dp)
+                )
+            }
+
             IconButton(
                 onClick = onNext,
                 modifier = Modifier.size(52.dp)
             ) {
-                Text("⏭", fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurface)
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = "Siguiente",
+                    tint = SpatialTextPrimary,
+                    modifier = Modifier.size(34.dp)
+                )
             }
 
-            // Repetición
-            val repeatIcon = when (repeatMode) {
-                Player.REPEAT_MODE_ONE -> "🔂"
-                else -> "🔁"
-            }
             val isRepeatActive = repeatMode != Player.REPEAT_MODE_OFF
-
-            FilledTonalIconButton(
-                onClick = onRepeatToggle,
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = if (isRepeatActive)
-                        MaterialTheme.colorScheme.primaryContainer
-                    else
-                        Color.Transparent
-                )
-            ) {
-                Text(
-                    text = repeatIcon,
-                    fontSize = 20.sp,
-                    color = if (isRepeatActive)
-                        MaterialTheme.colorScheme.primary
-                    else
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            val repeatIcon = if (repeatMode == Player.REPEAT_MODE_ONE) {
+                Icons.Rounded.RepeatOne
+            } else {
+                Icons.Rounded.Repeat
             }
+
+            SpatialGlassIconButton(
+                onClick = onRepeatToggle,
+                icon = repeatIcon,
+                contentDescription = "Repetir",
+                size = 42.dp,
+                iconSize = 20.dp,
+                selected = isRepeatActive,
+                tint = if (isRepeatActive) style.accentColor else SpatialTextMuted
+            )
         }
 
-        // Subtítulo de modo de reproducción
         Text(
             text = buildString {
                 append(if (isShuffleEnabled) "Aleatorio" else "Secuencial")
@@ -207,10 +774,9 @@ fun PlayerTransportBar(
                     }
                 )
             },
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)
+            style = MaterialTheme.typography.bodySmall,
+            color = SpatialTextMuted,
+            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
         )
     }
 }
-

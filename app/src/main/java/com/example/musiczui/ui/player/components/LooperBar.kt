@@ -5,22 +5,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.musiczui.ui.theme.MonospaceNumbers
+import com.example.musiczui.ui.components.SpatialGlassSurface
+import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.theme.SpatialDanger
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialIce
+import com.example.musiczui.ui.theme.SpatialTextPrimary
 import com.example.musiczui.util.formatTimeMs
 
 @Composable
@@ -34,18 +38,16 @@ fun LooperBar(
     onClearLoop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp)),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(16.dp)
+    SpatialGlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        containerColor = SpatialGlassSurfaceRaised
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -54,13 +56,19 @@ fun LooperBar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("🔁", fontSize = 16.sp)
+                    Icon(
+                        imageVector = Icons.Rounded.Repeat,
+                        contentDescription = null,
+                        tint = if (isLoopActive) SpatialIce else SpatialFrostWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Text(
-                        text = "Bucle A-B (Repetición)",
+                        text = "Bucle A-B",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = SpatialTextPrimary
                     )
                 }
 
@@ -68,7 +76,7 @@ fun LooperBar(
                     TextButton(onClick = onClearLoop) {
                         Text(
                             text = "Limpiar",
-                            color = MaterialTheme.colorScheme.error,
+                            color = SpatialDanger,
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
@@ -80,49 +88,31 @@ fun LooperBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Punto A
-                OutlinedButton(
-                    onClick = onSetLoopA,
+                SpatialPillChip(
+                    label = if (loopA != null) "A: ${formatTimeMs(loopA)}" else "Fijar A",
+                    selected = loopA != null,
+                    accentColor = SpatialIce,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = if (loopA != null) "A: ${formatTimeMs(loopA)}" else "[ Fijar A ]",
-                        style = if (loopA != null) MonospaceNumbers else MaterialTheme.typography.labelMedium
-                    )
-                }
+                    onClick = onSetLoopA
+                )
 
-                // Punto B
-                OutlinedButton(
-                    onClick = onSetLoopB,
+                SpatialPillChip(
+                    label = if (loopB != null) "B: ${formatTimeMs(loopB)}" else "Fijar B",
+                    selected = loopB != null,
+                    accentColor = SpatialIce,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = if (loopB != null) "B: ${formatTimeMs(loopB)}" else "[ Fijar B ]",
-                        style = if (loopB != null) MonospaceNumbers else MaterialTheme.typography.labelMedium
-                    )
-                }
+                    onClick = onSetLoopB
+                )
 
-                // Activar / Desactivar
                 val canLoop = loopA != null && loopB != null && loopB > loopA
-                FilterChip(
+                SpatialPillChip(
+                    label = if (isLoopActive) "Activo" else "Bucle",
                     selected = isLoopActive,
-                    onClick = onToggleLoop,
                     enabled = canLoop,
-                    label = {
-                        Text(
-                            text = if (isLoopActive) "Activo" else "Bucle",
-                            fontWeight = if (isLoopActive) FontWeight.Bold else FontWeight.Normal
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    accentColor = SpatialFrostWhite,
+                    onClick = onToggleLoop
                 )
             }
         }
     }
 }
-

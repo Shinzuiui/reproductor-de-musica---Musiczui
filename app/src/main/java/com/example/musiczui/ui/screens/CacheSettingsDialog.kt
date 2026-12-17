@@ -5,11 +5,29 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -19,22 +37,38 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.example.musiczui.ui.components.SpatialActionButton
+import com.example.musiczui.ui.components.SpatialDialog
+import com.example.musiczui.ui.components.SpatialGlassSurface
+import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.theme.MonospaceNumbers
+import com.example.musiczui.ui.theme.SpatialDanger
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassSurface
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialIce
+import com.example.musiczui.ui.theme.SpatialTextMuted
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
 
 @Composable
 fun CacheSettingsDialog(
     cacheMaxMb: Int,
     cacheUsedMb: Float,
+    offlineUsedMb: Float = 0f,
     onSetCacheMaxMb: (Int) -> Unit,
     onClearCache: () -> Unit,
+    onClearOfflineDownloads: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    var confirmClearOffline by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     fun checkBatteryUnrestricted(): Boolean = try {
@@ -60,25 +94,21 @@ fun CacheSettingsDialog(
     }
     val options = listOf(250, 500, 1000, 2000, 4000)
 
-    AlertDialog(
+    SpatialDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("💾", fontSize = 22.sp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Caché de YouTube", fontWeight = FontWeight.Bold)
-            }
-        },
-        text = {
+        title = "Caché de YouTube",
+        subtitle = "Almacenamiento persistente sin conexión",
+        icon = Icons.Rounded.Storage,
+        content = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    text = "Guarda las canciones de YouTube de forma persistente en tu dispositivo (a prueba de limpieza del sistema) para escucharlas incluso sin conexión prolongada.",
+                    text = "Guarda pistas de YouTube en tu dispositivo para reproducirlas sin cortes incluso tras días sin conexión.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = SpatialTextSecondary
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -88,11 +118,15 @@ fun CacheSettingsDialog(
                     progress = { progress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .height(6.dp)
+                        .clip(CircleShape),
+                    color = SpatialFrostWhite,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    gapSize = 0.dp,
+                    drawStopIndicator = {}
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -100,28 +134,28 @@ fun CacheSettingsDialog(
                 ) {
                     Text(
                         text = "%.1f MB usados".format(cacheUsedMb),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold
+                        style = MonospaceNumbers,
+                        color = SpatialTextSecondary
                     )
                     Text(
                         text = "Límite: ${if (cacheMaxMb >= 1000) "${cacheMaxMb / 1000} GB" else "$cacheMaxMb MB"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
+                        style = MonospaceNumbers,
+                        fontWeight = FontWeight.Bold,
+                        color = SpatialIce
                     )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = "Tamaño máximo permitido:",
+                    text = "Tamaño máximo permitido",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
+                    color = SpatialTextMuted
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     options.forEach { mb ->
                         val label = when (mb) {
                             250 -> "250 MB (Ligero)"
@@ -133,34 +167,34 @@ fun CacheSettingsDialog(
                         }
                         val isSelected = cacheMaxMb == mb
 
-                        Surface(
-                            onClick = { onSetCacheMaxMb(mb) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected)
-                                MaterialTheme.colorScheme.primaryContainer
-                            else
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.fillMaxWidth()
+                        SpatialGlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            containerColor = if (isSelected) SpatialGlassSurfaceRaised else SpatialGlassSurface.copy(alpha = 0.05f),
+                            selected = isSelected,
+                            accentColor = SpatialIce,
+                            onClick = { onSetCacheMaxMb(mb) }
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected)
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    else
-                                        MaterialTheme.colorScheme.onSurface
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isSelected) SpatialFrostWhite else SpatialTextSecondary
                                 )
                                 RadioButton(
                                     selected = isSelected,
-                                    onClick = { onSetCacheMaxMb(mb) }
+                                    onClick = { onSetCacheMaxMb(mb) },
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = SpatialIce,
+                                        unselectedColor = SpatialTextMuted
+                                    )
                                 )
                             }
                         }
@@ -169,20 +203,78 @@ fun CacheSettingsDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                OutlinedButton(
-                    onClick = onClearCache,
+                SpatialPillChip(
+                    label = "Vaciar caché temporal",
+                    icon = Icons.Rounded.DeleteOutline,
+                    selected = false,
+                    accentColor = SpatialDanger,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    )
+                    onClick = onClearCache
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                SpatialGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = SpatialGlassSurfaceRaised
                 ) {
-                    Text("🗑 Vaciar caché ahora", fontWeight = FontWeight.SemiBold)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.material3.Icon(
+                                imageVector = Icons.Rounded.DownloadDone,
+                                contentDescription = null,
+                                tint = SpatialIce,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Descargas internas de playlists",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SpatialTextPrimary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "%.1f MB protegidos".format(offlineUsedMb),
+                            style = MonospaceNumbers,
+                            color = SpatialIce,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "No se borran al llenarse el caché ni dejan archivos visibles en tus carpetas de música.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SpatialTextSecondary
+                        )
+                        if (offlineUsedMb > 0.05f) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SpatialPillChip(
+                                label = "Eliminar todas las descargas",
+                                icon = Icons.Rounded.DeleteOutline,
+                                selected = false,
+                                accentColor = SpatialDanger,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { confirmClearOffline = true }
+                            )
+                        }
+                    }
                 }
 
                 if (!isBatteryUnrestricted) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    FilledTonalButton(
+                    SpatialPillChip(
+                        label = "Batería sin restricciones (2º plano)",
+                        icon = Icons.Rounded.BatteryChargingFull,
+                        selected = true,
+                        accentColor = SpatialIce,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             try {
                                 val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
@@ -197,20 +289,46 @@ fun CacheSettingsDialog(
                                     context.startActivity(fallback)
                                 } catch (_: Exception) {}
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("⚡ Batería sin restricciones (segundo plano)", fontWeight = FontWeight.SemiBold)
-                    }
+                        }
+                    )
                 }
             }
         },
-        confirmButton = {
-            Button(onClick = onDismiss) {
-                Text("Listo")
-            }
+        actions = {
+            SpatialActionButton(
+                text = "Listo",
+                primary = true,
+                onClick = onDismiss
+            )
         }
     )
-}
 
+    if (confirmClearOffline) {
+        SpatialDialog(
+            onDismissRequest = { confirmClearOffline = false },
+            title = "¿Eliminar descargas?",
+            subtitle = "Se borrarán las pistas descargadas de tus playlists (${"%.1f".format(offlineUsedMb)} MB).",
+            icon = Icons.Rounded.DeleteOutline,
+            content = {
+                Text(
+                    text = "Tus playlists y su lista de canciones seguirán intactas; solo tendrás que volver a descargarlas si quieres escucharlas sin internet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SpatialTextSecondary
+                )
+            },
+            actions = {
+                TextButton(onClick = { confirmClearOffline = false }) {
+                    Text("Cancelar", color = SpatialTextSecondary)
+                }
+                SpatialActionButton(
+                    text = "Eliminar",
+                    primary = true,
+                    onClick = {
+                        confirmClearOffline = false
+                        onClearOfflineDownloads()
+                    }
+                )
+            }
+        )
+    }
+}

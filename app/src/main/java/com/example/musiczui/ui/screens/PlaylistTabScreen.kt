@@ -1,32 +1,100 @@
 package com.example.musiczui.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistRemove
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.musiczui.PlaybackService
 import com.example.musiczui.YouTubeHelper
 import com.example.musiczui.model.Playlist
+import com.example.musiczui.model.PlaylistDownloadState
 import com.example.musiczui.model.Song
-import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.components.SpatialActionButton
+import com.example.musiczui.ui.components.SpatialDialog
+import com.example.musiczui.ui.components.SpatialDropdownItem
+import com.example.musiczui.ui.components.SpatialDropdownMenu
+import com.example.musiczui.ui.components.SpatialGlassIconButton
+import com.example.musiczui.ui.components.SpatialGlassSurface
+import com.example.musiczui.ui.components.SpatialInputField
+import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.components.SpatialSearchBar
+import com.example.musiczui.ui.components.SpatialSectionHeader
+import com.example.musiczui.ui.components.SpatialSongRowCard
+import com.example.musiczui.ui.components.SpatialSquareMediaCard
+import com.example.musiczui.ui.components.SpatialThemePickerButton
+import com.example.musiczui.ui.theme.SpatialBorderLight
+import com.example.musiczui.ui.theme.SpatialBorderSubtle
+import com.example.musiczui.ui.theme.SpatialDanger
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassRecessed
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialIce
+import com.example.musiczui.ui.theme.SpatialRose
+import com.example.musiczui.ui.theme.SpatialTextMuted
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
+import com.example.musiczui.ui.theme.SpatialThemeMode
 
 @Composable
 fun PlaylistTabScreen(
@@ -42,23 +110,24 @@ fun PlaylistTabScreen(
     onRemoveSongFromPlaylist: (String, Long) -> Unit,
     onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit,
     syncingPlaylistIds: Set<String> = emptySet(),
-    onSyncYouTubePlaylist: (String, String?, Boolean, ((Boolean, String) -> Unit)?) -> Unit = { _, _, _, _ -> }
+    onSyncYouTubePlaylist: (String, String?, Boolean, ((Boolean, String) -> Unit)?) -> Unit = { _, _, _, _ -> },
+    downloadState: PlaylistDownloadState = PlaylistDownloadState(),
+    onDownloadPlaylist: (String) -> Unit = {},
+    onCancelDownload: (String) -> Unit = {},
+    onRemoveOfflineDownload: (String) -> Unit = {},
+    selectedPlaylistId: String? = null,
+    onSelectPlaylistId: (String?) -> Unit = {},
+    selectedThemeMode: SpatialThemeMode = SpatialThemeMode.DYNAMIC_ARTWORK,
+    onSelectThemeMode: (SpatialThemeMode) -> Unit = {},
+    isTabVisible: Boolean = true,
+    bottomContentPadding: Dp = 156.dp
 ) {
     val context = LocalContext.current
 
-    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
-    val activePlaylist = remember(selectedPlaylistId, playlists) {
-        playlists.firstOrNull { it.id == selectedPlaylistId }
-    }
+    val activePlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
 
-    LaunchedEffect(activePlaylist?.id) {
-        val pl = activePlaylist ?: return@LaunchedEffect
-        if (!pl.sourceUrl.isNullOrBlank() && YouTubeHelper.isNetworkAvailable(context)) {
-            val elapsed = System.currentTimeMillis() - (pl.lastSyncedAt ?: 0L)
-            if (elapsed >= 5 * 60_000L && !syncingPlaylistIds.contains(pl.id)) {
-                onSyncYouTubePlaylist(pl.id, null, true, null)
-            }
-        }
+    BackHandler(enabled = isTabVisible && activePlaylist != null) {
+        onSelectPlaylistId(null)
     }
 
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -74,183 +143,182 @@ fun PlaylistTabScreen(
     var playlistToLinkUrl by remember { mutableStateOf<Playlist?>(null) }
     var linkUrlValue by remember { mutableStateOf("") }
     var isLinkingAndSyncing by remember { mutableStateOf(false) }
+    var playlistToRemoveOffline by remember { mutableStateOf<Playlist?>(null) }
+    var playlistSearchQuery by remember { mutableStateOf("") }
+    var songSearchQuery by remember(activePlaylist?.id) { mutableStateOf("") }
 
     // --- DIÁLOGO: CREAR PLAYLIST ---
     if (showCreateDialog) {
-        AlertDialog(
+        SpatialDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("Nueva Playlist", fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
+            title = "Nueva playlist",
+            subtitle = "Organiza tus canciones locales y de YouTube",
+            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+            content = {
+                SpatialInputField(
                     value = newPlaylistName,
                     onValueChange = { newPlaylistName = it },
-                    label = { Text("Nombre de la playlist") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    label = "Nombre",
+                    placeholder = "Ej. Nocturnas, Gym, Favoritas..."
                 )
             },
-            confirmButton = {
-                Button(
+            actions = {
+                TextButton(onClick = { showCreateDialog = false }) {
+                    Text("Cancelar", color = SpatialTextSecondary)
+                }
+                SpatialActionButton(
+                    text = "Crear",
+                    enabled = newPlaylistName.isNotBlank(),
                     onClick = {
                         if (newPlaylistName.isNotBlank()) {
                             onCreatePlaylist(newPlaylistName.trim())
                             showCreateDialog = false
                             newPlaylistName = ""
                         }
-                    },
-                    enabled = newPlaylistName.isNotBlank()
-                ) {
-                    Text("Crear")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("Cancelar")
-                }
+                    }
+                )
             }
         )
     }
 
     // --- DIÁLOGO: RENOMBRAR PLAYLIST ---
     if (playlistToRename != null) {
-        AlertDialog(
+        SpatialDialog(
             onDismissRequest = { playlistToRename = null },
-            title = { Text("Renombrar Playlist", fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
+            title = "Renombrar playlist",
+            subtitle = playlistToRename!!.name,
+            icon = Icons.Rounded.Edit,
+            content = {
+                SpatialInputField(
                     value = renameValue,
                     onValueChange = { renameValue = it },
-                    label = { Text("Nuevo nombre") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    label = "Nuevo nombre",
+                    placeholder = "Escribe el nombre..."
                 )
             },
-            confirmButton = {
-                Button(
+            actions = {
+                TextButton(onClick = { playlistToRename = null }) {
+                    Text("Cancelar", color = SpatialTextSecondary)
+                }
+                SpatialActionButton(
+                    text = "Guardar",
+                    enabled = renameValue.isNotBlank(),
                     onClick = {
                         if (renameValue.isNotBlank()) {
                             onRenamePlaylist(playlistToRename!!.id, renameValue.trim())
                             playlistToRename = null
                         }
-                    },
-                    enabled = renameValue.isNotBlank()
-                ) {
-                    Text("Guardar")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { playlistToRename = null }) {
-                    Text("Cancelar")
-                }
+                    }
+                )
             }
         )
     }
 
     // --- DIÁLOGO: IMPORTAR PLAYLIST DE YOUTUBE / YOUTUBE MUSIC ---
     if (showImportDialog) {
-        AlertDialog(
+        SpatialDialog(
             onDismissRequest = { if (!isImporting) showImportDialog = false },
-            title = { Text("📥 Importar Playlist de YouTube", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    Text(
-                        text = "Pega el enlace de una playlist Pública u Oculta (No listada) de YouTube o YouTube Music (ej: https://music.youtube.com/playlist?list=...):",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = importUrl,
-                        onValueChange = { importUrl = it },
-                        placeholder = { Text("https://music.youtube.com/playlist?list=...") },
-                        singleLine = true,
-                        enabled = !isImporting,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+            title = "Importar de YouTube",
+            subtitle = "Pública u Oculta (No listada)",
+            icon = Icons.Rounded.Download,
+            content = {
+                Text(
+                    text = "Pega el enlace de YouTube o YouTube Music para crear la playlist y mantenerla sincronizada:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SpatialTextSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                SpatialInputField(
+                    value = importUrl,
+                    onValueChange = { importUrl = it },
+                    placeholder = "https://music.youtube.com/playlist?list=...",
+                    enabled = !isImporting
+                )
+                if (isImporting) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape),
+                        color = SpatialFrostWhite,
+                        trackColor = Color.White.copy(alpha = 0.14f)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Las listas importadas se podrán sincronizar después para sumar canciones nuevas.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                        text = "Extrayendo canciones de la lista...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SpatialFrostWhite
                     )
-                    if (isImporting) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Extrayendo todas las canciones de la lista...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
                 }
             },
-            confirmButton = {
-                Button(
+            actions = {
+                if (!isImporting) {
+                    TextButton(onClick = { showImportDialog = false }) {
+                        Text("Cancelar", color = SpatialTextSecondary)
+                    }
+                }
+                SpatialActionButton(
+                    text = if (isImporting) "Importando..." else "Importar",
+                    enabled = importUrl.isNotBlank() && !isImporting,
                     onClick = {
                         if (importUrl.isNotBlank() && !isImporting) {
                             isImporting = true
                             onImportYouTubePlaylist(importUrl.trim()) { success, msg ->
                                 isImporting = false
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 if (success) {
                                     showImportDialog = false
                                     importUrl = ""
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                } else {
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 }
                             }
                         }
-                    },
-                    enabled = importUrl.isNotBlank() && !isImporting
-                ) {
-                    Text(if (isImporting) "Importando..." else "Importar")
-                }
-            },
-            dismissButton = {
-                if (!isImporting) {
-                    TextButton(onClick = { showImportDialog = false }) {
-                        Text("Cancelar")
                     }
-                }
+                )
             }
         )
     }
 
-    // --- DIÁLOGO: VINCULAR ENLACE DE YOUTUBE PARA SINCRONIZACIÓN ---
+    // --- DIÁLOGO: VINCULAR ENLACE DE YOUTUBE ---
     if (playlistToLinkUrl != null) {
         val targetPlaylist = playlistToLinkUrl!!
-        AlertDialog(
+        SpatialDialog(
             onDismissRequest = { if (!isLinkingAndSyncing) playlistToLinkUrl = null },
-            title = { Text("🔗 Vincular Playlist de YouTube", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    Text(
-                        text = "Pega el enlace Público u Oculto (No listado) de YouTube Music para sincronizar nuevas canciones en \"${targetPlaylist.name}\":",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            title = "Vincular YouTube",
+            subtitle = targetPlaylist.name,
+            icon = Icons.Rounded.Link,
+            content = {
+                Text(
+                    text = "Pega un enlace Público u Oculto de YouTube Music para sincronizar canciones nuevas en esta lista:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SpatialTextSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                SpatialInputField(
+                    value = linkUrlValue,
+                    onValueChange = { linkUrlValue = it },
+                    placeholder = "https://music.youtube.com/playlist?list=...",
+                    enabled = !isLinkingAndSyncing
+                )
+                if (isLinkingAndSyncing) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape),
+                        color = SpatialFrostWhite,
+                        trackColor = Color.White.copy(alpha = 0.14f)
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = linkUrlValue,
-                        onValueChange = { linkUrlValue = it },
-                        placeholder = { Text("https://music.youtube.com/playlist?list=...") },
-                        singleLine = true,
-                        enabled = !isLinkingAndSyncing,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    if (isLinkingAndSyncing) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
                 }
             },
-            confirmButton = {
-                Button(
+            actions = {
+                if (!isLinkingAndSyncing) {
+                    TextButton(onClick = { playlistToLinkUrl = null }) {
+                        Text("Cancelar", color = SpatialTextSecondary)
+                    }
+                }
+                SpatialActionButton(
+                    text = if (isLinkingAndSyncing) "Sincronizando..." else "Vincular",
+                    enabled = linkUrlValue.isNotBlank() && !isLinkingAndSyncing,
                     onClick = {
                         if (linkUrlValue.isNotBlank() && !isLinkingAndSyncing) {
                             isLinkingAndSyncing = true
@@ -263,18 +331,38 @@ fun PlaylistTabScreen(
                                 }
                             }
                         }
-                    },
-                    enabled = linkUrlValue.isNotBlank() && !isLinkingAndSyncing
-                ) {
-                    Text(if (isLinkingAndSyncing) "Sincronizando..." else "Vincular y sincronizar")
-                }
-            },
-            dismissButton = {
-                if (!isLinkingAndSyncing) {
-                    TextButton(onClick = { playlistToLinkUrl = null }) {
-                        Text("Cancelar")
                     }
+                )
+            }
+        )
+    }
+
+    // --- DIÁLOGO: QUITAR DESCARGA OFFLINE ---
+    playlistToRemoveOffline?.let { target ->
+        SpatialDialog(
+            onDismissRequest = { playlistToRemoveOffline = null },
+            title = "¿Quitar descarga offline?",
+            subtitle = target.name,
+            icon = Icons.Rounded.DeleteOutline,
+            content = {
+                Text(
+                    text = "Se eliminarán del almacenamiento interno de la app las canciones descargadas que no formen parte de otras playlists guardadas sin conexión.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SpatialTextSecondary
+                )
+            },
+            actions = {
+                TextButton(onClick = { playlistToRemoveOffline = null }) {
+                    Text("Cancelar", color = SpatialTextSecondary)
                 }
+                SpatialActionButton(
+                    text = "Quitar",
+                    primary = true,
+                    onClick = {
+                        playlistToRemoveOffline = null
+                        onRemoveOfflineDownload(target.id)
+                    }
+                )
             }
         )
     }
@@ -282,388 +370,703 @@ fun PlaylistTabScreen(
     // --- VISTA 1: DETALLE DE UNA PLAYLIST SELECCIONADA ---
     if (activePlaylist != null) {
         val isSyncingActive = syncingPlaylistIds.contains(activePlaylist.id)
+        val firstArt = activePlaylist.songs.firstOrNull { it.albumArtUri != null }?.albumArtUri
+        val remoteCacheKeys = remember(activePlaylist.id, activePlaylist.songs) {
+            activePlaylist.songs
+                .mapNotNull { YouTubeHelper.buildCacheKey(it.sourceUrl) }
+                .distinct()
+        }
+        val offlineDownloadedKeys = remember(activePlaylist.id, activePlaylist.songs, downloadState.offlineVersion) {
+            remoteCacheKeys.filter {
+                PlaybackService.isTrackOfflineDownloadedByKey(context, it)
+            }.toHashSet()
+        }
+        val isDownloadingThis = downloadState.activePlaylistId == activePlaylist.id
+        val isQueuedThis = activePlaylist.id in downloadState.queuedPlaylistIds
+        val hasRemoteTracks = remoteCacheKeys.isNotEmpty()
+        val missingOfflineCount = (remoteCacheKeys.size - offlineDownloadedKeys.size).coerceAtLeast(0)
+        val isAllRemoteOffline = hasRemoteTracks && missingOfflineCount == 0
+
         Column(modifier = Modifier.fillMaxSize()) {
+            // Barra superior de regreso + acciones de YouTube / Offline
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { selectedPlaylistId = null }) {
-                    Text("← Todas las playlists", fontWeight = FontWeight.SemiBold)
-                }
+                SpatialPillChip(
+                    label = "Playlists",
+                    icon = Icons.Rounded.ArrowBackIosNew,
+                    selected = false,
+                    onClick = { onSelectPlaylistId(null) }
+                )
 
-                if (activePlaylist.sourceUrl.isNullOrBlank()) {
-                    TextButton(onClick = {
-                        linkUrlValue = ""
-                        playlistToLinkUrl = activePlaylist
-                    }) {
-                        Text("🔗 Vincular YT", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activePlaylist.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = buildString {
-                            append("${activePlaylist.songs.size} canciones")
-                            if (!activePlaylist.sourceUrl.isNullOrBlank()) {
-                                append(if (isSyncingActive) " • Sincronizando…" else " • 🔗 YouTube")
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     if (!activePlaylist.sourceUrl.isNullOrBlank()) {
-                        FilledTonalIconButton(
+                        SpatialPillChip(
+                            label = if (isSyncingActive) "Sincronizando..." else "Sincronizar YT",
+                            icon = Icons.Rounded.Sync,
+                            selected = isSyncingActive,
+                            enabled = !isSyncingActive,
                             onClick = {
                                 onSyncYouTubePlaylist(activePlaylist.id, null, false) { _, msg ->
                                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 }
-                            },
-                            enabled = !isSyncingActive
-                        ) {
-                            Text(if (isSyncingActive) "⏳" else "🔄", fontSize = 16.sp)
-                        }
-                    }
-
-                    if (activePlaylist.songs.isNotEmpty()) {
-                        Button(
+                            }
+                        )
+                    } else {
+                        SpatialPillChip(
+                            label = "Vincular YT",
+                            icon = Icons.Rounded.Link,
+                            selected = false,
                             onClick = {
-                                onSongSelected(activePlaylist.songs.first(), activePlaylist.songs)
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text("▶ Reproducir", fontWeight = FontWeight.Bold)
-                        }
-                        FilledTonalButton(
-                            onClick = { onShufflePlayAll(activePlaylist.songs) },
-                            shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text("🔀", fontSize = 16.sp)
-                        }
+                                linkUrlValue = ""
+                                playlistToLinkUrl = activePlaylist
+                            }
+                        )
                     }
+                    if (hasRemoteTracks) {
+                        val dlIcon = when {
+                            isDownloadingThis || isQueuedThis -> Icons.Rounded.Close
+                            activePlaylist.isDownloadedOffline && isAllRemoteOffline -> Icons.Rounded.DownloadDone
+                            else -> Icons.Rounded.Download
+                        }
+                        val dlTint = when {
+                            isDownloadingThis || isQueuedThis -> SpatialRose
+                            activePlaylist.isDownloadedOffline -> SpatialIce
+                            else -> SpatialFrostWhite
+                        }
+                        SpatialGlassIconButton(
+                            onClick = {
+                                when {
+                                    isDownloadingThis || isQueuedThis -> onCancelDownload(activePlaylist.id)
+                                    activePlaylist.isDownloadedOffline && isAllRemoteOffline -> {
+                                        playlistToRemoveOffline = activePlaylist
+                                    }
+                                    else -> onDownloadPlaylist(activePlaylist.id)
+                                }
+                            },
+                            icon = dlIcon,
+                            contentDescription = "Descarga sin conexión",
+                            selected = activePlaylist.isDownloadedOffline || isDownloadingThis,
+                            tint = dlTint,
+                            size = 38.dp,
+                            iconSize = 19.dp
+                        )
+                    }
+                    SpatialThemePickerButton(
+                        selectedTheme = selectedThemeMode,
+                        onSelectTheme = onSelectThemeMode
+                    )
                 }
             }
 
-            if (isSyncingActive) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
             if (activePlaylist.songs.isEmpty()) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = bottomContentPadding / 2),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("🎵", fontSize = 48.sp)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Esta playlist está vacía",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Usa el menú de opciones (⋮) en cualquier canción local o de YouTube para agregarla aquí.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
+                    SpatialGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(28.dp),
+                        containerColor = SpatialGlassSurfaceRaised
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(26.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = activePlaylist.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = SpatialTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Esta playlist está vacía. Usa el menú de opciones (⋮) en cualquier canción local o de YouTube para agregarla aquí.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SpatialTextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp)
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = bottomContentPadding)
                 ) {
-                    itemsIndexed(
-                        items = activePlaylist.songs,
-                        key = { index, song -> "pl_${song.id}_$index" }
-                    ) { _, song ->
-                        val isPlayingThis = song.id == currentPlayingSongId
-
-                        Card(
+                    // Cabecera espacial de la playlist
+                    item {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .then(
-                                    if (isPlayingThis) Modifier.border(
-                                        width = 1.dp,
-                                        color = CyanNeon.copy(alpha = 0.5f),
-                                        shape = RoundedCornerShape(14.dp)
-                                    ) else Modifier
-                                )
-                                .clickable { onSongSelected(song, activePlaylist.songs) },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isPlayingThis)
-                                    CyanNeon.copy(alpha = 0.14f)
-                                else
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Row(
-                                modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Box(
+                                modifier = Modifier
+                                    .size(164.dp)
+                                    .shadow(22.dp, RoundedCornerShape(26.dp), spotColor = Color.Black.copy(alpha = 0.7f))
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .background(SpatialGlassSurfaceRaised)
+                                    .border(
+                                        1.dp,
+                                        Brush.linearGradient(listOf(SpatialBorderLight, SpatialBorderSubtle)),
+                                        RoundedCornerShape(26.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surface),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(if (isPlayingThis) "🔊" else "🎵", fontSize = 18.sp)
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    contentDescription = null,
+                                    tint = SpatialTextMuted,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                if (firstArt != null) {
                                     AsyncImage(
-                                        model = song.albumArtUri,
-                                        contentDescription = song.title,
+                                        model = firstArt,
+                                        contentDescription = activePlaylist.name,
                                         modifier = Modifier.fillMaxSize(),
                                         contentScale = ContentScale.Crop
                                     )
                                 }
+                            }
 
-                                Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = song.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = if (isPlayingThis) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = if (isPlayingThis) CyanNeon else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = song.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                            Text(
+                                text = activePlaylist.name,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = SpatialTextPrimary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
 
-                                var songMenuExpanded by remember { mutableStateOf(false) }
-                                Box {
-                                    IconButton(onClick = { songMenuExpanded = true }) {
-                                        Icon(imageVector = Icons.Default.MoreVert, contentDescription = "Opciones")
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Text(
+                                text = buildString {
+                                    append("${activePlaylist.songs.size} canciones")
+                                    if (!activePlaylist.sourceUrl.isNullOrBlank()) {
+                                        append(if (isSyncingActive) " • Sincronizando..." else " • Sincronizada con YouTube")
+                                    }
+                                    if (activePlaylist.isDownloadedOffline && isAllRemoteOffline) {
+                                        append(" • Sin conexión")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextSecondary
+                            )
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SpatialActionButton(
+                                    text = "Reproducir",
+                                    icon = Icons.Rounded.PlayArrow,
+                                    primary = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onSongSelected(activePlaylist.songs.first(), activePlaylist.songs)
+                                    }
+                                )
+                                SpatialActionButton(
+                                    text = "Aleatorio",
+                                    icon = Icons.Rounded.Shuffle,
+                                    primary = false,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onShufflePlayAll(activePlaylist.songs) }
+                                )
+                            }
+
+                            if (isSyncingActive) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(CircleShape),
+                                    color = SpatialFrostWhite,
+                                    trackColor = Color.White.copy(alpha = 0.14f)
+                                )
+                            }
+
+                            if (hasRemoteTracks) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                when {
+                                    isDownloadingThis -> {
+                                        SpatialGlassSurface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(16.dp),
+                                            containerColor = SpatialGlassSurfaceRaised
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "Descargando sin conexión (${downloadState.completedTracks}/${downloadState.totalTracks})",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = SpatialFrostWhite
+                                                        )
+                                                        if (downloadState.currentTrackTitle.isNotBlank()) {
+                                                            Text(
+                                                                text = downloadState.currentTrackTitle,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = SpatialTextSecondary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    SpatialPillChip(
+                                                        label = "Cancelar",
+                                                        icon = Icons.Rounded.Close,
+                                                        selected = false,
+                                                        onClick = { onCancelDownload(activePlaylist.id) }
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(8.dp))
+                                                val total = downloadState.totalTracks.coerceAtLeast(1).toFloat()
+                                                val progress = ((downloadState.completedTracks + downloadState.currentTrackProgress) / total)
+                                                    .coerceIn(0f, 1f)
+                                                LinearProgressIndicator(
+                                                    progress = { progress },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(5.dp)
+                                                        .clip(CircleShape),
+                                                    color = SpatialIce,
+                                                    trackColor = Color.White.copy(alpha = 0.14f),
+                                                    gapSize = 0.dp,
+                                                    drawStopIndicator = {}
+                                                )
+                                            }
+                                        }
                                     }
 
-                                    DropdownMenu(
-                                        expanded = songMenuExpanded,
-                                        onDismissRequest = { songMenuExpanded = false }
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("⏭ Reproducir a continuación") },
-                                            onClick = {
-                                                songMenuExpanded = false
-                                                onPlayNext(song)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("➕ Agregar al final de la cola") },
-                                            onClick = {
-                                                songMenuExpanded = false
-                                                onAddToQueue(song)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("🗑 Quitar de la playlist") },
-                                            onClick = {
-                                                songMenuExpanded = false
-                                                onRemoveSongFromPlaylist(activePlaylist.id, song.id)
-                                            }
+                                    isQueuedThis -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            SpatialPillChip(
+                                                label = "En cola (${remoteCacheKeys.size} pistas)",
+                                                icon = Icons.Rounded.Download,
+                                                selected = true,
+                                                accentColor = SpatialIce,
+                                                onClick = {}
+                                            )
+                                            SpatialPillChip(
+                                                label = "Cancelar",
+                                                icon = Icons.Rounded.Close,
+                                                selected = false,
+                                                onClick = { onCancelDownload(activePlaylist.id) }
+                                            )
+                                        }
+                                    }
+
+                                    activePlaylist.isDownloadedOffline && missingOfflineCount > 0 -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            SpatialPillChip(
+                                                label = "${offlineDownloadedKeys.size}/${remoteCacheKeys.size} • Descargar faltantes",
+                                                icon = Icons.Rounded.Download,
+                                                selected = true,
+                                                accentColor = SpatialIce,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = { onDownloadPlaylist(activePlaylist.id) }
+                                            )
+                                            SpatialPillChip(
+                                                label = "Quitar",
+                                                icon = Icons.Rounded.DeleteOutline,
+                                                selected = false,
+                                                onClick = { playlistToRemoveOffline = activePlaylist }
+                                            )
+                                        }
+                                    }
+
+                                    activePlaylist.isDownloadedOffline && isAllRemoteOffline -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            SpatialPillChip(
+                                                label = "Disponible sin conexión (${remoteCacheKeys.size})",
+                                                icon = Icons.Rounded.DownloadDone,
+                                                selected = true,
+                                                accentColor = SpatialIce,
+                                                onClick = { playlistToRemoveOffline = activePlaylist }
+                                            )
+                                        }
+                                    }
+
+                                    else -> {
+                                        SpatialPillChip(
+                                            label = "Descargar playlist sin conexión (${remoteCacheKeys.size})",
+                                            icon = Icons.Rounded.Download,
+                                            selected = false,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { onDownloadPlaylist(activePlaylist.id) }
                                         )
                                     }
                                 }
                             }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            SpatialSearchBar(
+                                query = songSearchQuery,
+                                onQueryChange = { songSearchQuery = it },
+                                placeholder = "Buscar en esta playlist...",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
                         }
+                    }
+
+                    val filteredPlaylistSongs = if (songSearchQuery.isBlank()) {
+                        activePlaylist.songs
+                    } else {
+                        val q = songSearchQuery.trim()
+                        activePlaylist.songs.filter {
+                            it.title.contains(q, ignoreCase = true) ||
+                                it.artist.contains(q, ignoreCase = true)
+                        }
+                    }
+
+                    if (filteredPlaylistSongs.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No se encontraron canciones para \"$songSearchQuery\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SpatialTextMuted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp, horizontal = 16.dp)
+                            )
+                        }
+                    }
+
+                    itemsIndexed(
+                        items = filteredPlaylistSongs,
+                        key = { _, song -> "pl_${song.id}_${song.uri}" }
+                    ) { _, song ->
+                        val isPlayingThis = song.id == currentPlayingSongId
+                        val trackKey = YouTubeHelper.buildCacheKey(song.sourceUrl)
+                        val isTrackOffline = trackKey != null && trackKey in offlineDownloadedKeys
+
+                        SpatialSongRowCard(
+                            title = song.title,
+                            subtitle = song.artist,
+                            artworkUri = song.albumArtUri,
+                            isPlaying = isPlayingThis,
+                            isOfflineDownloaded = isTrackOffline,
+                            onClick = { onSongSelected(song, activePlaylist.songs) },
+                            menuContent = { dismissMenu ->
+                                SpatialDropdownItem(
+                                    text = "Reproducir a continuación",
+                                    icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                    onClick = {
+                                        dismissMenu()
+                                        onPlayNext(song)
+                                    }
+                                )
+                                SpatialDropdownItem(
+                                    text = "Agregar al final de la cola",
+                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    onClick = {
+                                        dismissMenu()
+                                        onAddToQueue(song)
+                                    }
+                                )
+                                SpatialDropdownItem(
+                                    text = "Quitar de la playlist",
+                                    icon = Icons.Rounded.PlaylistRemove,
+                                    tint = SpatialDanger,
+                                    onClick = {
+                                        dismissMenu()
+                                        onRemoveSongFromPlaylist(activePlaylist.id, song.id)
+                                    }
+                                )
+                            }
+                        )
                     }
                 }
             }
         }
     }
-    // --- VISTA 2: LISTA DE PLAYLISTS ---
+    // --- VISTA 2: GRILLA ESPACIAL DE PLAYLISTS (ESTILO ORIGINAL 1X) ---
     else {
         Column(modifier = Modifier.fillMaxSize()) {
+            SpatialSectionHeader(
+                eyebrow = "Colecciones",
+                title = "Playlists",
+                subtitle = "${playlists.size} listas guardadas",
+                actions = {
+                    SpatialGlassIconButton(
+                        onClick = { showImportDialog = true },
+                        icon = Icons.Rounded.Download,
+                        contentDescription = "Importar playlist de YouTube"
+                    )
+                    SpatialGlassIconButton(
+                        onClick = { showCreateDialog = true },
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "Nueva playlist",
+                        selected = true,
+                        tint = SpatialFrostWhite
+                    )
+                    SpatialThemePickerButton(
+                        selectedTheme = selectedThemeMode,
+                        onSelectTheme = onSelectThemeMode
+                    )
+                }
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
-                    onClick = { showCreateDialog = true },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("➕ Nueva Playlist", fontWeight = FontWeight.Bold)
-                }
+                SpatialPillChip(
+                    label = "Nueva playlist",
+                    icon = Icons.Rounded.Add,
+                    selected = false,
+                    onClick = { showCreateDialog = true }
+                )
+                SpatialPillChip(
+                    label = "Importar de YouTube",
+                    icon = Icons.Rounded.Link,
+                    selected = false,
+                    onClick = { showImportDialog = true }
+                )
+            }
 
-                FilledTonalButton(
-                    onClick = { showImportDialog = true },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("📥 Importar YT", fontWeight = FontWeight.Bold)
-                }
+            if (playlists.isNotEmpty()) {
+                SpatialSearchBar(
+                    query = playlistSearchQuery,
+                    onQueryChange = { playlistSearchQuery = it },
+                    placeholder = "Buscar playlist...",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
             }
 
             if (playlists.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = bottomContentPadding / 2),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                    SpatialGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(28.dp),
+                        containerColor = SpatialGlassSurfaceRaised
                     ) {
-                        Text("📑", fontSize = 52.sp)
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "Aún no tienes playlists",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Crea una playlist local o importa tus listas favoritas de YouTube Music con su enlace.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(18.dp))
-                        Button(
-                            onClick = { showCreateDialog = true },
-                            shape = RoundedCornerShape(16.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text("Crear mi primera playlist")
+                            SpatialGlassSurface(
+                                modifier = Modifier.size(64.dp),
+                                shape = CircleShape,
+                                containerColor = SpatialGlassSurfaceRaised
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        contentDescription = null,
+                                        tint = SpatialFrostWhite,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = "Aún no tienes playlists",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = SpatialTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Crea una lista local o importa tus playlists favoritas de YouTube Music.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SpatialTextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(18.dp))
+                            SpatialActionButton(
+                                text = "Crear primera playlist",
+                                icon = Icons.Rounded.Add,
+                                primary = true,
+                                onClick = { showCreateDialog = true }
+                            )
                         }
                     }
                 }
             } else {
-                LazyColumn(
+                val filteredPlaylists = if (playlistSearchQuery.isBlank()) {
+                    playlists
+                } else {
+                    val q = playlistSearchQuery.trim()
+                    playlists.filter { it.name.contains(q, ignoreCase = true) }
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 96.dp)
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 12.dp,
+                        bottom = bottomContentPadding
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    itemsIndexed(
-                        items = playlists,
-                        key = { _, p -> p.id }
-                    ) { _, playlist ->
+                    items(
+                        items = filteredPlaylists,
+                        key = { it.id }
+                    ) { playlist ->
                         var menuExpanded by remember { mutableStateOf(false) }
+                        val firstArt = playlist.songs.firstOrNull { it.albumArtUri != null }?.albumArtUri
+                        val isSyncingItem = syncingPlaylistIds.contains(playlist.id)
+                        val isDlActive = downloadState.activePlaylistId == playlist.id
+                        val isDlQueued = playlist.id in downloadState.queuedPlaylistIds
+                        val cardRemoteKeys = remember(playlist.id, playlist.songs) {
+                            playlist.songs.mapNotNull { YouTubeHelper.buildCacheKey(it.sourceUrl) }.distinct()
+                        }
+                        val cardOfflineCount = remember(playlist.id, playlist.songs, downloadState.offlineVersion) {
+                            cardRemoteKeys.count { PlaybackService.isTrackOfflineDownloadedByKey(context, it) }
+                        }
+                        val cardIsOfflineComplete = cardRemoteKeys.isNotEmpty() &&
+                            playlist.isDownloadedOffline &&
+                            cardOfflineCount >= cardRemoteKeys.size
 
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .clickable { selectedPlaylistId = playlist.id },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val firstArt = playlist.songs.firstOrNull { it.albumArtUri != null }?.albumArtUri
-                                    if (firstArt != null) {
-                                        AsyncImage(
-                                            model = firstArt,
-                                            contentDescription = playlist.name,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = ContentScale.Crop
-                                        )
-                                    } else {
-                                        Text("📑", fontSize = 24.sp)
+                        SpatialSquareMediaCard(
+                            title = playlist.name,
+                            subtitle = buildString {
+                                append("${playlist.songs.size} canciones")
+                                when {
+                                    isDlActive -> append(" • ${downloadState.completedTracks}/${downloadState.totalTracks}")
+                                    isDlQueued -> append(" • En cola")
+                                    cardIsOfflineComplete -> append(" • Offline")
+                                    isSyncingItem -> append(" • Sync...")
+                                }
+                            },
+                            artworkModel = firstArt,
+                            fallbackIcon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            onClick = { onSelectPlaylistId(playlist.id) },
+                            overlayBadge = {
+                                if (cardIsOfflineComplete || isDlActive) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(8.dp),
+                                        shape = CircleShape,
+                                        color = SpatialGlassRecessed
+                                    ) {
+                                        Box(modifier = Modifier.padding(5.dp)) {
+                                            Icon(
+                                                imageVector = if (isDlActive) Icons.Rounded.Download else Icons.Rounded.DownloadDone,
+                                                contentDescription = "Sin conexión",
+                                                tint = SpatialIce,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
                                     }
                                 }
-
-                                Spacer(modifier = Modifier.width(14.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    val isSyncingItem = syncingPlaylistIds.contains(playlist.id)
-                                    Text(
-                                        text = playlist.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Text(
-                                        text = buildString {
-                                            append("${playlist.songs.size} canciones")
-                                            if (!playlist.sourceUrl.isNullOrBlank()) {
-                                                append(if (isSyncingItem) " • Sincronizando…" else " • 🔗 YT")
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                if (!playlist.sourceUrl.isNullOrBlank()) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp),
+                                        shape = CircleShape,
+                                        color = SpatialGlassRecessed
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Sync,
+                                                contentDescription = "YouTube Sync",
+                                                tint = if (isSyncingItem) SpatialRose else SpatialFrostWhite,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = if (isSyncingItem) "..." else "YT",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SpatialFrostWhite
+                                            )
+                                        }
+                                    }
                                 }
-
+                            },
+                            trailingControl = {
                                 Box {
-                                    val isSyncingItem = syncingPlaylistIds.contains(playlist.id)
-                                    IconButton(onClick = { menuExpanded = true }) {
-                                        Icon(imageVector = Icons.Default.MoreVert, contentDescription = "Opciones")
+                                    IconButton(
+                                        onClick = { menuExpanded = true },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Opciones de playlist",
+                                            tint = SpatialTextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
 
-                                    DropdownMenu(
+                                    SpatialDropdownMenu(
                                         expanded = menuExpanded,
                                         onDismissRequest = { menuExpanded = false }
                                     ) {
                                         if (playlist.songs.isNotEmpty()) {
-                                            DropdownMenuItem(
-                                                text = { Text("▶ Reproducir todo") },
+                                            SpatialDropdownItem(
+                                                text = "Reproducir todo",
+                                                icon = Icons.Rounded.PlayArrow,
                                                 onClick = {
                                                     menuExpanded = false
                                                     onSongSelected(playlist.songs.first(), playlist.songs)
                                                 }
                                             )
-                                            DropdownMenuItem(
-                                                text = { Text("🔀 Reproducción aleatoria") },
+                                            SpatialDropdownItem(
+                                                text = "Reproducción aleatoria",
+                                                icon = Icons.Rounded.Shuffle,
                                                 onClick = {
                                                     menuExpanded = false
                                                     onShufflePlayAll(playlist.songs)
@@ -671,8 +1074,9 @@ fun PlaylistTabScreen(
                                             )
                                         }
                                         if (!playlist.sourceUrl.isNullOrBlank()) {
-                                            DropdownMenuItem(
-                                                text = { Text(if (isSyncingItem) "⏳ Sincronizando…" else "🔄 Sincronizar con YouTube") },
+                                            SpatialDropdownItem(
+                                                text = if (isSyncingItem) "Sincronizando..." else "Sincronizar con YouTube",
+                                                icon = Icons.Rounded.Sync,
                                                 enabled = !isSyncingItem,
                                                 onClick = {
                                                     menuExpanded = false
@@ -682,8 +1086,9 @@ fun PlaylistTabScreen(
                                                 }
                                             )
                                         } else {
-                                            DropdownMenuItem(
-                                                text = { Text("🔗 Vincular enlace YouTube") },
+                                            SpatialDropdownItem(
+                                                text = "Vincular enlace YouTube",
+                                                icon = Icons.Rounded.Link,
                                                 onClick = {
                                                     menuExpanded = false
                                                     linkUrlValue = ""
@@ -691,16 +1096,74 @@ fun PlaylistTabScreen(
                                                 }
                                             )
                                         }
-                                        DropdownMenuItem(
-                                            text = { Text("✏️ Renombrar") },
+                                        if (cardRemoteKeys.isNotEmpty()) {
+                                            when {
+                                                isDlActive || isDlQueued -> {
+                                                    SpatialDropdownItem(
+                                                        text = "Cancelar descarga",
+                                                        icon = Icons.Rounded.Close,
+                                                        tint = SpatialRose,
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            onCancelDownload(playlist.id)
+                                                        }
+                                                    )
+                                                }
+                                                playlist.isDownloadedOffline && cardOfflineCount < cardRemoteKeys.size -> {
+                                                    SpatialDropdownItem(
+                                                        text = "Descargar faltantes",
+                                                        icon = Icons.Rounded.Download,
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            onDownloadPlaylist(playlist.id)
+                                                        }
+                                                    )
+                                                    SpatialDropdownItem(
+                                                        text = "Quitar descarga offline",
+                                                        icon = Icons.Rounded.DeleteOutline,
+                                                        tint = SpatialDanger,
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            playlistToRemoveOffline = playlist
+                                                        }
+                                                    )
+                                                }
+                                                playlist.isDownloadedOffline -> {
+                                                    SpatialDropdownItem(
+                                                        text = "Quitar descarga offline",
+                                                        icon = Icons.Rounded.DeleteOutline,
+                                                        tint = SpatialDanger,
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            playlistToRemoveOffline = playlist
+                                                        }
+                                                    )
+                                                }
+                                                else -> {
+                                                    SpatialDropdownItem(
+                                                        text = "Descargar sin conexión",
+                                                        icon = Icons.Rounded.Download,
+                                                        onClick = {
+                                                            menuExpanded = false
+                                                            onDownloadPlaylist(playlist.id)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        SpatialDropdownItem(
+                                            text = "Renombrar",
+                                            icon = Icons.Rounded.Edit,
                                             onClick = {
                                                 menuExpanded = false
                                                 renameValue = playlist.name
                                                 playlistToRename = playlist
                                             }
                                         )
-                                        DropdownMenuItem(
-                                            text = { Text("🗑 Eliminar playlist") },
+                                        SpatialDropdownItem(
+                                            text = "Eliminar playlist",
+                                            icon = Icons.Rounded.DeleteOutline,
+                                            tint = SpatialDanger,
                                             onClick = {
                                                 menuExpanded = false
                                                 onDeletePlaylist(playlist.id)
@@ -709,11 +1172,10 @@ fun PlaylistTabScreen(
                                     }
                                 }
                             }
-                        }
+                        )
                     }
                 }
             }
         }
     }
 }
-

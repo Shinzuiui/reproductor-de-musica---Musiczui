@@ -122,7 +122,7 @@ fun MusicPlayerContainer(
                 favoriteSongs = viewModel.favoriteSongs,
                 currentPlayingSongId = viewModel.currentSong?.id,
                 onSongSelected = { song, activeQueue ->
-                    viewModel.playSongQueue(song, activeQueue, false)
+                    viewModel.playSongQueue(song, activeQueue, viewModel.isShuffleEnabled)
                     showPlayerSheet = true
                 },
                 onPlayYouTubeWithQueue = { song, pending ->
@@ -131,8 +131,7 @@ fun MusicPlayerContainer(
                 },
                 onShufflePlayAll = { activeQueue ->
                     if (activeQueue.isNotEmpty()) {
-                        val randomSong = activeQueue.random()
-                        viewModel.playSongQueue(randomSong, activeQueue, true)
+                        viewModel.playShuffledQueue(activeQueue)
                         showPlayerSheet = true
                     }
                 },
@@ -146,6 +145,10 @@ fun MusicPlayerContainer(
                 onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
                 onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
                 onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },
+                syncingPlaylistIds = viewModel.syncingPlaylistIds,
+                onSyncYouTubePlaylist = { id, url, silent, cb ->
+                    viewModel.syncYouTubePlaylist(id, url, silent, cb)
+                },
                 recentYouTubeSongs = viewModel.recentYouTubeSongs,
                 cacheMaxMb = viewModel.cacheMaxMb,
                 cacheUsedMb = viewModel.cacheUsedMb,

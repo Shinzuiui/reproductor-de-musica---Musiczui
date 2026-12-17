@@ -96,6 +96,8 @@ fun SongListScreen(
     onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> },
     onRemoveSongFromPlaylist: (String, Long) -> Unit = { _, _ -> },
     onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit = { _, _ -> },
+    syncingPlaylistIds: Set<String> = emptySet(),
+    onSyncYouTubePlaylist: (String, String?, Boolean, ((Boolean, String) -> Unit)?) -> Unit = { _, _, _, _ -> },
     recentYouTubeSongs: List<YouTubeSearchResult> = emptyList(),
     cacheMaxMb: Int = 500,
     cacheUsedMb: Float = 0f,
@@ -228,7 +230,9 @@ fun SongListScreen(
                 onRenamePlaylist = onRenamePlaylist,
                 onDeletePlaylist = onDeletePlaylist,
                 onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
-                onImportYouTubePlaylist = onImportYouTubePlaylist
+                onImportYouTubePlaylist = onImportYouTubePlaylist,
+                syncingPlaylistIds = syncingPlaylistIds,
+                onSyncYouTubePlaylist = onSyncYouTubePlaylist
             )
         } else if (selectedTab == 2 && favoriteSongs.isEmpty()) {
             // Pantalla limpia cuando la pestaña Favoritos está vacía

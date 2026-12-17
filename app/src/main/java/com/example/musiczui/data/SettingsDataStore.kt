@@ -67,6 +67,8 @@ class SettingsDataStore(private val context: Context) {
         val KEY_QUEUE_JSON = stringPreferencesKey("player_queue_json")
         val KEY_QUEUE_INDEX = intPreferencesKey("player_queue_index")
         val KEY_PENDING_YT_QUEUE_JSON = stringPreferencesKey("pending_youtube_queue_json")
+        val KEY_SHUFFLE_ENABLED = booleanPreferencesKey("player_shuffle_enabled")
+        val KEY_REPEAT_MODE = intPreferencesKey("player_repeat_mode")
 
         // Cache Configuration Key
         val KEY_CACHE_MAX_MB = intPreferencesKey("cache_max_mb")
@@ -212,6 +214,14 @@ class SettingsDataStore(private val context: Context) {
         .distinctUntilChanged()
         .map { rawJson -> parseYouTubeResultsJson(rawJson) }
 
+    val shuffleEnabledFlow: Flow<Boolean> = context.dataStore.data
+        .map { prefs -> prefs[KEY_SHUFFLE_ENABLED] ?: false }
+        .distinctUntilChanged()
+
+    val repeatModeFlow: Flow<Int> = context.dataStore.data
+        .map { prefs -> prefs[KEY_REPEAT_MODE] ?: 0 }
+        .distinctUntilChanged()
+
     val cacheMaxMbFlow: Flow<Int> = context.dataStore.data
         .map { prefs -> prefs[KEY_CACHE_MAX_MB] ?: 500 }
         .distinctUntilChanged()
@@ -241,7 +251,13 @@ class SettingsDataStore(private val context: Context) {
                             id = pObj.getString("id"),
                             name = pObj.getString("name"),
                             songs = songs,
-                            createdAt = pObj.optLong("createdAt", System.currentTimeMillis())
+                            createdAt = pObj.optLong("createdAt", System.currentTimeMillis()),
+                            sourceUrl = pObj.optNullableString("sourceUrl"),
+                            lastSyncedAt = if (pObj.has("lastSyncedAt") && !pObj.isNull("lastSyncedAt")) {
+                                pObj.optLong("lastSyncedAt", 0L).takeIf { it > 0L }
+                            } else {
+                                null
+                            }
                         )
                     )
                 }
@@ -314,6 +330,18 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun saveShuffleEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_SHUFFLE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun saveRepeatMode(mode: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_REPEAT_MODE] = mode
+        }
+    }
+
     suspend fun saveCacheMaxMb(mb: Int) {
         try {
             val sp = context.getSharedPreferences("user_settings_cache", Context.MODE_PRIVATE)
@@ -352,6 +380,10 @@ class SettingsDataStore(private val context: Context) {
                     put("name", p.name)
                     put("createdAt", p.createdAt)
                     put("songs", songsToJsonArray(p.songs))
+                    put("sourceUrl", p.sourceUrl ?: "")
+                    if (p.lastSyncedAt != null) {
+                        put("lastSyncedAt", p.lastSyncedAt)
+                    }
                 }
                 pArray.put(pObj)
             }

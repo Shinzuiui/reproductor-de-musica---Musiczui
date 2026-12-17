@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import androidx.media3.common.PlaybackException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -129,7 +130,28 @@ object YouTubeHelper {
         }
     }
 
-    fun getFriendlyErrorMessage(t: Throwable?, context: Context? = null): String {
+    fun getFriendlyErrorMessage(t: Throwable?, context: Context? = null): String =
+        classifyErrorMessage(
+            t = t,
+            context = context,
+            fallbackOnline = "No hay conexión a internet o el servicio no responde",
+            shortForm = false
+        )
+
+    fun getShortPlaybackErrorReason(t: Throwable?, context: Context? = null): String =
+        classifyErrorMessage(
+            t = t,
+            context = context,
+            fallbackOnline = "No se puede reproducir actualmente",
+            shortForm = true
+        )
+
+    private fun classifyErrorMessage(
+        t: Throwable?,
+        context: Context?,
+        fallbackOnline: String,
+        shortForm: Boolean
+    ): String {
         if (context != null && !isNetworkAvailable(context)) {
             return "No hay conexión a internet"
         }
@@ -156,7 +178,7 @@ object YouTubeHelper {
                 msg.contains("Software caused connection abort", ignoreCase = true) ||
                 msg.contains("Connection reset", ignoreCase = true)
             ) {
-                return "No hay conexión a internet o la señal es muy débil"
+                return if (shortForm) "Sin conexión o señal débil" else "No hay conexión a internet o la señal es muy débil"
             }
 
             if (cur is java.net.SocketTimeoutException ||
@@ -165,27 +187,101 @@ object YouTubeHelper {
                 msg.contains("timeout", ignoreCase = true) ||
                 msg.contains("timed out", ignoreCase = true)
             ) {
-                return "Conexión lenta o inestable. Intenta de nuevo"
+                return if (shortForm) "Tiempo de espera agotado" else "Conexión lenta o inestable. Intenta de nuevo"
             }
 
-            if (msg.contains("429") ||
+            if (className.contains("AgeRestricted", ignoreCase = true) ||
+                msg.contains("sign in to confirm your age", ignoreCase = true) ||
+                msg.contains("age-restricted", ignoreCase = true) ||
+                msg.contains("age restricted", ignoreCase = true)
+            ) {
+                return "Restringida por edad"
+            }
+
+            if (className.contains("PaidContent", ignoreCase = true) ||
+                className.contains("MusicPremium", ignoreCase = true) ||
+                msg.contains("YouTube Music Premium", ignoreCase = true) ||
+                msg.contains("members-only", ignoreCase = true) ||
+                msg.contains("members only", ignoreCase = true) ||
+                msg.contains("requires payment", ignoreCase = true)
+            ) {
+                return "Solo para YouTube Premium"
+            }
+
+            if (className.contains("GeographicRestriction", ignoreCase = true) ||
+                msg.contains("your country", ignoreCase = true) ||
+                msg.contains("in your region", ignoreCase = true) ||
+                msg.contains("blocked it in your country", ignoreCase = true)
+            ) {
+                return "No disponible en tu región"
+            }
+
+            if (msg.contains("copyright", ignoreCase = true)) {
+                return "Bloqueada por derechos de autor"
+            }
+
+            if (className.contains("PrivateContent", ignoreCase = true) ||
+                msg.contains("private video", ignoreCase = true) ||
+                msg.contains("video is private", ignoreCase = true) ||
+                msg.contains("has been removed", ignoreCase = true) ||
+                msg.contains("deleted", ignoreCase = true)
+            ) {
+                return "Video privado o eliminado"
+            }
+
+            if (className.contains("ReCaptcha", ignoreCase = true) ||
                 msg.contains("Rate Limit", ignoreCase = true) ||
                 msg.contains("ReCaptcha", ignoreCase = true) ||
-                className.contains("ReCaptcha", ignoreCase = true)
+                msg.contains("429")
             ) {
-                return "Límite de solicitudes alcanzado. Espera unos momentos"
+                return if (shortForm) "Límite de YouTube alcanzado" else "Límite de solicitudes alcanzado. Espera unos momentos"
             }
 
             if (className.contains("ContentNotAvailable", ignoreCase = true) ||
-                msg.contains("not available", ignoreCase = true)
+                msg.contains("not available", ignoreCase = true) ||
+                msg.contains("unavailable", ignoreCase = true)
             ) {
-                return "El audio no está disponible en este momento"
+                return "No disponible en este momento"
+            }
+
+            if (className.contains("InvalidResponseCodeException", ignoreCase = true) ||
+                msg.contains("Response code: 403", ignoreCase = true) ||
+                msg.contains("Response code: 404", ignoreCase = true) ||
+                msg.contains("Response code: 410", ignoreCase = true)
+            ) {
+                return "Enlace rechazado o no disponible"
+            }
+
+            if (msg.contains("No se encontró stream", ignoreCase = true) ||
+                className.contains("ParsingException", ignoreCase = true) ||
+                className.contains("LiveNotStart", ignoreCase = true)
+            ) {
+                return "Audio no disponible"
             }
 
             cur = cur.cause
         }
 
-        return "No hay conexión a internet o el servicio no responde"
+        if (t is PlaybackException) {
+            return when (t.errorCode) {
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
+                    if (shortForm) "Fallo de conexión" else "No hay conexión a internet o la señal es muy débil"
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                    "Tiempo de espera agotado"
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+                PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE ->
+                    "Enlace no disponible o rechazado"
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+                    "Formato de audio incompatible"
+                else -> fallbackOnline
+            }
+        }
+
+        return fallbackOnline
     }
 
     @Synchronized

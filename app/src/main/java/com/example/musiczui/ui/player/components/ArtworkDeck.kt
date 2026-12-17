@@ -1,13 +1,17 @@
 package com.example.musiczui.ui.player.components
 
-import androidx.compose.animation.AnimatedVisibility
+import android.net.Uri
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,19 +28,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,25 +52,42 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.musiczui.model.Song
-import com.example.musiczui.ui.theme.AmberStudio
-import com.example.musiczui.ui.theme.CoralPink
-import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.components.SpatialGlassIconButton
+import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.theme.LocalSpatialStyle
+import com.example.musiczui.ui.theme.SpatialAmber
+import com.example.musiczui.ui.theme.SpatialBorderLight
+import com.example.musiczui.ui.theme.SpatialBorderSubtle
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialIce
+import com.example.musiczui.ui.theme.SpatialRose
+import com.example.musiczui.ui.theme.SpatialTextMuted
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @Composable
 fun ArtworkDeck(
@@ -73,31 +97,47 @@ fun ArtworkDeck(
     dominantColor: Color,
     currentPosition: Long = 0L,
     totalDuration: Long = 0L,
+    previousArtworkUri: Uri? = null,
+    nextArtworkUri: Uri? = null,
+    canSwipePrevious: Boolean = false,
+    canSwipeNext: Boolean = false,
+    centerCoverInAvailableSpace: Boolean = false,
+    onSwipePrevious: () -> Unit = {},
+    onSwipeNext: () -> Unit = {},
     onSeek: (Long) -> Unit = {},
+    onAddToPlaylist: (Song) -> Unit = {},
     onToggleFavorite: (Song) -> Unit,
     onApplyPreset: (Float, Float, Float) -> Unit,
     onOpenDspStudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val style = LocalSpatialStyle.current
     val currentPosState by rememberUpdatedState(currentPosition)
     val durationState by rememberUpdatedState(totalDuration)
     val onSeekState by rememberUpdatedState(onSeek)
+    val canPrevState by rememberUpdatedState(canSwipePrevious)
+    val canNextState by rememberUpdatedState(canSwipeNext)
+    val onSwipePrevState by rememberUpdatedState(onSwipePrevious)
+    val onSwipeNextState by rememberUpdatedState(onSwipeNext)
 
+    val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     var seekJob by remember { mutableStateOf<Job?>(null) }
     var seekSide by remember { mutableStateOf<String?>(null) }
     var tapStreak by remember { mutableIntStateOf(0) }
-    var accumulatedSeconds by remember { mutableIntStateOf(0) }
-    var showSeekRipple by remember { mutableStateOf(false) }
+    var showSeekFlash by remember { mutableStateOf(false) }
     var baseSeekPosition by remember { mutableStateOf<Long?>(null) }
     var lastTapTime by remember { mutableStateOf(0L) }
     var lastTapSide by remember { mutableStateOf<String?>(null) }
 
+    val dragOffsetX = remember(song.id) { Animatable(0f) }
+    var containerWidthPx by remember { mutableFloatStateOf(1f) }
+
     LaunchedEffect(song.id) {
+        dragOffsetX.snapTo(0f)
         seekJob?.cancel()
         seekJob = null
-        showSeekRipple = false
-        accumulatedSeconds = 0
+        showSeekFlash = false
         tapStreak = 0
         seekSide = null
         baseSeekPosition = null
@@ -106,52 +146,160 @@ fun ArtworkDeck(
     }
 
     val coverScale by animateFloatAsState(
-        targetValue = if (isPlaying) 1.0f else 0.90f,
-        animationSpec = tween(durationMillis = 350),
+        targetValue = if (isPlaying) 1.0f else 0.92f,
+        animationSpec = tween(durationMillis = 360),
         label = "coverScale"
     )
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // Carátula con Glow Ambiental Suave
+    val coverCard: @Composable () -> Unit = {
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.78f)
+                .fillMaxWidth(0.83f)
                 .aspectRatio(1f)
-                .scale(coverScale),
+                .onSizeChanged { containerWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                .scale(coverScale)
+                .pointerInput(song.id) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val cur = dragOffsetX.value
+                            val dampedDelta = when {
+                                cur + dragAmount < 0f && !canNextState -> dragAmount * 0.22f
+                                cur + dragAmount > 0f && !canPrevState -> dragAmount * 0.22f
+                                else -> dragAmount
+                            }
+                            val nextVal = (cur + dampedDelta).coerceIn(-containerWidthPx, containerWidthPx)
+                            coroutineScope.launch {
+                                dragOffsetX.snapTo(nextVal)
+                            }
+                        },
+                        onDragEnd = {
+                            val currentOffset = dragOffsetX.value
+                            val threshold = containerWidthPx * 0.25f
+                            coroutineScope.launch {
+                                when {
+                                    currentOffset < -threshold && canNextState -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dragOffsetX.animateTo(-containerWidthPx * 1.05f, tween(140))
+                                        onSwipeNextState()
+                                        delay(260L)
+                                        dragOffsetX.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                    currentOffset > threshold && canPrevState -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dragOffsetX.animateTo(containerWidthPx * 1.05f, tween(140))
+                                        onSwipePrevState()
+                                        delay(260L)
+                                        dragOffsetX.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                    else -> {
+                                        dragOffsetX.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            coroutineScope.launch {
+                                dragOffsetX.animateTo(
+                                    0f,
+                                    spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                                )
+                            }
+                        }
+                    )
+                },
             contentAlignment = Alignment.Center
         ) {
-            // Fondo de resplandor
+            val offset = dragOffsetX.value
+            val dragFrac = (abs(offset) / containerWidthPx).coerceIn(0f, 1f)
+
+            val peekingUri = when {
+                offset < -8f && canSwipeNext -> nextArtworkUri
+                offset > 8f && canSwipePrevious -> previousArtworkUri
+                else -> null
+            }
+            if (peekingUri != null) {
+                val peekScale = 0.86f + 0.14f * dragFrac
+                val peekAlpha = (0.30f + 0.70f * dragFrac).coerceIn(0f, 1f)
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scale(peekScale)
+                        .alpha(peekAlpha)
+                        .clip(RoundedCornerShape(26.dp))
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(listOf(SpatialBorderLight, SpatialBorderSubtle)),
+                            shape = RoundedCornerShape(26.dp)
+                        ),
+                    shape = RoundedCornerShape(26.dp),
+                    color = SpatialGlassSurfaceRaised
+                ) {
+                    AsyncImage(
+                        model = peekingUri,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize(0.92f)
-                    .shadow(32.dp, RoundedCornerShape(28.dp), ambientColor = dominantColor, spotColor = dominantColor)
-                .background(dominantColor.copy(alpha = 0.25f), RoundedCornerShape(28.dp))
+                    .graphicsLayer {
+                        translationX = offset
+                        alpha = 1f - dragFrac * 0.2f
+                    }
+                    .shadow(
+                        elevation = 36.dp,
+                        shape = RoundedCornerShape(30.dp),
+                        ambientColor = dominantColor,
+                        spotColor = dominantColor
+                    )
+                    .background(dominantColor.copy(alpha = 0.30f), RoundedCornerShape(30.dp))
             )
 
-            // Carátula principal con soporte para doble toque de salto
+            val context = LocalContext.current
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(24.dp))
+                    .graphicsLayer {
+                        translationX = offset
+                        rotationZ = (offset / containerWidthPx) * 6f
+                        val activeScale = 1f - dragFrac * 0.06f
+                        scaleX = activeScale
+                        scaleY = activeScale
+                    }
+                    .clip(RoundedCornerShape(26.dp))
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.linearGradient(listOf(SpatialBorderLight, SpatialBorderSubtle)),
+                        shape = RoundedCornerShape(26.dp)
+                    )
                     .pointerInput(song.id) {
                         detectTapGestures(
-                            onTap = { offset ->
-                                val isLeft = offset.x < size.width / 2f
+                            onTap = { tapOffset ->
+                                val isLeft = tapOffset.x < size.width / 2f
                                 val side = if (isLeft) "left" else "right"
                                 val now = System.currentTimeMillis()
 
-                                val isRippleActive = showSeekRipple && seekSide == side
-                                val isDoubleTap = !showSeekRipple && lastTapSide == side && (now - lastTapTime) <= 400L
+                                val isFlashActive = showSeekFlash && seekSide == side
+                                val isDoubleTap = !showSeekFlash && lastTapSide == side && (now - lastTapTime) <= 380L
 
-                                if (isRippleActive || isDoubleTap) {
+                                if (isFlashActive || isDoubleTap) {
                                     seekJob?.cancel()
 
-                                    val base = if (isRippleActive && baseSeekPosition != null) {
+                                    val base = if (isFlashActive && baseSeekPosition != null) {
                                         tapStreak++
                                         baseSeekPosition!!
                                     } else {
@@ -169,20 +317,20 @@ fun ArtworkDeck(
                                         else -> 20 + (tapStreak - 3) * 10
                                     }
 
-                                    accumulatedSeconds = if (isLeft) -sec else sec
-                                    showSeekRipple = true
+                                    val deltaSec = if (isLeft) -sec else sec
+                                    showSeekFlash = true
                                     lastTapTime = now
                                     lastTapSide = side
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
                                     val total = durationState
                                     val maxDuration = if (total > 0L) total else Long.MAX_VALUE
-                                    val targetMs = (base + accumulatedSeconds * 1000L).coerceIn(0L, maxDuration)
+                                    val targetMs = (base + deltaSec * 1000L).coerceIn(0L, maxDuration)
                                     onSeekState(targetMs)
 
                                     seekJob = coroutineScope.launch {
-                                        delay(850L)
-                                        showSeekRipple = false
-                                        accumulatedSeconds = 0
+                                        delay(420L)
+                                        showSeekFlash = false
                                         tapStreak = 0
                                         seekSide = null
                                         baseSeekPosition = null
@@ -190,10 +338,9 @@ fun ArtworkDeck(
                                         lastTapSide = null
                                     }
                                 } else {
-                                    if (showSeekRipple) {
+                                    if (showSeekFlash) {
                                         seekJob?.cancel()
-                                        showSeekRipple = false
-                                        accumulatedSeconds = 0
+                                        showSeekFlash = false
                                         tapStreak = 0
                                         seekSide = null
                                         baseSeekPosition = null
@@ -204,164 +351,195 @@ fun ArtworkDeck(
                             }
                         )
                     },
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant
+                shape = RoundedCornerShape(26.dp),
+                color = SpatialGlassSurfaceRaised
             ) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("🎵", fontSize = 48.sp)
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = SpatialTextMuted,
+                        modifier = Modifier.size(56.dp)
+                    )
                     AsyncImage(
-                        model = song.albumArtUri,
+                        model = ImageRequest.Builder(context)
+                            .data(song.albumArtUri)
+                            .crossfade(300)
+                            .build(),
                         contentDescription = song.title,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
 
-                    // Overlay animado de salto estilo YouTube Music
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = showSeekRipple,
-                        enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                        exit = fadeOut() + scaleOut(targetScale = 1.05f),
+                        visible = showSeekFlash,
+                        enter = fadeIn(tween(90)),
+                        exit = fadeOut(tween(360)),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         val isLeft = seekSide == "left"
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        colors = if (isLeft) listOf(
-                                            Color.Black.copy(alpha = 0.70f),
-                                            Color.Black.copy(alpha = 0.30f),
-                                            Color.Transparent
-                                        ) else listOf(
-                                            Color.Transparent,
-                                            Color.Black.copy(alpha = 0.30f),
-                                            Color.Black.copy(alpha = 0.70f)
-                                        )
-                                    )
-                                ),
-                            contentAlignment = if (isLeft) Alignment.CenterStart else Alignment.CenterEnd
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = if (isLeft) "⏪" else "⏩",
-                                    fontSize = 28.sp
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = if (isLeft) 0f else size.width
+                            val cy = size.height / 2f
+                            val radius = maxOf(size.width, size.height) * 0.72f
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        SpatialFrostWhite.copy(alpha = 0.34f),
+                                        style.accentColor.copy(alpha = 0.16f),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(cx, cy),
+                                    radius = radius
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = if (isLeft) "$accumulatedSeconds s" else "+$accumulatedSeconds s",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                            }
+                            )
                         }
                     }
                 }
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // Fila de Metadata (Título + Artista + Favorito)
+    val metadataRow: @Composable (Modifier) -> Unit = { rowModifier ->
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+            modifier = rowModifier,
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = song.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = SpatialTextPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = song.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = SpatialTextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            IconButton(onClick = { onToggleFavorite(song) }) {
-                Icon(
-                    imageVector = Icons.Default.Favorite,
+            Spacer(modifier = Modifier.size(10.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SpatialGlassIconButton(
+                    onClick = { onAddToPlaylist(song) },
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    contentDescription = "Agregar a playlist",
+                    size = 44.dp,
+                    iconSize = 22.dp,
+                    tint = SpatialTextSecondary
+                )
+
+                SpatialGlassIconButton(
+                    onClick = { onToggleFavorite(song) },
+                    icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (isFavorite) "Quitar de favoritos" else "Guardar en favoritos",
-                    tint = if (isFavorite) CoralPink else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.size(28.dp)
+                    size = 44.dp,
+                    iconSize = 22.dp,
+                    selected = isFavorite,
+                    tint = if (isFavorite) SpatialRose else SpatialTextSecondary
                 )
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Chips de Presets Rápidos
+    val presetsRow: @Composable (Modifier) -> Unit = { rowModifier ->
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = rowModifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SuggestionChip(
-                onClick = { onApplyPreset(1.0f, 0f, 0f) },
-                label = { Text("Original") },
-                colors = SuggestionChipDefaults.suggestionChipColors(
-                    labelColor = MaterialTheme.colorScheme.onSurface
-                )
+            SpatialPillChip(
+                label = "Original",
+                selected = false,
+                onClick = { onApplyPreset(1.0f, 0f, 0f) }
             )
-            SuggestionChip(
-                onClick = { onApplyPreset(1.15f, 2.0f, 0f) },
-                label = { Text("⚡ Nightcore") },
-                colors = SuggestionChipDefaults.suggestionChipColors(
-                    labelColor = CyanNeon
-                )
+            SpatialPillChip(
+                label = "Nightcore",
+                icon = Icons.Rounded.Bolt,
+                selected = false,
+                accentColor = SpatialIce,
+                onClick = { onApplyPreset(1.15f, 2.0f, 0f) }
             )
-            SuggestionChip(
-                onClick = { onApplyPreset(0.85f, -2.0f, 0.35f) },
-                label = { Text("🌊 Slowed + Reverb") },
-                colors = SuggestionChipDefaults.suggestionChipColors(
-                    labelColor = AmberStudio
-                )
+            SpatialPillChip(
+                label = "Slowed + Reverb",
+                icon = Icons.Rounded.Waves,
+                selected = false,
+                accentColor = SpatialAmber,
+                onClick = { onApplyPreset(0.85f, -2.0f, 0.35f) }
             )
-            SuggestionChip(
-                onClick = { onApplyPreset(1.0f, -0.32f, 0f) },
-                label = { Text("✨ 432 Hz") },
-                colors = SuggestionChipDefaults.suggestionChipColors(
-                    labelColor = MaterialTheme.colorScheme.onSurface
-                )
+            SpatialPillChip(
+                label = "432 Hz",
+                icon = Icons.Rounded.AutoAwesome,
+                selected = false,
+                onClick = { onApplyPreset(1.0f, -0.32f, 0f) }
             )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Botón directo para saltar al Rack DSP
-        FilledTonalButton(
-            onClick = onOpenDspStudio,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Tune,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.size(8.dp))
-            Text(
-                text = "Abrir Rack de Efectos DSP",
-                style = MaterialTheme.typography.labelLarge
+            SpatialPillChip(
+                label = "DSP Studio",
+                icon = Icons.Rounded.Tune,
+                selected = false,
+                onClick = onOpenDspStudio
             )
         }
     }
-}
 
+    if (centerCoverInAvailableSpace) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 113.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                coverCard()
+            }
+
+            metadataRow(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 4.dp, bottom = 70.dp)
+            )
+
+            presetsRow(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            )
+        }
+    } else {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                coverCard()
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            metadataRow(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(15.dp))
+            presetsRow(Modifier.fillMaxWidth())
+        }
+    }
+}

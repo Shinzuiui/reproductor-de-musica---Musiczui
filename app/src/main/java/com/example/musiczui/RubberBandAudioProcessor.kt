@@ -50,14 +50,21 @@ class RubberBandAudioProcessor : BaseAudioProcessor() {
     }
 
     fun setTempo(newTempo: Float) {
+        val clamped = newTempo.coerceIn(0.25f, 4.0f)
         synchronized(nativeLock) {
-            if (tempo != newTempo) {
-                tempo = newTempo
+            if (tempo != clamped) {
+                tempo = clamped
                 if (handle != 0L) {
                     RubberBandNative.setTempo(handle, tempo)
                 }
             }
         }
+    }
+
+    fun getMediaDurationUs(playoutDurationUs: Long): Long {
+        if (playoutDurationUs <= 0L) return playoutDurationUs
+        val currentTempo = tempo.coerceIn(0.25f, 4.0f)
+        return Math.round(playoutDurationUs.toDouble() * currentTempo.toDouble())
     }
 
     fun setFormantPreserved(preserved: Boolean) {

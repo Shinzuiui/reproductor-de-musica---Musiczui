@@ -5,7 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -30,26 +29,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,55 +54,72 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.SearchScope
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.SortOrder
-import com.example.musiczui.model.YouTubeSearchResult
-import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.components.SpatialActionButton
+import com.example.musiczui.ui.components.SpatialDropdownItem
+import com.example.musiczui.ui.components.SpatialGlassIconButton
+import com.example.musiczui.ui.components.SpatialGlassSurface
+import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.components.SpatialSearchBar
+import com.example.musiczui.ui.components.SpatialSectionHeader
+import com.example.musiczui.ui.components.SpatialSongRowCard
+import com.example.musiczui.ui.components.SpatialThemePickerButton
+import com.example.musiczui.ui.theme.LocalSpatialStyle
+import com.example.musiczui.ui.theme.SpatialBorderLight
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialTextMuted
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
+import com.example.musiczui.ui.theme.SpatialThemeMode
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-import androidx.compose.runtime.LaunchedEffect
+
+private fun SortOrder.displayTitle(): String = when (this) {
+    SortOrder.TITLE_ASC -> "A - Z"
+    SortOrder.TITLE_DESC -> "Z - A"
+    SortOrder.ARTIST -> "Artista"
+    SortOrder.RECENT -> "Recientes"
+}
+
+private fun SortOrder.displayIcon() = when (this) {
+    SortOrder.TITLE_ASC, SortOrder.TITLE_DESC -> Icons.Rounded.SortByAlpha
+    SortOrder.ARTIST -> Icons.Rounded.Person
+    SortOrder.RECENT -> Icons.Rounded.History
+}
 
 @Composable
 fun SongListScreen(
     songs: List<Song>,
     favoriteSongs: List<Song> = emptyList(),
+    isFavoritesMode: Boolean = false,
     currentPlayingSongId: Long?,
+    playlists: List<Playlist> = emptyList(),
+    selectedThemeMode: SpatialThemeMode = SpatialThemeMode.DYNAMIC_ARTWORK,
+    onSelectThemeMode: (SpatialThemeMode) -> Unit = {},
+    onNavigateToLocal: () -> Unit = {},
+    bottomContentPadding: Dp = 156.dp,
     onSongSelected: (Song, List<Song>) -> Unit,
-    onPlayYouTubeWithQueue: (Song, List<YouTubeSearchResult>) -> Unit,
     onShufflePlayAll: (List<Song>) -> Unit,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
-    playlists: List<Playlist> = emptyList(),
-    onCreatePlaylist: (String) -> Unit = {},
-    onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
-    onDeletePlaylist: (String) -> Unit = {},
     onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
-    onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> },
-    onRemoveSongFromPlaylist: (String, Long) -> Unit = { _, _ -> },
-    onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit = { _, _ -> },
-    syncingPlaylistIds: Set<String> = emptySet(),
-    onSyncYouTubePlaylist: (String, String?, Boolean, ((Boolean, String) -> Unit)?) -> Unit = { _, _, _, _ -> },
-    recentYouTubeSongs: List<YouTubeSearchResult> = emptyList(),
-    cacheMaxMb: Int = 500,
-    cacheUsedMb: Float = 0f,
-    onSetCacheMaxMb: (Int) -> Unit = {},
-    onClearCache: () -> Unit = {},
-    onClearRecentSongs: () -> Unit = {}
+    onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> }
 ) {
-    // 0 = Local, 1 = YouTube, 2 = Favoritos, 3 = Playlists
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val style = LocalSpatialStyle.current
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -116,13 +129,11 @@ fun SongListScreen(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    // Cambia la lista base según la pestaña activa (Local o Favoritos)
-    val sourceSongs = remember(selectedTab, songs, favoriteSongs) {
-        if (selectedTab == 2) favoriteSongs else songs
+    val sourceSongs = remember(isFavoritesMode, songs, favoriteSongs) {
+        if (isFavoritesMode) favoriteSongs else songs
     }
 
-    // Reinicia el scroll y el buscador al cambiar de pestaña
-    LaunchedEffect(selectedTab) {
+    LaunchedEffect(isFavoritesMode) {
         searchQuery = ""
         listState.scrollToItem(0)
     }
@@ -134,7 +145,7 @@ fun SongListScreen(
             sourceSongs.filter { song ->
                 when (selectedScope) {
                     SearchScope.ALL -> song.title.contains(searchQuery, ignoreCase = true) ||
-                            song.artist.contains(searchQuery, ignoreCase = true)
+                        song.artist.contains(searchQuery, ignoreCase = true)
                     SearchScope.TITLE -> song.title.contains(searchQuery, ignoreCase = true)
                     SearchScope.ARTIST -> song.artist.contains(searchQuery, ignoreCase = true)
                 }
@@ -175,128 +186,112 @@ fun SongListScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        PrimaryTabRow(
-            selectedTabIndex = selectedTab,
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.primary
-        ) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                text = { Text("📁 Local (${songs.size})", fontWeight = FontWeight.SemiBold) }
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text("🔴 YouTube", fontWeight = FontWeight.SemiBold) }
-            )
-            Tab(
-                selected = selectedTab == 2,
-                onClick = { selectedTab = 2 },
-                text = { Text("❤️ Favoritos (${favoriteSongs.size})", fontWeight = FontWeight.SemiBold) }
-            )
-            Tab(
-                selected = selectedTab == 3,
-                onClick = { selectedTab = 3 },
-                text = { Text("📑 Playlists (${playlists.size})", fontWeight = FontWeight.SemiBold) }
-            )
-        }
+        SpatialSectionHeader(
+            eyebrow = if (isFavoritesMode) "Tu colección" else "Biblioteca local",
+            title = if (isFavoritesMode) "Favoritos" else "Tu Música",
+            subtitle = if (searchQuery.isNotBlank()) {
+                "${filteredSongs.size} resultados de ${sourceSongs.size}"
+            } else {
+                "${sourceSongs.size} canciones disponibles"
+            },
+            actions = {
+                if (filteredSongs.isNotEmpty()) {
+                    SpatialGlassIconButton(
+                        onClick = { onShufflePlayAll(filteredSongs) },
+                        icon = Icons.Rounded.Shuffle,
+                        contentDescription = "Reproducción aleatoria",
+                        tint = SpatialFrostWhite
+                    )
+                }
+                SpatialThemePickerButton(
+                    selectedTheme = selectedThemeMode,
+                    onSelectTheme = onSelectThemeMode
+                )
+            }
+        )
 
-        if (selectedTab == 1) {
-            YouTubeSearchTab(
-                onPlayYouTubeWithQueue = onPlayYouTubeWithQueue,
-                onPlayNext = onPlayNext,
-                onAddToQueue = onAddToQueue,
-                recentSongs = recentYouTubeSongs,
-                cacheMaxMb = cacheMaxMb,
-                cacheUsedMb = cacheUsedMb,
-                onSetCacheMaxMb = onSetCacheMaxMb,
-                onClearCache = onClearCache,
-                onClearRecentSongs = onClearRecentSongs,
-                favoriteSongs = favoriteSongs,
-                playlists = playlists,
-                onAddSongToPlaylist = onAddSongToPlaylist,
-                onCreatePlaylistAndAdd = onCreatePlaylistAndAdd
-            )
-        } else if (selectedTab == 3) {
-            PlaylistTabScreen(
-                playlists = playlists,
-                currentPlayingSongId = currentPlayingSongId,
-                onSongSelected = onSongSelected,
-                onShufflePlayAll = onShufflePlayAll,
-                onPlayNext = onPlayNext,
-                onAddToQueue = onAddToQueue,
-                onCreatePlaylist = onCreatePlaylist,
-                onRenamePlaylist = onRenamePlaylist,
-                onDeletePlaylist = onDeletePlaylist,
-                onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
-                onImportYouTubePlaylist = onImportYouTubePlaylist,
-                syncingPlaylistIds = syncingPlaylistIds,
-                onSyncYouTubePlaylist = onSyncYouTubePlaylist
-            )
-        } else if (selectedTab == 2 && favoriteSongs.isEmpty()) {
-            // Pantalla limpia cuando la pestaña Favoritos está vacía
+        if (isFavoritesMode && favoriteSongs.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(32.dp),
+                    .padding(horizontal = 24.dp, vertical = 32.dp)
+                    .padding(bottom = bottomContentPadding / 2),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                SpatialGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    containerColor = SpatialGlassSurfaceRaised
                 ) {
-                    Text("🤍", fontSize = 48.sp)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Aún no tienes canciones favoritas",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Toca el corazón en cualquier canción (local o de YouTube) para verla aquí.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        SpatialGlassSurface(
+                            modifier = Modifier.size(64.dp),
+                            shape = CircleShape,
+                            containerColor = SpatialGlassSurfaceRaised
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FavoriteBorder,
+                                    contentDescription = null,
+                                    tint = style.accentColor,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "Aún no tienes favoritas",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = SpatialTextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Toca el corazón en el reproductor para guardar cualquier canción local o de YouTube.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SpatialTextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(18.dp))
+                        SpatialActionButton(
+                            text = "Explorar biblioteca",
+                            icon = Icons.Rounded.LibraryMusic,
+                            primary = false,
+                            onClick = onNavigateToLocal
+                        )
+                    }
                 }
             }
         } else {
-            // Renderiza buscador, filtros y lista (sirve tanto para Local como para Favoritos)
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                placeholder = { Text("Buscar por ${selectedScope.label.lowercase()}...") },
-                leadingIcon = { Text("🔍", fontSize = 16.sp, modifier = Modifier.padding(start = 6.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Text("✕", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp)
+            SpatialSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "Buscar por ${selectedScope.label.lowercase()}...",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
 
             AnimatedVisibility(visible = searchQuery.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Buscar en:", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        text = "En:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SpatialTextMuted
+                    )
                     SearchScope.entries.forEach { scope ->
-                        FilterChip(
+                        SpatialPillChip(
+                            label = scope.label,
                             selected = selectedScope == scope,
-                            onClick = { selectedScope = scope },
-                            label = { Text(scope.label, style = MaterialTheme.typography.labelSmall) }
+                            onClick = { selectedScope = scope }
                         )
                     }
                 }
@@ -306,179 +301,150 @@ fun SongListScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AssistChip(
-                    onClick = { onShufflePlayAll(filteredSongs) },
-                    label = { Text("🎲 Aleatorio (${filteredSongs.size})", fontWeight = FontWeight.SemiBold) }
-                )
-
                 SortOrder.entries.forEach { sortOption ->
-                    FilterChip(
+                    SpatialPillChip(
+                        label = sortOption.displayTitle(),
+                        icon = sortOption.displayIcon(),
                         selected = selectedSort == sortOption,
                         onClick = {
                             selectedSort = sortOption
                             coroutineScope.launch { listState.scrollToItem(0) }
-                        },
-                        label = { Text(sortOption.label, style = MaterialTheme.typography.labelSmall) }
+                        }
                     )
                 }
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 28.dp,
-                        top = 2.dp,
-                        bottom = 94.dp
-                    )
+            if (filteredSongs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = bottomContentPadding / 2),
+                    contentAlignment = Alignment.Center
                 ) {
-                    itemsIndexed(
-                        items = filteredSongs,
-                        key = { index, song -> "${song.id}_$index" }
-                    ) { _, song ->
-                        val isCurrentlyPlaying = song.id == currentPlayingSongId
-                        var menuExpanded by remember { mutableStateOf(false) }
-
-                        Card(
+                    SpatialGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(26.dp),
+                        containerColor = SpatialGlassSurfaceRaised
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .then(
-                                    if (isCurrentlyPlaying) Modifier.border(
-                                        width = 1.dp,
-                                        color = CyanNeon.copy(alpha = 0.5f),
-                                        shape = RoundedCornerShape(14.dp)
-                                    ) else Modifier
-                                )
-                                .clickable { onSongSelected(song, filteredSongs) },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrentlyPlaying)
-                                    CyanNeon.copy(alpha = 0.14f)
-                                else
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            )
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Row(
-                                modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(50.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surface),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(if (isCurrentlyPlaying) "🔊" else "🎵", fontSize = 20.sp)
-                                    AsyncImage(
-                                        model = song.albumArtUri,
-                                        contentDescription = song.title,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(12.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = song.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = if (isCurrentlyPlaying) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = if (isCurrentlyPlaying)
-                                            CyanNeon
-                                        else
-                                            MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = song.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                Box {
-                                    IconButton(onClick = { menuExpanded = true }) {
-                                        Icon(
-                                            imageVector = Icons.Default.MoreVert,
-                                            contentDescription = "Opciones de cola"
-                                        )
-                                    }
-
-                                    DropdownMenu(
-                                        expanded = menuExpanded,
-                                        onDismissRequest = { menuExpanded = false }
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("⏭ Reproducir a continuación") },
-                                            onClick = {
-                                                menuExpanded = false
-                                                onPlayNext(song)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("➕ Agregar al final de la cola") },
-                                            onClick = {
-                                                menuExpanded = false
-                                                onAddToQueue(song)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("📑 Agregar a playlist") },
-                                            onClick = {
-                                                menuExpanded = false
-                                                songToAddToPlaylist = song
-                                            }
-                                        )
-                                    }
-                                }
+                            Icon(
+                                imageVector = if (searchQuery.isNotBlank()) Icons.Rounded.SearchOff else Icons.Rounded.LibraryMusic,
+                                contentDescription = null,
+                                tint = SpatialTextSecondary,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "Sin coincidencias"
+                                } else {
+                                    "No se encontró música local"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SpatialTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "Prueba con otro título o limpia el filtro actual."
+                                } else {
+                                    "Agrega archivos de audio al dispositivo o explora música en YouTube."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                            if (searchQuery.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                SpatialActionButton(
+                                    text = "Limpiar búsqueda",
+                                    primary = false,
+                                    onClick = { searchQuery = "" }
+                                )
                             }
                         }
                     }
                 }
+            } else {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = if (filteredSongs.size > 8) 30.dp else 14.dp,
+                            top = 2.dp,
+                            bottom = bottomContentPadding
+                        )
+                    ) {
+                        itemsIndexed(
+                            items = filteredSongs,
+                            key = { index, song -> "${song.id}_$index" }
+                        ) { _, song ->
+                            val isCurrentlyPlaying = song.id == currentPlayingSongId
 
-                if (filteredSongs.size > 8) {
-                    val thumbSizeDp = 42.dp
-                    val density = LocalDensity.current
-                    val thumbSizePx = with(density) { thumbSizeDp.toPx() }
-
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(top = 8.dp, bottom = 96.dp, end = 2.dp)
-                            .width(26.dp)
-                            .onGloballyPositioned { coordinates ->
-                                trackHeightPx = coordinates.size.height.toFloat().coerceAtLeast(1f)
-                            }
-                            .pointerInput(filteredSongs.size) {
-                                detectTapGestures { offset ->
-                                    val fraction = (offset.y / trackHeightPx).coerceIn(0f, 1f)
-                                    dragFraction = fraction
-                                    val targetIndex = (fraction * (filteredSongs.size - 1)).roundToInt()
-                                        .coerceIn(0, filteredSongs.lastIndex)
-                                    coroutineScope.launch {
-                                        listState.scrollToItem(targetIndex)
-                                    }
+                            SpatialSongRowCard(
+                                title = song.title,
+                                subtitle = song.artist,
+                                artworkUri = song.albumArtUri,
+                                isPlaying = isCurrentlyPlaying,
+                                onClick = { onSongSelected(song, filteredSongs) },
+                                menuContent = { dismissMenu ->
+                                    SpatialDropdownItem(
+                                        text = "Reproducir a continuación",
+                                        icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                        onClick = {
+                                            dismissMenu()
+                                            onPlayNext(song)
+                                        }
+                                    )
+                                    SpatialDropdownItem(
+                                        text = "Agregar al final de la cola",
+                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        onClick = {
+                                            dismissMenu()
+                                            onAddToQueue(song)
+                                        }
+                                    )
+                                    SpatialDropdownItem(
+                                        text = "Agregar a playlist",
+                                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        onClick = {
+                                            dismissMenu()
+                                            songToAddToPlaylist = song
+                                        }
+                                    )
                                 }
-                            }
-                            .pointerInput(filteredSongs.size) {
-                                detectVerticalDragGestures(
-                                    onDragStart = { offset ->
-                                        isDraggingScrollbar = true
+                            )
+                        }
+                    }
+
+                    if (filteredSongs.size > 8) {
+                        val thumbSizeDp = 42.dp
+                        val density = LocalDensity.current
+                        val thumbSizePx = with(density) { thumbSizeDp.toPx() }
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .padding(top = 8.dp, bottom = bottomContentPadding, end = 3.dp)
+                                .width(24.dp)
+                                .onGloballyPositioned { coordinates ->
+                                    trackHeightPx = coordinates.size.height.toFloat().coerceAtLeast(1f)
+                                }
+                                .pointerInput(filteredSongs.size) {
+                                    detectTapGestures { offset ->
                                         val fraction = (offset.y / trackHeightPx).coerceIn(0f, 1f)
                                         dragFraction = fraction
                                         val targetIndex = (fraction * (filteredSongs.size - 1)).roundToInt()
@@ -486,70 +452,94 @@ fun SongListScreen(
                                         coroutineScope.launch {
                                             listState.scrollToItem(targetIndex)
                                         }
-                                    },
-                                    onVerticalDrag = { change, _ ->
-                                        change.consume()
-                                        val fraction = (change.position.y / trackHeightPx).coerceIn(0f, 1f)
-                                        dragFraction = fraction
-                                        val targetIndex = (fraction * (filteredSongs.size - 1)).roundToInt()
-                                            .coerceIn(0, filteredSongs.lastIndex)
-                                        coroutineScope.launch {
-                                            listState.scrollToItem(targetIndex)
-                                        }
-                                    },
-                                    onDragEnd = { isDraggingScrollbar = false },
-                                    onDragCancel = { isDraggingScrollbar = false }
-                                )
-                            }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f))
-                        )
-
-                        val maxOffsetPx = (trackHeightPx - thumbSizePx).coerceAtLeast(0f)
-                        val thumbOffsetY = (currentScrollFraction * maxOffsetPx).roundToInt()
-
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(x = 0, y = thumbOffsetY) }
-                                .align(Alignment.TopCenter)
-                                .width(if (isDraggingScrollbar) 12.dp else 8.dp)
-                                .height(thumbSizeDp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (isDraggingScrollbar)
-                                        MaterialTheme.colorScheme.primary
-                                    else
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                )
-                        )
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isDraggingScrollbar && currentBubbleChar.isNotEmpty(),
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier.align(Alignment.Center)
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .size(84.dp)
-                                .shadow(12.dp, CircleShape),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
+                                    }
+                                }
+                                .pointerInput(filteredSongs.size) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { offset ->
+                                            isDraggingScrollbar = true
+                                            val fraction = (offset.y / trackHeightPx).coerceIn(0f, 1f)
+                                            dragFraction = fraction
+                                            val targetIndex = (fraction * (filteredSongs.size - 1)).roundToInt()
+                                                .coerceIn(0, filteredSongs.lastIndex)
+                                            coroutineScope.launch {
+                                                listState.scrollToItem(targetIndex)
+                                            }
+                                        },
+                                        onVerticalDrag = { change, _ ->
+                                            change.consume()
+                                            val fraction = (change.position.y / trackHeightPx).coerceIn(0f, 1f)
+                                            dragFraction = fraction
+                                            val targetIndex = (fraction * (filteredSongs.size - 1)).roundToInt()
+                                                .coerceIn(0, filteredSongs.lastIndex)
+                                            coroutineScope.launch {
+                                                listState.scrollToItem(targetIndex)
+                                            }
+                                        },
+                                        onDragEnd = { isDraggingScrollbar = false },
+                                        onDragCancel = { isDraggingScrollbar = false }
+                                    )
+                                }
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = currentBubbleChar,
-                                    style = MaterialTheme.typography.displayMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.12f))
+                            )
+
+                            val maxOffsetPx = (trackHeightPx - thumbSizePx).coerceAtLeast(0f)
+                            val thumbOffsetY = (currentScrollFraction * maxOffsetPx).roundToInt()
+
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(x = 0, y = thumbOffsetY) }
+                                    .align(Alignment.TopCenter)
+                                    .width(if (isDraggingScrollbar) 10.dp else 6.dp)
+                                    .height(thumbSizeDp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isDraggingScrollbar) {
+                                            SpatialFrostWhite
+                                        } else {
+                                            Color.White.copy(alpha = 0.55f)
+                                        }
+                                    )
+                            )
+                        }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isDraggingScrollbar && currentBubbleChar.isNotEmpty(),
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            SpatialGlassSurface(
+                                modifier = Modifier
+                                    .size(84.dp)
+                                    .shadow(20.dp, CircleShape),
+                                shape = CircleShape,
+                                containerColor = style.dockSurfaceColor
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .border(
+                                            1.dp,
+                                            Brush.verticalGradient(listOf(SpatialBorderLight, Color.Transparent)),
+                                            CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = currentBubbleChar,
+                                        style = MaterialTheme.typography.displayMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SpatialFrostWhite
+                                    )
+                                }
                             }
                         }
                     }

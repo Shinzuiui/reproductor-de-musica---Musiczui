@@ -2,22 +2,41 @@ package com.example.musiczui.ui.player.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -26,7 +45,12 @@ import androidx.compose.ui.unit.sp
 import com.example.musiczui.data.LyricsHelper
 import com.example.musiczui.data.LyricsResult
 import com.example.musiczui.model.Song
-import com.example.musiczui.ui.theme.CyanNeon
+import com.example.musiczui.ui.components.SpatialGlassSurface
+import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
+import com.example.musiczui.ui.theme.SpatialTextPrimary
+import com.example.musiczui.ui.theme.SpatialTextSecondary
 
 @Composable
 fun LyricsDeck(
@@ -54,166 +78,173 @@ fun LyricsDeck(
         isLoading = false
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 380.dp, max = 560.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        dominantColor.copy(alpha = 0.22f),
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        MaterialTheme.colorScheme.surface
-                    )
-                )
-            ),
-        contentAlignment = Alignment.Center
+    SpatialGlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        containerColor = dominantColor.copy(alpha = 0.14f)
     ) {
-        when {
-            isLoading -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(36.dp),
-                        color = CyanNeon
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "Buscando letras...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            lyricsResult?.isInstrumental == true -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(24.dp)
-                ) {
-                    Text("🎸", fontSize = 48.sp)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Tema instrumental",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Esta pista no tiene letra vocal registrada.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-
-            lyricsResult?.syncedLyrics?.isNotEmpty() == true -> {
-                val synced = lyricsResult!!.syncedLyrics
-                val activeIndex = remember(currentPosition, synced) {
-                    synced.indexOfLast { it.timeMs <= currentPosition + 250L }
-                }
-
-                val listState = rememberLazyListState()
-
-                LaunchedEffect(activeIndex) {
-                    if (activeIndex >= 0) {
-                        listState.animateScrollToItem(
-                            (activeIndex - 2).coerceAtLeast(0)
-                        )
-                    }
-                }
-
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 20.dp),
-                    contentPadding = PaddingValues(top = 40.dp, bottom = 60.dp)
-                ) {
-                    itemsIndexed(
-                        items = synced,
-                        key = { idx, line -> "sync_${line.timeMs}_$idx" }
-                    ) { index, line ->
-                        val isActive = index == activeIndex
-                        val isPast = index < activeIndex
-
-                        val targetAlpha = if (isActive) 1.0f else if (isPast) 0.55f else 0.35f
-                        val animatedAlpha by animateFloatAsState(
-                            targetValue = targetAlpha,
-                            animationSpec = tween(durationMillis = 200),
-                            label = "lineAlpha"
-                        )
-
-                        Text(
-                            text = line.text,
-                            style = if (isActive)
-                                MaterialTheme.typography.titleLarge
-                            else
-                                MaterialTheme.typography.titleMedium,
-                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = if (isActive) CyanNeon else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp)
-                                .alpha(animatedAlpha)
-                                .clickable { onSeek(line.timeMs) }
-                        )
-                    }
-                }
-            }
-
-            lyricsResult?.plainLyrics?.isNotBlank() == true -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp, vertical = 20.dp)
-                ) {
-                    Text(
-                        text = lyricsResult!!.plainLyrics!!,
-                        style = MaterialTheme.typography.bodyLarge,
-                        lineHeight = 28.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            else -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(24.dp)
-                ) {
-                    Text("📝", fontSize = 44.sp)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Letras no disponibles",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "No se encontraron letras registradas para \"${song.title}\".",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedButton(
-                        onClick = { retryTrigger++ },
-                        shape = RoundedCornerShape(12.dp)
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            when {
+                isLoading -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Text("🔄 Reintentar")
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(34.dp),
+                            color = SpatialFrostWhite,
+                            strokeWidth = 2.5.dp
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Buscando letras...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SpatialTextSecondary
+                        )
+                    }
+                }
+
+                lyricsResult?.isInstrumental == true -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = SpatialFrostWhite,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Tema instrumental",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = SpatialTextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Esta pista no tiene letra vocal registrada.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SpatialTextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
+                lyricsResult?.syncedLyrics?.isNotEmpty() == true -> {
+                    val synced = lyricsResult!!.syncedLyrics
+                    val activeIndex = remember(currentPosition, synced) {
+                        synced.indexOfLast { it.timeMs <= currentPosition + 250L }
+                    }
+
+                    val listState = rememberLazyListState()
+
+                    LaunchedEffect(activeIndex) {
+                        if (activeIndex >= 0) {
+                            listState.animateScrollToItem(
+                                (activeIndex - 2).coerceAtLeast(0)
+                            )
+                        }
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 22.dp),
+                        contentPadding = PaddingValues(top = 36.dp, bottom = 52.dp)
+                    ) {
+                        itemsIndexed(
+                            items = synced,
+                            key = { idx, line -> "sync_${line.timeMs}_$idx" }
+                        ) { index, line ->
+                            val isActive = index == activeIndex
+                            val isPast = index < activeIndex
+
+                            val targetAlpha = if (isActive) 1.0f else if (isPast) 0.50f else 0.32f
+                            val animatedAlpha by animateFloatAsState(
+                                targetValue = targetAlpha,
+                                animationSpec = tween(durationMillis = 220),
+                                label = "lineAlpha"
+                            )
+
+                            Text(
+                                text = line.text,
+                                style = if (isActive) {
+                                    MaterialTheme.typography.headlineSmall
+                                } else {
+                                    MaterialTheme.typography.titleMedium
+                                },
+                                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = SpatialFrostWhite,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp)
+                                    .alpha(animatedAlpha)
+                                    .clickable { onSeek(line.timeMs) }
+                            )
+                        }
+                    }
+                }
+
+                lyricsResult?.plainLyrics?.isNotBlank() == true -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 24.dp, vertical = 22.dp)
+                    ) {
+                        Text(
+                            text = lyricsResult!!.plainLyrics!!,
+                            style = MaterialTheme.typography.bodyLarge,
+                            lineHeight = 28.sp,
+                            color = SpatialTextPrimary.copy(alpha = 0.90f),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                else -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = null,
+                            tint = SpatialTextSecondary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Letras no disponibles",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = SpatialTextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "No se encontraron letras registradas para \"${song.title}\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SpatialTextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        SpatialPillChip(
+                            label = "Reintentar",
+                            icon = Icons.Rounded.Refresh,
+                            selected = false,
+                            onClick = { retryTrigger++ }
+                        )
                     }
                 }
             }
         }
     }
 }
-

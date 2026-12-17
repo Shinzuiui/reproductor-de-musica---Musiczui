@@ -72,5 +72,19 @@ data class Playlist(
     val songs: List<Song> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
     val sourceUrl: String? = null,
-    val lastSyncedAt: Long? = null
+    val lastSyncedAt: Long? = null,
+    val isDownloadedOffline: Boolean = false
+)
+
+@Immutable
+data class PlaylistDownloadState(
+    val activePlaylistId: String? = null,
+    val activePlaylistName: String = "",
+    val queuedPlaylistIds: Set<String> = emptySet(),
+    val currentTrackTitle: String = "",
+    val completedTracks: Int = 0,
+    val totalTracks: Int = 0,
+    val currentTrackProgress: Float = 0f,
+    val failedTracks: Int = 0,
+    val offlineVersion: Int = 0
 )

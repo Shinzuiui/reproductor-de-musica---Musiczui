@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeSearchResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -35,6 +36,84 @@ data class LastPlayedTrack(
 )
 
 class SettingsDataStore(private val context: Context) {
+
+    private val uiPrefs by lazy {
+        context.applicationContext.getSharedPreferences("user_ui_state", Context.MODE_PRIVATE)
+    }
+
+    fun getSavedTabSync(): Int = uiPrefs.getInt("last_selected_tab", 0).coerceIn(0, 3)
+
+    fun saveSelectedTabSync(tabIndex: Int) {
+        uiPrefs.edit().putInt("last_selected_tab", tabIndex.coerceIn(0, 3)).apply()
+    }
+
+    fun getSavedThemeIdSync(): String = uiPrefs.getString("spatial_theme_id", "DYNAMIC_ARTWORK") ?: "DYNAMIC_ARTWORK"
+
+    fun saveThemeIdSync(themeId: String) {
+        uiPrefs.edit().putString("spatial_theme_id", themeId).apply()
+    }
+
+    fun getSavedWaveformZoomLevelSync(): Float {
+        return if (uiPrefs.contains("waveform_zoom_level")) {
+            uiPrefs.getFloat("waveform_zoom_level", 1f).coerceIn(0f, 1f)
+        } else {
+            if (uiPrefs.getBoolean("waveform_zoom_mode", true)) 1f else 0f
+        }
+    }
+
+    fun saveWaveformZoomLevelSync(zoomLevel: Float) {
+        uiPrefs.edit().putFloat("waveform_zoom_level", zoomLevel.coerceIn(0f, 1f)).apply()
+    }
+
+    fun getSavedPlayerSheetOpenSync(): Boolean = uiPrefs.getBoolean("was_player_sheet_open", false)
+
+    fun savePlayerSheetOpenSync(isOpen: Boolean) {
+        uiPrefs.edit().putBoolean("was_player_sheet_open", isOpen).apply()
+    }
+
+    fun getSavedYtQuerySync(): String = uiPrefs.getString("last_yt_query", "") ?: ""
+
+    fun getSavedYtResultsSync(): List<YouTubeSearchResult> {
+        val raw = uiPrefs.getString("last_yt_results_json", "") ?: ""
+        return parseYouTubeResultsJson(raw)
+    }
+
+    fun getSavedYtArtistSync(): YouTubeArtistResult? {
+        val raw = uiPrefs.getString("last_yt_artist_json", null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            val name = obj.optString("name", "")
+            val url = obj.optString("url", "")
+            if (name.isBlank() || url.isBlank()) null
+            else YouTubeArtistResult(
+                name = name,
+                url = url,
+                thumbnailUrl = obj.optNullableString("thumbnailUrl")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveYouTubeSearchStateSync(
+        query: String,
+        artist: YouTubeArtistResult?,
+        results: List<YouTubeSearchResult>
+    ) {
+        val artistJson = artist?.let { a ->
+            JSONObject().apply {
+                put("name", a.name)
+                put("url", a.url)
+                put("thumbnailUrl", a.thumbnailUrl ?: "")
+            }.toString()
+        }
+        val trimmedResults = results.take(25)
+        uiPrefs.edit().apply {
+            putString("last_yt_query", query)
+            if (artistJson != null) putString("last_yt_artist_json", artistJson) else remove("last_yt_artist_json")
+            putString("last_yt_results_json", youTubeResultsToJsonArray(trimmedResults).toString())
+        }.apply()
+    }
 
     companion object {
         // DSP Keys
@@ -257,7 +336,8 @@ class SettingsDataStore(private val context: Context) {
                                 pObj.optLong("lastSyncedAt", 0L).takeIf { it > 0L }
                             } else {
                                 null
-                            }
+                            },
+                            isDownloadedOffline = pObj.optBoolean("isDownloadedOffline", false)
                         )
                     )
                 }
@@ -384,6 +464,7 @@ class SettingsDataStore(private val context: Context) {
                     if (p.lastSyncedAt != null) {
                         put("lastSyncedAt", p.lastSyncedAt)
                     }
+                    put("isDownloadedOffline", p.isDownloadedOffline)
                 }
                 pArray.put(pObj)
             }

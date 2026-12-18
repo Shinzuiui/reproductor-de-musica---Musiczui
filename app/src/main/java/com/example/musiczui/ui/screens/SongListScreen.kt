@@ -44,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -165,23 +166,37 @@ fun SongListScreen(
     var trackHeightPx by remember { mutableFloatStateOf(1f) }
 
     val totalItems = filteredSongs.size
-    val currentScrollFraction = if (isDraggingScrollbar) {
-        dragFraction
-    } else if (totalItems > 1) {
-        (listState.firstVisibleItemIndex.toFloat() / (totalItems - 1).toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
+    val currentScrollFraction by remember(totalItems, listState) {
+        derivedStateOf {
+            when {
+                isDraggingScrollbar -> dragFraction
+                totalItems > 1 -> (listState.firstVisibleItemIndex.toFloat() / (totalItems - 1).toFloat()).coerceIn(0f, 1f)
+                else -> 0f
+            }
+        }
     }
 
-    val currentBubbleChar = remember(currentScrollFraction, filteredSongs, selectedSort) {
-        if (filteredSongs.isEmpty()) ""
-        else {
-            val idx = (currentScrollFraction * (filteredSongs.size - 1)).roundToInt()
-                .coerceIn(0, filteredSongs.lastIndex)
-            val targetSong = filteredSongs[idx]
-            val referenceText = if (selectedSort == SortOrder.ARTIST) targetSong.artist else targetSong.title
-            val firstChar = referenceText.trim().firstOrNull()?.uppercaseChar() ?: '#'
-            if (firstChar.isLetter()) firstChar.toString() else "#"
+    val currentBubbleChar by remember(filteredSongs, selectedSort) {
+        derivedStateOf {
+            if (filteredSongs.isEmpty()) ""
+            else {
+                val idx = (currentScrollFraction * (filteredSongs.size - 1)).roundToInt()
+                    .coerceIn(0, filteredSongs.lastIndex)
+                val targetSong = filteredSongs[idx]
+                val referenceText = if (selectedSort == SortOrder.ARTIST) targetSong.artist else targetSong.title
+                val firstChar = referenceText.trim().firstOrNull()?.uppercaseChar() ?: '#'
+                if (firstChar.isLetter()) firstChar.toString() else "#"
+            }
+        }
+    }
+
+    val songItemKeys = remember(filteredSongs) {
+        val seen = HashMap<String, Int>(filteredSongs.size)
+        filteredSongs.map { song ->
+            val base = "${song.id}_${song.uri}"
+            val occ = seen[base] ?: 0
+            seen[base] = occ + 1
+            if (occ == 0) base else "${base}_$occ"
         }
     }
 
@@ -389,7 +404,7 @@ fun SongListScreen(
                     ) {
                         itemsIndexed(
                             items = filteredSongs,
-                            key = { index, song -> "${song.id}_$index" }
+                            key = { index, _ -> songItemKeys[index] }
                         ) { _, song ->
                             val isCurrentlyPlaying = song.id == currentPlayingSongId
 

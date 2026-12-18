@@ -290,7 +290,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        fun initAudioEffects(audioSessionId: Int) {
+        fun initAudioEffects(audioSessionId: Int, context: Context) {
             if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
             try {
                 equalizer?.release()
@@ -298,13 +298,30 @@ class PlaybackService : MediaSessionService() {
                 bassBoost?.release()
                 bassBoost = null
 
-                // Se inicializan desactivados para evitar que AudioFlinger cargue librerías de efectos pesadas
-                // que degradan o entrecortan el audio al abrir la cámara. Se activan solo si el usuario los habilita.
+                val eqPrefs = context.applicationContext.getSharedPreferences("user_eq_sync", Context.MODE_PRIVATE)
+                val savedEnabled = eqPrefs.getBoolean("eq_enabled", false)
+                val savedBandsRaw = eqPrefs.getString("eq_bands", "") ?: ""
+                val savedBands = if (savedBandsRaw.isNotBlank()) {
+                    savedBandsRaw.split(",").mapNotNull { it.toIntOrNull() }
+                } else {
+                    emptyList()
+                }
+                val savedBass = eqPrefs.getFloat("bass_boost", 0f).coerceIn(0f, 1f)
+
+                // Por defecto desactivados para evitar carga innecesaria de AudioFlinger;
+                // si el usuario tenía el EQ activado, reaplica bandas y BassBoost al recrearse el audioSessionId.
                 equalizer = Equalizer(0, audioSessionId).apply {
-                    enabled = false
+                    val numBands = numberOfBands.toInt()
+                    if (savedBands.size == numBands) {
+                        for (i in 0 until numBands) {
+                            setBandLevel(i.toShort(), savedBands[i].toShort())
+                        }
+                    }
+                    enabled = savedEnabled
                 }
                 bassBoost = BassBoost(0, audioSessionId).apply {
-                    enabled = false
+                    setStrength((savedBass * 1000f).toInt().coerceIn(0, 1000).toShort())
+                    enabled = savedEnabled && savedBass > 0f
                 }
             } catch (e: Exception) {
                 Log.e("Musiczui", "Fallo al inicializar AudioEffects nativos", e)
@@ -584,7 +601,7 @@ class PlaybackService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                initAudioEffects(audioSessionId)
+                initAudioEffects(audioSessionId, applicationContext)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -707,7 +724,7 @@ class PlaybackService : MediaSessionService() {
         })
 
         if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
-            initAudioEffects(player.audioSessionId)
+            initAudioEffects(player.audioSessionId, applicationContext)
         }
 
         // Configurar proveedor de notificación foreground ANTES de crear la MediaSession

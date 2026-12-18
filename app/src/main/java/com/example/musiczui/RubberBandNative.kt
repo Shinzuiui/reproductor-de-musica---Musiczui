@@ -18,6 +18,15 @@ object RubberBandNative {
     external fun retrieveDirect(handle: Long, buffer: ByteBuffer, maxFrames: Int): Int
     external fun retrieveDirectFloat(handle: Long, buffer: ByteBuffer, maxFrames: Int): Int
     external fun reset(handle: Long)
-    external fun setReverbParams(roomSize: Float, damp: Float, wet: Float)
+    external fun transitionToBypass(handle: Long)
+    external fun finishStream(handle: Long)
+    external fun processReverbOnlyDirect(
+        handle: Long,
+        inBuffer: ByteBuffer,
+        inPositionBytes: Int,
+        outBuffer: ByteBuffer,
+        numFrames: Int
+    )
+    external fun setReverbParams(handle: Long, roomSize: Float, damp: Float, wet: Float)
     external fun setFormantPreserved(handle: Long, preserved: Boolean)
 }

@@ -31,6 +31,7 @@ import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.theme.SpatialThemeMode
+import com.example.musiczui.util.isSameTrackAs
 import com.example.musiczui.util.toMediaItem
 import com.example.musiczui.util.toSong
 import com.example.musiczui.data.SettingsDataStore
@@ -78,6 +79,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private var sleepTimerJob: Job? = null
     private var persistQueueJob: Job? = null
+    private var syncSpeedJob: Job? = null
+    private var persistDspJob: Job? = null
+    private var persistPlaylistsJob: Job? = null
     private var refreshCacheJob: Job? = null
     private var hasSyncedFromLiveController = false
 
@@ -288,6 +292,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (!stopForSleepTimer && pendingYouTubeQueue.isNotEmpty() && remainingInPlayer < 2) {
                     prefetchNextYouTubeTrack()
                 }
+                syncControllerRepeatMode(controller)
                 persistQueue()
             }
 
@@ -301,7 +306,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (resolvedSong != null) {
                 currentSong = resolvedSong
-                isCurrentSongFavorite = favoriteSongs.any { it.id == resolvedSong.id }
+                isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(resolvedSong) }
                 clearLoop()
                 if (!stopForSleepTimer) {
                     resolvedSong.sourceUrl?.let { url ->
@@ -385,15 +390,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             isShuffleEnabled = savedShuffle
             repeatMode = savedRepeat
             mediaController?.let { controller ->
-                if (pendingYouTubeQueue.isEmpty()) {
-                    controller.repeatMode = savedRepeat
-                }
+                syncControllerRepeatMode(controller)
             }
         }
     }
 
+    private fun syncControllerRepeatMode(controller: MediaController? = mediaController) {
+        val active = controller ?: return
+        active.repeatMode = if (pendingYouTubeQueue.isNotEmpty()) {
+            if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        } else {
+            repeatMode
+        }
+    }
+
     private fun persistDspSettings() {
-        viewModelScope.launch {
+        persistDspJob?.cancel()
+        persistDspJob = viewModelScope.launch {
+            delay(250L)
             settingsDataStore.saveDspSettings(
                 speed = speed,
                 pitch = pitchSemiTones,
@@ -446,7 +460,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         queueList.addAll(activeQueue)
 
         currentSong = queueList.getOrNull(currentQueueIndex) ?: controller.currentMediaItem?.toSong()
-        isCurrentSongFavorite = currentSong?.let { song -> favoriteSongs.any { it.id == song.id } } ?: false
+        isCurrentSongFavorite = currentSong?.let { song -> favoriteSongs.any { it.isSameTrackAs(song) } } ?: false
     }
 
     private fun connectMediaController() {
@@ -461,9 +475,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         val controller = future.get()
                         mediaController = controller
                         controller.shuffleModeEnabled = false
-                        if (pendingYouTubeQueue.isEmpty()) {
-                            controller.repeatMode = repeatMode
-                        }
+                        syncControllerRepeatMode(controller)
                         controller.addListener(playerListener)
                         applyCurrentDspToHardware()
                         if (controller.mediaItemCount > 0) {
@@ -506,7 +518,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     val currentSec = currentPosition / 5000L
                     if (currentSec != lastSavedTickerSec) {
                         lastSavedTickerSec = currentSec
-                        settingsDataStore.updateLastPosition(currentPosition)
+                        currentSong?.id?.let { songId ->
+                            settingsDataStore.updateLastPosition(songId, currentPosition)
+                        }
                     }
 
                     if (isLoopActive && loopA != null && loopB != null && loopB!! > loopA!!) {
@@ -529,7 +543,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 favoriteSongs.clear()
                 favoriteSongs.addAll(list)
                 currentSong?.let { current ->
-                    isCurrentSongFavorite = list.any { it.id == current.id }
+                    isCurrentSongFavorite = list.any { it.isSameTrackAs(current) }
                 }
             }
         }
@@ -560,7 +574,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 pendingYouTubeQueue.addAll(savedPendingYt)
 
                 currentSong?.let { song ->
-                    isCurrentSongFavorite = favoriteSongs.any { it.id == song.id }
+                    isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(song) }
                 }
             } else if (lastTrack != null) {
                 val restoredSong = Song(
@@ -575,7 +589,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 currentPosition = lastTrack.positionMs
                 queueList.clear()
                 queueList.add(restoredSong)
-                isCurrentSongFavorite = favoriteSongs.any { it.id == restoredSong.id }
+                isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(restoredSong) }
             }
 
             // Precarga en ExoPlayer si el MediaController ya conectó
@@ -716,7 +730,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun buildShuffledQueue(anchorSong: Song, source: List<Song>): List<Song> {
         val remaining = source.toMutableList()
         val anchorIdx = remaining.indexOfFirst { it.id == anchorSong.id && it.uri == anchorSong.uri }
-            .let { if (it >= 0) it else remaining.indexOfFirst { s -> s.id == anchorSong.id } }
+            .let { if (it >= 0) it else remaining.indexOfFirst { s -> s.isSameTrackAs(anchorSong) } }
         val head = if (anchorIdx >= 0) remaining.removeAt(anchorIdx) else anchorSong
         remaining.shuffle()
         return listOf(head) + remaining
@@ -821,11 +835,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         mediaController?.let { controller ->
             val mediaItems = effectiveQueue.map { it.toMediaItem() }
             controller.shuffleModeEnabled = false
-            controller.repeatMode = if (!clearPendingYouTube && pendingYouTubeQueue.isNotEmpty() && repeatMode != Player.REPEAT_MODE_ONE) {
-                Player.REPEAT_MODE_OFF
-            } else {
-                repeatMode
-            }
+            syncControllerRepeatMode(controller)
 
             controller.setMediaItems(mediaItems, startIndex, 0L)
             if (abs(controller.playbackParameters.speed - speed) > 0.001f) {
@@ -848,7 +858,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 positionMs = 0L
             )
         }
-        isCurrentSongFavorite = favoriteSongs.any { it.id == selectedSong.id }
+        isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(selectedSong) }
 
         selectedSong.sourceUrl?.let { url ->
             recordRecentYouTubeSong(
@@ -887,11 +897,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         mediaController?.let { controller ->
                             controller.addMediaItem(song.toMediaItem())
                             queueList.add(song)
+                            syncControllerRepeatMode(controller)
                             persistQueue()
                         }
                     }.onFailure { err ->
                         if (activeEpoch == queueEpoch) {
                             shouldTryNext = handlePrefetchFailure(nextTrack.title, err)
+                            syncControllerRepeatMode()
                         }
                     }
                 } catch (e: CancellationException) {
@@ -900,6 +912,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     if (activeEpoch == queueEpoch) {
                         Log.w("Musiczui", "Fallo al pre-cargar siguiente pista: ${t.message}")
                         shouldTryNext = handlePrefetchFailure(nextTrack.title, t)
+                        syncControllerRepeatMode()
                     }
                 } finally {
                     if (activeEpoch == queueEpoch) {
@@ -950,7 +963,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val hasCached = PlaybackService.hasAnyCachedData(context, targetTrack.url)
             if (hasCached && !YouTubeHelper.isNetworkAvailable(context)) {
                 val cachedSong = Song(
-                    id = targetTrack.url.hashCode().toLong(),
+                    id = YouTubeHelper.buildStableSongId(targetTrack.url),
                     title = targetTrack.title,
                     artist = targetTrack.uploader,
                     uri = Uri.parse(targetTrack.url),
@@ -965,6 +978,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     controller.play()
                     currentQueueIndex = insertIndex
                     currentSong = cachedSong
+                    syncControllerRepeatMode(controller)
                     persistQueue()
                 }
                 return
@@ -987,12 +1001,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             controller.play()
                             currentQueueIndex = insertIndex
                             currentSong = song
+                            syncControllerRepeatMode(controller)
                             persistQueue()
                         }
                         prefetchNextYouTubeTrack()
                     }.onFailure { err ->
                         if (activeEpoch == queueEpoch) {
                             shouldSkipToNext = handlePendingTrackFailure(targetTrack.title, err, autoAdvanceSkipLimit)
+                            syncControllerRepeatMode()
                         }
                     }
                 } catch (e: CancellationException) {
@@ -1000,6 +1016,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 } catch (t: Throwable) {
                     if (activeEpoch == queueEpoch) {
                         shouldSkipToNext = handlePendingTrackFailure(targetTrack.title, t, autoAdvanceSkipLimit)
+                        syncControllerRepeatMode()
                     }
                 } finally {
                     if (activeEpoch == queueEpoch) {
@@ -1246,7 +1263,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun updateYtQuery(newQuery: String) {
         ytQuery = newQuery
         if (ytSearchError != null) ytSearchError = null
-        settingsDataStore.saveYouTubeSearchStateSync(newQuery, ytFoundArtist, ytSearchResults)
+        settingsDataStore.saveYtQueryOnlySync(newQuery)
     }
 
     fun dismissYtSearchError() {
@@ -1558,7 +1575,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     .coerceIn(0, queueList.lastIndex)
                 val activeSong = queueList[curIdx]
                 val restoredIdx = unshuffledQueue.indexOfFirst { it.id == activeSong.id && it.uri == activeSong.uri }
-                    .let { if (it >= 0) it else unshuffledQueue.indexOfFirst { s -> s.id == activeSong.id } }
+                    .let { if (it >= 0) it else unshuffledQueue.indexOfFirst { s -> s.isSameTrackAs(activeSong) } }
 
                 if (restoredIdx >= 0) {
                     val restoredQueue = unshuffledQueue.toList()
@@ -1584,30 +1601,35 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         repeatMode = newMode
         viewModelScope.launch { settingsDataStore.saveRepeatMode(newMode) }
 
-        mediaController?.let { controller ->
-            if (pendingYouTubeQueue.isNotEmpty()) {
-                controller.repeatMode = if (newMode == Player.REPEAT_MODE_ONE) {
-                    Player.REPEAT_MODE_ONE
-                } else {
-                    Player.REPEAT_MODE_OFF
-                }
-            } else {
-                controller.repeatMode = newMode
-            }
-        }
+        syncControllerRepeatMode()
     }
 
     // --- ACCIONES DSP ---
 
-    private fun syncPlaybackSpeedToAudioEngine(targetSpeed: Float) {
+    private fun syncPlaybackSpeedToAudioEngine(
+        targetSpeed: Float,
+        immediateControllerSync: Boolean = false
+    ) {
         val clamped = targetSpeed.coerceIn(0.25f, 4.0f)
-        val controller = mediaController
-        if (controller != null) {
-            if (abs(controller.playbackParameters.speed - clamped) > 0.001f) {
-                controller.setPlaybackSpeed(clamped)
-            }
+        // Aplica el tempo directo en RubberBand junto al pitch para cambios instantáneos y sin pausas
+        PlaybackService.rubberBandProcessor?.setTempo(clamped)
+        val controller = mediaController ?: return
+        syncSpeedJob?.cancel()
+        if (abs(controller.playbackParameters.speed - clamped) <= 0.001f) {
+            return
+        }
+        if (immediateControllerSync) {
+            controller.setPlaybackSpeed(clamped)
         } else {
-            PlaybackService.rubberBandProcessor?.setTempo(clamped)
+            syncSpeedJob = viewModelScope.launch {
+                delay(90L)
+                mediaController?.let { live ->
+                    val latest = speed.coerceIn(0.25f, 4.0f)
+                    if (abs(live.playbackParameters.speed - latest) > 0.001f) {
+                        live.setPlaybackSpeed(latest)
+                    }
+                }
+            }
         }
     }
 
@@ -1618,7 +1640,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             dsp.setTransientMode(transientMode)
             dsp.updateReverb(0.65f, 0.25f, reverbWet)
         }
-        syncPlaybackSpeedToAudioEngine(speed)
+        syncPlaybackSpeedToAudioEngine(speed, immediateControllerSync = true)
         PlaybackService.preAmpProcessor?.setGain(preAmpGainDb)
     }
 
@@ -1669,7 +1691,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         pitchSemiTones = newPitch
         reverbWet = newReverb
         isVinylLinked = false
-        syncPlaybackSpeedToAudioEngine(newSpeed)
+        syncPlaybackSpeedToAudioEngine(newSpeed, immediateControllerSync = true)
         PlaybackService.rubberBandProcessor?.setPitchSemiTones(newPitch)
         PlaybackService.rubberBandProcessor?.updateReverb(0.65f, 0.25f, newReverb)
         persistDspSettings()
@@ -1753,14 +1775,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleFavorite(song: Song) {
         viewModelScope.launch {
-            val exists = favoriteSongs.any { it.id == song.id }
+            val exists = favoriteSongs.any { it.isSameTrackAs(song) }
             val updatedList = if (exists) {
-                favoriteSongs.filter { it.id != song.id }
+                favoriteSongs.filterNot { it.isSameTrackAs(song) }
             } else {
                 favoriteSongs + song
             }
             settingsDataStore.saveFavorites(updatedList)
-            if (currentSong?.id == song.id) {
+            if (currentSong?.let { it.isSameTrackAs(song) } == true) {
                 isCurrentSongFavorite = !exists
             }
             Toast.makeText(
@@ -1889,9 +1911,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (clean.isBlank()) return
         val newPlaylist = Playlist(name = clean)
         playlists.add(0, newPlaylist)
-        viewModelScope.launch {
-            settingsDataStore.savePlaylists(playlists.toList())
-        }
+        persistPlaylistsSnapshot()
         Toast.makeText(context, "Playlist \"$clean\" creada", Toast.LENGTH_SHORT).show()
     }
 
@@ -1900,9 +1920,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (clean.isBlank()) return
         val newPlaylist = Playlist(name = clean, songs = listOf(song))
         playlists.add(0, newPlaylist)
-        viewModelScope.launch {
-            settingsDataStore.savePlaylists(playlists.toList())
-        }
+        persistPlaylistsSnapshot()
         Toast.makeText(context, "Playlist \"$clean\" creada y canción agregada", Toast.LENGTH_SHORT).show()
     }
 
@@ -1912,9 +1930,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val idx = playlists.indexOfFirst { it.id == id }
         if (idx != -1) {
             playlists[idx] = playlists[idx].copy(name = clean)
-            viewModelScope.launch {
-                settingsDataStore.savePlaylists(playlists.toList())
-            }
+            persistPlaylistsSnapshot()
             Toast.makeText(context, "Playlist renombrada", Toast.LENGTH_SHORT).show()
         }
     }
@@ -1923,10 +1939,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val removedHadOffline = playlists.firstOrNull { it.id == id }?.isDownloadedOffline == true
         OfflineDownloadManager.cancelPlaylistDownload(id)
         playlists.removeAll { it.id == id }
-        val snapshot = playlists.toList()
-        viewModelScope.launch {
-            settingsDataStore.savePlaylists(snapshot)
-        }
+        persistPlaylistsSnapshot()
         if (removedHadOffline) {
             val keepKeys = collectActiveOfflineKeys()
             OfflineDownloadManager.pruneAfterWait(context, { keepKeys }) {
@@ -1940,13 +1953,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val idx = playlists.indexOfFirst { it.id == playlistId }
         if (idx != -1) {
             val current = playlists[idx]
-            if (current.songs.none { it.id == song.id }) {
+            if (current.songs.none { it.isSameTrackAs(song) }) {
                 val updated = current.copy(songs = listOf(song) + current.songs)
                 playlists[idx] = updated
-                val snapshot = playlists.toList()
-                viewModelScope.launch {
-                    settingsDataStore.savePlaylists(snapshot)
-                }
+                persistPlaylistsSnapshot()
                 Toast.makeText(context, "Agregada a \"${current.name}\"", Toast.LENGTH_SHORT).show()
                 if (updated.isDownloadedOffline && !song.sourceUrl.isNullOrBlank()) {
                     startPlaylistDownloadInternal(updated, autoSilent = true)
@@ -1957,6 +1967,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun persistPlaylistsSnapshot(debounceMs: Long = 0L) {
+        persistPlaylistsJob?.cancel()
+        val snapshot = playlists.toList()
+        persistPlaylistsJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            settingsDataStore.savePlaylists(snapshot)
+        }
+    }
+
     fun removeSongFromPlaylist(playlistId: String, songId: Long) {
         val idx = playlists.indexOfFirst { it.id == playlistId }
         if (idx != -1) {
@@ -1964,10 +1983,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val removedSong = current.songs.firstOrNull { it.id == songId }
             val updated = current.copy(songs = current.songs.filter { it.id != songId })
             playlists[idx] = updated
-            val snapshot = playlists.toList()
-            viewModelScope.launch {
-                settingsDataStore.savePlaylists(snapshot)
-            }
+            persistPlaylistsSnapshot()
             if (current.isDownloadedOffline && !removedSong?.sourceUrl.isNullOrBlank()) {
                 val keepKeys = collectActiveOfflineKeys()
                 OfflineDownloadManager.pruneAfterWait(context, { keepKeys }) {
@@ -1975,6 +1991,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    fun movePlaylistSong(playlistId: String, fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
+        val idx = playlists.indexOfFirst { it.id == playlistId }
+        if (idx == -1) return
+        val current = playlists[idx]
+        if (fromIndex !in current.songs.indices || toIndex !in current.songs.indices) return
+
+        val reordered = current.songs.toMutableList()
+        val moved = reordered.removeAt(fromIndex)
+        reordered.add(toIndex, moved)
+        playlists[idx] = current.copy(songs = reordered)
+        persistPlaylistsSnapshot(debounceMs = 300L)
     }
 
     // --- DESCARGAS PROTEGIDAS DE PLAYLISTS (OPCIÓN A) ---
@@ -2041,8 +2071,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val idx = playlists.indexOfFirst { it.id == playlistId }
         if (idx != -1 && playlists[idx].isDownloadedOffline) {
             playlists[idx] = playlists[idx].copy(isDownloadedOffline = false)
-            val snapshot = playlists.toList()
-            viewModelScope.launch { settingsDataStore.savePlaylists(snapshot) }
+            persistPlaylistsSnapshot()
         }
         val keepKeys = collectActiveOfflineKeys()
         OfflineDownloadManager.pruneAfterWait(context, { keepKeys }) {
@@ -2180,10 +2209,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     val newSongs = ytPlaylist.tracks.mapNotNull { track ->
                         val vid = YouTubeHelper.extractVideoId(track.url)
                         val dedupKey = vid ?: track.url
-                        val songId = track.url.hashCode().toLong()
+                        val songId = YouTubeHelper.buildStableSongId(track.url)
+                        val legacyHashId = track.url.hashCode().toLong()
                         val alreadyExists = (vid != null && vid in existingVideoIds) ||
                             track.url in existingUrls ||
-                            songId in existingIds
+                            songId in existingIds ||
+                            legacyHashId in existingIds
                         if (alreadyExists || !seenNewKeys.add(dedupKey)) {
                             null
                         } else {

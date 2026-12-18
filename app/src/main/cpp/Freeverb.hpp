@@ -22,6 +22,7 @@ public:
 
     void clear() {
         std::fill(buffer.begin(), buffer.end(), 0.0f);
+        bufIdx = 0;
         filterStore = 0.0f;
     }
 
@@ -50,6 +51,7 @@ public:
 
     void clear() {
         std::fill(buffer.begin(), buffer.end(), 0.0f);
+        bufIdx = 0;
     }
 
     inline float process(float input) {
@@ -75,18 +77,24 @@ class Freeverb {
 
 public:
     Freeverb() {
+        setSampleRate(44100);
+    }
+
+    void setSampleRate(int sampleRate) {
+        const int clampedRate = std::max(8000, std::min(sampleRate, 384000));
+        const double scale = static_cast<double>(clampedRate) / 44100.0;
         const int combTuningsL[] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617};
         const int combTuningsR[] = {1139, 1211, 1300, 1379, 1445, 1514, 1580, 1640};
         const int allpassTuningsL[] = {556, 441, 341, 225};
         const int allpassTuningsR[] = {579, 464, 364, 248};
 
         for (int i = 0; i < numCombs; ++i) {
-            combL[i].setSize(combTuningsL[i]);
-            combR[i].setSize(combTuningsR[i]);
+            combL[i].setSize(std::max(1, static_cast<int>(combTuningsL[i] * scale + 0.5)));
+            combR[i].setSize(std::max(1, static_cast<int>(combTuningsR[i] * scale + 0.5)));
         }
         for (int i = 0; i < numAllpasses; ++i) {
-            allpassL[i].setSize(allpassTuningsL[i]);
-            allpassR[i].setSize(allpassTuningsR[i]);
+            allpassL[i].setSize(std::max(1, static_cast<int>(allpassTuningsL[i] * scale + 0.5)));
+            allpassR[i].setSize(std::max(1, static_cast<int>(allpassTuningsR[i] * scale + 0.5)));
             allpassL[i].setFeedback(0.5f);
             allpassR[i].setFeedback(0.5f);
         }

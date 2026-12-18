@@ -41,13 +41,20 @@ fun Song.toMediaItem(): MediaItem {
 }
 
 fun YouTubeSearchResult.toSong(): Song = Song(
-    id = url.hashCode().toLong(),
+    id = YouTubeHelper.buildStableSongId(url),
     title = title,
     artist = uploader,
     uri = Uri.parse(url),
     albumArtUri = thumbnailUrl?.let { Uri.parse(it) },
     sourceUrl = url
 )
+
+fun Song.isSameTrackAs(other: Song): Boolean {
+    if (id == other.id) return true
+    val k1 = YouTubeHelper.buildCacheKey(sourceUrl)
+    val k2 = YouTubeHelper.buildCacheKey(other.sourceUrl)
+    return k1 != null && k1 == k2
+}
 
 fun MediaItem.toSong(): Song {
     val extras = mediaMetadata.extras
@@ -57,7 +64,7 @@ fun MediaItem.toSong(): Song {
         ?: sourceUrl?.let { Uri.parse(it) }
         ?: Uri.EMPTY
     val resolvedId = mediaId.toLongOrNull()
-        ?: (sourceUrl ?: resolvedUri.toString()).hashCode().toLong()
+        ?: YouTubeHelper.buildStableSongId(sourceUrl ?: resolvedUri.toString())
 
     return Song(
         id = resolvedId,

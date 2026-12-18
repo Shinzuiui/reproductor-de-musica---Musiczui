@@ -2,9 +2,13 @@ package com.example.musiczui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -45,6 +49,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -95,6 +100,8 @@ import com.example.musiczui.ui.theme.SpatialWaveformConfig
 import com.example.musiczui.ui.theme.resolveSpatialStyle
 import com.example.musiczui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -145,6 +152,39 @@ fun MainAppHost() {
         }
     }
 
+    val mediaObserverScope = rememberCoroutineScope()
+    DisposableEffect(isPermissionGranted, context) {
+        if (!isPermissionGranted) {
+            return@DisposableEffect onDispose {}
+        }
+        var reloadJob: Job? = null
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reloadJob?.cancel()
+                reloadJob = mediaObserverScope.launch {
+                    delay(600L)
+                    songList = withContext(Dispatchers.IO) {
+                        getLocalSongs(context)
+                    }
+                }
+            }
+        }
+        val mediaUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+        try {
+            context.contentResolver.registerContentObserver(mediaUri, true, observer)
+        } catch (_: Exception) {}
+        onDispose {
+            reloadJob?.cancel()
+            try {
+                context.contentResolver.unregisterContentObserver(observer)
+            } catch (_: Exception) {}
+        }
+    }
+
     if (!isPermissionGranted) {
         AudioPermissionScreen(
             onPermissionGranted = { isPermissionGranted = true }
@@ -166,7 +206,8 @@ fun MusicPlayerContainer(
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
 
-    val selectedTab = viewModel.selectedTab
+    val rawTab = viewModel.selectedTab
+    val selectedTab = if (!YouTubeHelper.isYouTubeSupported && rawTab == 1) 0 else rawTab
     val showPlayerSheet = viewModel.isPlayerSheetOpen
     val selectedThemeMode = viewModel.selectedThemeMode
     val currentSong = viewModel.currentSong
@@ -195,12 +236,14 @@ fun MusicPlayerContainer(
     }
 
     val navItems = remember {
-        listOf(
-            SpatialNavItem(0, "Local", Icons.Rounded.LibraryMusic),
-            SpatialNavItem(1, "YouTube", Icons.Rounded.Explore),
-            SpatialNavItem(2, "Favoritos", Icons.Rounded.Favorite),
-            SpatialNavItem(3, "Playlists", Icons.AutoMirrored.Rounded.QueueMusic)
-        )
+        buildList {
+            add(SpatialNavItem(0, "Local", Icons.Rounded.LibraryMusic))
+            if (YouTubeHelper.isYouTubeSupported) {
+                add(SpatialNavItem(1, "YouTube", Icons.Rounded.Explore))
+            }
+            add(SpatialNavItem(2, "Favoritos", Icons.Rounded.Favorite))
+            add(SpatialNavItem(3, "Playlists", Icons.AutoMirrored.Rounded.QueueMusic))
+        }
     }
 
     val waveformZoomLevel = viewModel.waveformZoomLevel
@@ -320,7 +363,9 @@ private fun MainTabsHost(
     modifier: Modifier = Modifier
 ) {
     val visitedTabs = remember { BooleanArray(4) }
-    val normalizedTab = selectedTab.coerceIn(0, 3)
+    val normalizedTab = selectedTab.coerceIn(0, 3).let {
+        if (!YouTubeHelper.isYouTubeSupported && it == 1) 0 else it
+    }
     visitedTabs[normalizedTab] = true
 
     val openLocalSong: (Song, List<Song>) -> Unit = remember(viewModel) {
@@ -348,7 +393,8 @@ private fun MainTabsHost(
             key(tabIndex) {
                 CachedTabSlot(isSelected = isSelected) {
                     when (tabIndex) {
-                        1 -> YouTubeSearchTab(
+                        1 -> if (YouTubeHelper.isYouTubeSupported) {
+                            YouTubeSearchTab(
                             ytQuery = viewModel.ytQuery,
                             onYtQueryChange = viewModel::updateYtQuery,
                             isSearching = viewModel.ytIsSearching,
@@ -400,6 +446,7 @@ private fun MainTabsHost(
                             isTabVisible = isSelected,
                             bottomContentPadding = bottomReservedPadding
                         )
+                        }
 
                         3 -> PlaylistTabScreen(
                             playlists = viewModel.playlists,
@@ -412,6 +459,7 @@ private fun MainTabsHost(
                             onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
                             onDeletePlaylist = { viewModel.deletePlaylist(it) },
                             onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
+                            onMovePlaylistSong = viewModel::movePlaylistSong,
                             onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },
                             syncingPlaylistIds = viewModel.syncingPlaylistIds,
                             onSyncYouTubePlaylist = { id, url, silent, cb ->

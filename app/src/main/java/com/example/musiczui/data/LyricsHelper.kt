@@ -4,7 +4,6 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,7 +25,7 @@ data class LyricsResult(
 )
 
 object LyricsHelper {
-    private val client = OkHttpClient.Builder()
+    private val client = NetworkClient.sharedHttpClient.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
@@ -34,18 +33,20 @@ object LyricsHelper {
     private val cache = ConcurrentHashMap<String, LyricsResult>()
     private val notFoundKeys = ConcurrentHashMap.newKeySet<String>()
 
-    private val REGEX_PARENS_TAGS = Regex("""(?i)\(?(official\s*(music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\)?""")
-    private val REGEX_BRACKETS_TAGS = Regex("""(?i)\[?(official\s*(music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\]?""")
-    private val REGEX_FEAT = Regex("""(?i)\(?(ft\.|feat\.).*?\)""")
+    private val REGEX_PARENS_TAGS = Regex("""(?i)\((?:official\s*(?:music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\)""")
+    private val REGEX_BRACKETS_TAGS = Regex("""(?i)\[(?:official\s*(?:music\s*)?video|video\s*oficial|audio\s*oficial|lyric\s*video|visualizer|official\s*audio|remastered|remaster|hd|4k)\]""")
+    private val REGEX_STANDALONE_TAGS = Regex("""(?i)\b(?:official\s+(?:music\s+)?video|video\s+oficial|audio\s+oficial|lyric\s+video|official\s+audio)\b""")
+    private val REGEX_FEAT = Regex("""(?i)(?:\((?:ft\.|feat\.)[^)]*\)|\[(?:ft\.|feat\.)[^\]]*\])""")
     private val REGEX_WHITESPACE = Regex("""\s+""")
     private val REGEX_TOPIC = Regex("""(?i)\s*-\s*topic$""")
     private val REGEX_VEVO = Regex("""(?i)\s*vevo$""")
-    private val REGEX_LRC_LINE = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)""")
+    private val REGEX_LRC_TIMESTAMP = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]""")
 
     fun cleanTitle(raw: String): String {
         return raw
             .replace(REGEX_PARENS_TAGS, "")
             .replace(REGEX_BRACKETS_TAGS, "")
+            .replace(REGEX_STANDALONE_TAGS, "")
             .replace(REGEX_FEAT, "")
             .replace(REGEX_WHITESPACE, " ")
             .trim()
@@ -62,21 +63,24 @@ object LyricsHelper {
         val lines = mutableListOf<LyricLine>()
 
         lrcText.lines().forEach { rawLine ->
-            val match = REGEX_LRC_LINE.find(rawLine.trim())
-            if (match != null) {
-                val min = match.groupValues[1].toLongOrNull() ?: 0L
-                val sec = match.groupValues[2].toLongOrNull() ?: 0L
-                val fracStr = match.groupValues[3]
-                val fracMs = when (fracStr.length) {
-                    1 -> fracStr.toLong() * 100
-                    2 -> fracStr.toLong() * 10
-                    3 -> fracStr.toLong()
-                    else -> 0L
-                }
-                val totalMs = (min * 60 + sec) * 1000L + fracMs
-                val text = match.groupValues[4].trim()
+            val trimmed = rawLine.trim()
+            val matches = REGEX_LRC_TIMESTAMP.findAll(trimmed).toList()
+            if (matches.isNotEmpty()) {
+                val text = trimmed.substring(matches.last().range.last + 1).trim()
                 if (text.isNotEmpty()) {
-                    lines.add(LyricLine(totalMs, text))
+                    for (match in matches) {
+                        val min = match.groupValues[1].toLongOrNull() ?: 0L
+                        val sec = match.groupValues[2].toLongOrNull() ?: 0L
+                        val fracStr = match.groupValues[3]
+                        val fracMs = when (fracStr.length) {
+                            1 -> fracStr.toLong() * 100
+                            2 -> fracStr.toLong() * 10
+                            3 -> fracStr.toLong()
+                            else -> 0L
+                        }
+                        val totalMs = (min * 60 + sec) * 1000L + fracMs
+                        lines.add(LyricLine(totalMs, text))
+                    }
                 }
             }
         }
@@ -101,7 +105,8 @@ object LyricsHelper {
             return@withContext null
         }
 
-        var completedNetworkCheck = false
+        var getTerminalResponse = false
+        var searchTerminalResponse = false
         try {
             // 1. Intento directo con /api/get
             val encTitle = URLEncoder.encode(cTitle, StandardCharsets.UTF_8.toString())
@@ -117,7 +122,7 @@ object LyricsHelper {
                 .build()
 
             client.newCall(request).execute().use { response ->
-                completedNetworkCheck = true
+                getTerminalResponse = response.code in 200..299 || response.code == 404
                 if (response.isSuccessful) {
                     val body = response.body?.string() ?: ""
                     val json = JSONObject(body)
@@ -140,7 +145,7 @@ object LyricsHelper {
                 .build()
 
             client.newCall(searchReq).execute().use { searchResp ->
-                completedNetworkCheck = true
+                searchTerminalResponse = searchResp.code in 200..299 || searchResp.code == 404
                 if (searchResp.isSuccessful) {
                     val body = searchResp.body?.string() ?: ""
                     val arr = JSONArray(body)
@@ -157,11 +162,12 @@ object LyricsHelper {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            completedNetworkCheck = false
+            getTerminalResponse = false
+            searchTerminalResponse = false
             Log.w("Musiczui", "Fallo al buscar letras: ${t.message}")
         }
 
-        if (completedNetworkCheck) {
+        if (getTerminalResponse && searchTerminalResponse) {
             notFoundKeys.add(cacheKey)
         }
         null

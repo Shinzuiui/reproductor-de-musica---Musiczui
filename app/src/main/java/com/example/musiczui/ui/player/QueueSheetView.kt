@@ -1,6 +1,5 @@
 package com.example.musiczui.ui.player
 
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,32 +20,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.components.SpatialGlassSurface
+import com.example.musiczui.ui.components.SpatialReorderDragHandle
+import com.example.musiczui.ui.components.rememberSpatialDragReorderState
+import com.example.musiczui.ui.components.spatialReorderItemGraphics
 import com.example.musiczui.ui.theme.MonospaceNumbers
 import com.example.musiczui.ui.theme.SpatialFrostWhite
 import com.example.musiczui.ui.theme.SpatialGlassSurface
@@ -70,20 +63,36 @@ fun QueueSheetView(
     onRemoveItem: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = currentQueueIndex.coerceIn(0, (queueList.size - 1).coerceAtLeast(0))
     )
 
-    var draggingQueueIdx by remember { mutableStateOf<Int?>(null) }
-    var draggingQueueOffsetY by remember { mutableFloatStateOf(0f) }
-    var draggingPendingIdx by remember { mutableStateOf<Int?>(null) }
-    var draggingPendingOffsetY by remember { mutableFloatStateOf(0f) }
+    val readyReorderState = rememberSpatialDragReorderState(listState)
+    val pendingReorderState = rememberSpatialDragReorderState(listState)
 
-    val latestQueueSize by rememberUpdatedState(queueList.size)
-    val latestPendingSize by rememberUpdatedState(pendingYouTubeQueue.size)
-    val latestOnMoveQueue by rememberUpdatedState(onMoveQueueItem)
-    val latestOnMovePending by rememberUpdatedState(onMovePendingItem)
+
+
+    val readyItemKeys by remember {
+        derivedStateOf {
+            val counts = HashMap<Long, Int>(queueList.size)
+            queueList.map { song ->
+                val occ = counts[song.id] ?: 0
+                counts[song.id] = occ + 1
+                "ready_${song.id}_$occ"
+            }
+        }
+    }
+
+    val pendingItemKeys by remember {
+        derivedStateOf {
+            val counts = HashMap<String, Int>(pendingYouTubeQueue.size)
+            pendingYouTubeQueue.map { item ->
+                val occ = counts[item.url] ?: 0
+                counts[item.url] = occ + 1
+                "pending_${item.url}_$occ"
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxSize()
@@ -122,27 +131,17 @@ fun QueueSheetView(
         ) {
             itemsIndexed(
                 items = queueList,
-                key = { index, song ->
-                    val occ = queueList.subList(0, index).count { it.id == song.id }
-                    "ready_${song.id}_$occ"
-                }
+                key = { index, _ -> readyItemKeys.getOrElse(index) { "ready_fallback_$index" } }
             ) { index, itemSong ->
                 val isCurrent = index == currentQueueIndex
-                val isDragging = draggingQueueIdx == index
-                val liveIndex by rememberUpdatedState(index)
-                val stableKey = "ready_drag_${itemSong.id}_${queueList.subList(0, index).count { it.id == itemSong.id }}"
+                val isDragging = readyReorderState.draggingIndex == index
+                val stableKey = readyItemKeys.getOrElse(index) { "ready_fallback_$index" }
 
                 SpatialGlassSurface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.5.dp)
-                        .zIndex(if (isDragging) 1f else 0f)
-                        .graphicsLayer {
-                            translationY = if (isDragging) draggingQueueOffsetY else 0f
-                            val scale = if (isDragging) 1.02f else 1f
-                            scaleX = scale
-                            scaleY = scale
-                        },
+                        .spatialReorderItemGraphics(isDragging, readyReorderState.dragOffsetY),
                     shape = RoundedCornerShape(18.dp),
                     containerColor = when {
                         isDragging -> SpatialGlassSurfaceRaised.copy(alpha = 0.28f)
@@ -224,66 +223,14 @@ fun QueueSheetView(
                                 )
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .pointerInput(stableKey) {
-                                        detectVerticalDragGestures(
-                                            onDragStart = {
-                                                draggingQueueIdx = liveIndex
-                                                draggingQueueOffsetY = 0f
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            },
-                                            onVerticalDrag = { change, dragAmount ->
-                                                change.consume()
-                                                draggingQueueOffsetY += dragAmount
-                                                val cur = draggingQueueIdx ?: return@detectVerticalDragGestures
-                                                val curInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == cur }
-                                                    ?: return@detectVerticalDragGestures
-                                                val draggedCenter = curInfo.offset + draggingQueueOffsetY + curInfo.size / 2f
-
-                                                val nextInfo = if (cur + 1 < latestQueueSize) {
-                                                    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == cur + 1 }
-                                                } else null
-                                                val prevInfo = if (cur - 1 >= 0) {
-                                                    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == cur - 1 }
-                                                } else null
-
-                                                if (nextInfo != null && draggedCenter > nextInfo.offset + nextInfo.size / 2f) {
-                                                    latestOnMoveQueue(cur, cur + 1)
-                                                    draggingQueueIdx = cur + 1
-                                                    draggingQueueOffsetY -= (nextInfo.offset - curInfo.offset).toFloat()
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                } else if (prevInfo != null && draggedCenter < prevInfo.offset + prevInfo.size / 2f) {
-                                                    latestOnMoveQueue(cur, cur - 1)
-                                                    draggingQueueIdx = cur - 1
-                                                    draggingQueueOffsetY -= (prevInfo.offset - curInfo.offset).toFloat()
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                draggingQueueIdx = null
-                                                draggingQueueOffsetY = 0f
-                                            },
-                                            onDragCancel = {
-                                                draggingQueueIdx = null
-                                                draggingQueueOffsetY = 0f
-                                            }
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DragHandle,
-                                    contentDescription = "Arrastrar para reordenar",
-                                    tint = if (isDragging) {
-                                        SpatialFrostWhite.copy(alpha = 0.88f)
-                                    } else {
-                                        SpatialTextMuted.copy(alpha = 0.42f)
-                                    },
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            SpatialReorderDragHandle(
+                                state = readyReorderState,
+                                itemKey = stableKey,
+                                index = index,
+                                itemCount = queueList.size,
+                                handleSize = 34.dp,
+                                onMove = onMoveQueueItem
+                            )
                         }
                     }
                 }
@@ -301,26 +248,16 @@ fun QueueSheetView(
 
                 itemsIndexed(
                     items = pendingYouTubeQueue,
-                    key = { pIdx, pItem ->
-                        val occ = pendingYouTubeQueue.subList(0, pIdx).count { it.url == pItem.url }
-                        "pending_${pItem.url}_$occ"
-                    }
+                    key = { pIdx, _ -> pendingItemKeys.getOrElse(pIdx) { "pending_fallback_$pIdx" } }
                 ) { pIndex, pTrack ->
-                    val isDraggingPending = draggingPendingIdx == pIndex
-                    val livePIdx by rememberUpdatedState(pIndex)
-                    val stablePendingKey = "pend_drag_${pTrack.url}_${pendingYouTubeQueue.subList(0, pIndex).count { it.url == pTrack.url }}"
+                    val isDraggingPending = pendingReorderState.draggingIndex == pIndex
+                    val stablePendingKey = pendingItemKeys.getOrElse(pIndex) { "pending_fallback_$pIndex" }
 
                     SpatialGlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 3.dp)
-                            .zIndex(if (isDraggingPending) 1f else 0f)
-                            .graphicsLayer {
-                                translationY = if (isDraggingPending) draggingPendingOffsetY else 0f
-                                val scale = if (isDraggingPending) 1.02f else 1f
-                                scaleX = scale
-                                scaleY = scale
-                            },
+                            .spatialReorderItemGraphics(isDraggingPending, pendingReorderState.dragOffsetY),
                         shape = RoundedCornerShape(16.dp),
                         containerColor = if (isDraggingPending) {
                             SpatialGlassSurfaceRaised.copy(alpha = 0.25f)
@@ -378,68 +315,15 @@ fun QueueSheetView(
                                     )
                                 }
 
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .pointerInput(stablePendingKey) {
-                                            detectVerticalDragGestures(
-                                                onDragStart = {
-                                                    draggingPendingIdx = livePIdx
-                                                    draggingPendingOffsetY = 0f
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                },
-                                                onVerticalDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    draggingPendingOffsetY += dragAmount
-                                                    val curP = draggingPendingIdx ?: return@detectVerticalDragGestures
-                                                    val sectionOffset = latestQueueSize + 1
-                                                    val curLayoutIdx = sectionOffset + curP
-                                                    val curInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == curLayoutIdx }
-                                                        ?: return@detectVerticalDragGestures
-                                                    val draggedCenter = curInfo.offset + draggingPendingOffsetY + curInfo.size / 2f
-
-                                                    val nextInfo = if (curP + 1 < latestPendingSize) {
-                                                        listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == curLayoutIdx + 1 }
-                                                    } else null
-                                                    val prevInfo = if (curP - 1 >= 0) {
-                                                        listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == curLayoutIdx - 1 }
-                                                    } else null
-
-                                                    if (nextInfo != null && draggedCenter > nextInfo.offset + nextInfo.size / 2f) {
-                                                        latestOnMovePending(curP, curP + 1)
-                                                        draggingPendingIdx = curP + 1
-                                                        draggingPendingOffsetY -= (nextInfo.offset - curInfo.offset).toFloat()
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (prevInfo != null && draggedCenter < prevInfo.offset + prevInfo.size / 2f) {
-                                                        latestOnMovePending(curP, curP - 1)
-                                                        draggingPendingIdx = curP - 1
-                                                        draggingPendingOffsetY -= (prevInfo.offset - curInfo.offset).toFloat()
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                },
-                                                onDragEnd = {
-                                                    draggingPendingIdx = null
-                                                    draggingPendingOffsetY = 0f
-                                                },
-                                                onDragCancel = {
-                                                    draggingPendingIdx = null
-                                                    draggingPendingOffsetY = 0f
-                                                }
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DragHandle,
-                                        contentDescription = "Arrastrar para reordenar",
-                                        tint = if (isDraggingPending) {
-                                            SpatialFrostWhite.copy(alpha = 0.88f)
-                                        } else {
-                                            SpatialTextMuted.copy(alpha = 0.42f)
-                                        },
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                                SpatialReorderDragHandle(
+                                    state = pendingReorderState,
+                                    itemKey = stablePendingKey,
+                                    index = pIndex,
+                                    itemCount = pendingYouTubeQueue.size,
+                                    headerOffset = queueList.size + 1,
+                                    handleSize = 34.dp,
+                                    onMove = onMovePendingItem
+                                )
                             }
                         }
                     }

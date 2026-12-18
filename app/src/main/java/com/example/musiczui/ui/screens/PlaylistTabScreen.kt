@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,11 +80,14 @@ import com.example.musiczui.ui.components.SpatialGlassIconButton
 import com.example.musiczui.ui.components.SpatialGlassSurface
 import com.example.musiczui.ui.components.SpatialInputField
 import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.components.SpatialReorderDragHandle
 import com.example.musiczui.ui.components.SpatialSearchBar
 import com.example.musiczui.ui.components.SpatialSectionHeader
 import com.example.musiczui.ui.components.SpatialSongRowCard
 import com.example.musiczui.ui.components.SpatialSquareMediaCard
 import com.example.musiczui.ui.components.SpatialThemePickerButton
+import com.example.musiczui.ui.components.rememberSpatialDragReorderState
+import com.example.musiczui.ui.components.spatialReorderItemGraphics
 import com.example.musiczui.ui.theme.SpatialBorderLight
 import com.example.musiczui.ui.theme.SpatialBorderSubtle
 import com.example.musiczui.ui.theme.SpatialDanger
@@ -90,6 +95,7 @@ import com.example.musiczui.ui.theme.SpatialFrostWhite
 import com.example.musiczui.ui.theme.SpatialGlassRecessed
 import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
 import com.example.musiczui.ui.theme.SpatialIce
+import com.example.musiczui.ui.theme.SpatialObsidian
 import com.example.musiczui.ui.theme.SpatialRose
 import com.example.musiczui.ui.theme.SpatialTextMuted
 import com.example.musiczui.ui.theme.SpatialTextPrimary
@@ -108,6 +114,7 @@ fun PlaylistTabScreen(
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onRemoveSongFromPlaylist: (String, Long) -> Unit,
+    onMovePlaylistSong: (String, Int, Int) -> Unit = { _, _, _ -> },
     onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit,
     syncingPlaylistIds: Set<String> = emptySet(),
     onSyncYouTubePlaylist: (String, String?, Boolean, ((Boolean, String) -> Unit)?) -> Unit = { _, _, _, _ -> },
@@ -381,9 +388,9 @@ fun PlaylistTabScreen(
                 PlaybackService.isTrackOfflineDownloadedByKey(context, it)
             }.toHashSet()
         }
-        val isDownloadingThis = downloadState.activePlaylistId == activePlaylist.id
-        val isQueuedThis = activePlaylist.id in downloadState.queuedPlaylistIds
-        val hasRemoteTracks = remoteCacheKeys.isNotEmpty()
+        val isDownloadingThis = YouTubeHelper.isYouTubeSupported && downloadState.activePlaylistId == activePlaylist.id
+        val isQueuedThis = YouTubeHelper.isYouTubeSupported && activePlaylist.id in downloadState.queuedPlaylistIds
+        val hasRemoteTracks = YouTubeHelper.isYouTubeSupported && remoteCacheKeys.isNotEmpty()
         val missingOfflineCount = (remoteCacheKeys.size - offlineDownloadedKeys.size).coerceAtLeast(0)
         val isAllRemoteOffline = hasRemoteTracks && missingOfflineCount == 0
 
@@ -407,28 +414,30 @@ fun PlaylistTabScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!activePlaylist.sourceUrl.isNullOrBlank()) {
-                        SpatialPillChip(
-                            label = if (isSyncingActive) "Sincronizando..." else "Sincronizar YT",
-                            icon = Icons.Rounded.Sync,
-                            selected = isSyncingActive,
-                            enabled = !isSyncingActive,
-                            onClick = {
-                                onSyncYouTubePlaylist(activePlaylist.id, null, false) { _, msg ->
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    if (YouTubeHelper.isYouTubeSupported) {
+                        if (!activePlaylist.sourceUrl.isNullOrBlank()) {
+                            SpatialPillChip(
+                                label = if (isSyncingActive) "Sincronizando..." else "Sincronizar YT",
+                                icon = Icons.Rounded.Sync,
+                                selected = isSyncingActive,
+                                enabled = !isSyncingActive,
+                                onClick = {
+                                    onSyncYouTubePlaylist(activePlaylist.id, null, false) { _, msg ->
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                            }
-                        )
-                    } else {
-                        SpatialPillChip(
-                            label = "Vincular YT",
-                            icon = Icons.Rounded.Link,
-                            selected = false,
-                            onClick = {
-                                linkUrlValue = ""
-                                playlistToLinkUrl = activePlaylist
-                            }
-                        )
+                            )
+                        } else {
+                            SpatialPillChip(
+                                label = "Vincular YT",
+                                icon = Icons.Rounded.Link,
+                                selected = false,
+                                onClick = {
+                                    linkUrlValue = ""
+                                    playlistToLinkUrl = activePlaylist
+                                }
+                            )
+                        }
                     }
                     if (hasRemoteTracks) {
                         val dlIcon = when {
@@ -502,12 +511,42 @@ fun PlaylistTabScreen(
                     }
                 }
             } else {
+                val detailListState = rememberLazyListState()
+                val reorderState = rememberSpatialDragReorderState(
+                    detailListState,
+                    activePlaylist.id,
+                    songSearchQuery.isBlank()
+                )
+                val canReorder = songSearchQuery.isBlank() && activePlaylist.songs.size > 1
+
+                val filteredPlaylistSongs = if (songSearchQuery.isBlank()) {
+                    activePlaylist.songs
+                } else {
+                    val q = songSearchQuery.trim()
+                    activePlaylist.songs.filter {
+                        it.title.contains(q, ignoreCase = true) ||
+                            it.artist.contains(q, ignoreCase = true)
+                    }
+                }
+
+                val detailSongKeys by remember(filteredPlaylistSongs) {
+                    derivedStateOf {
+                        val counts = HashMap<Long, Int>(filteredPlaylistSongs.size)
+                        filteredPlaylistSongs.map { song ->
+                            val occ = counts[song.id] ?: 0
+                            counts[song.id] = occ + 1
+                            "pl_${song.id}_${song.uri}_$occ"
+                        }
+                    }
+                }
+
                 LazyColumn(
+                    state = detailListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = bottomContentPadding)
                 ) {
                     // Cabecera espacial de la playlist
-                    item {
+                    item(key = "playlist_detail_header") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -753,18 +792,8 @@ fun PlaylistTabScreen(
                         }
                     }
 
-                    val filteredPlaylistSongs = if (songSearchQuery.isBlank()) {
-                        activePlaylist.songs
-                    } else {
-                        val q = songSearchQuery.trim()
-                        activePlaylist.songs.filter {
-                            it.title.contains(q, ignoreCase = true) ||
-                                it.artist.contains(q, ignoreCase = true)
-                        }
-                    }
-
                     if (filteredPlaylistSongs.isEmpty()) {
-                        item {
+                        item(key = "playlist_detail_empty_filter") {
                             Text(
                                 text = "No se encontraron canciones para \"$songSearchQuery\"",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -779,9 +808,11 @@ fun PlaylistTabScreen(
 
                     itemsIndexed(
                         items = filteredPlaylistSongs,
-                        key = { _, song -> "pl_${song.id}_${song.uri}" }
-                    ) { _, song ->
+                        key = { index, _ -> detailSongKeys.getOrElse(index) { "pl_fallback_$index" } }
+                    ) { index, song ->
                         val isPlayingThis = song.id == currentPlayingSongId
+                        val isDragging = reorderState.draggingIndex == index
+                        val stableKey = detailSongKeys.getOrElse(index) { "pl_fallback_$index" }
                         val trackKey = YouTubeHelper.buildCacheKey(song.sourceUrl)
                         val isTrackOffline = trackKey != null && trackKey in offlineDownloadedKeys
 
@@ -791,7 +822,24 @@ fun PlaylistTabScreen(
                             artworkUri = song.albumArtUri,
                             isPlaying = isPlayingThis,
                             isOfflineDownloaded = isTrackOffline,
+                            modifier = Modifier.spatialReorderItemGraphics(isDragging, reorderState.dragOffsetY),
                             onClick = { onSongSelected(song, activePlaylist.songs) },
+                            trailingContent = if (canReorder) {
+                                {
+                                    SpatialReorderDragHandle(
+                                        state = reorderState,
+                                        itemKey = stableKey,
+                                        index = index,
+                                        itemCount = activePlaylist.songs.size,
+                                        headerOffset = 1,
+                                        onMove = { from, to ->
+                                            onMovePlaylistSong(activePlaylist.id, from, to)
+                                        }
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             menuContent = { dismissMenu ->
                                 SpatialDropdownItem(
                                     text = "Reproducir a continuación",
@@ -833,11 +881,13 @@ fun PlaylistTabScreen(
                 title = "Playlists",
                 subtitle = "${playlists.size} listas guardadas",
                 actions = {
-                    SpatialGlassIconButton(
-                        onClick = { showImportDialog = true },
-                        icon = Icons.Rounded.Download,
-                        contentDescription = "Importar playlist de YouTube"
-                    )
+                    if (YouTubeHelper.isYouTubeSupported) {
+                        SpatialGlassIconButton(
+                            onClick = { showImportDialog = true },
+                            icon = Icons.Rounded.Download,
+                            contentDescription = "Importar playlist de YouTube"
+                        )
+                    }
                     SpatialGlassIconButton(
                         onClick = { showCreateDialog = true },
                         icon = Icons.Rounded.Add,
@@ -864,12 +914,14 @@ fun PlaylistTabScreen(
                     selected = false,
                     onClick = { showCreateDialog = true }
                 )
-                SpatialPillChip(
-                    label = "Importar de YouTube",
-                    icon = Icons.Rounded.Link,
-                    selected = false,
-                    onClick = { showImportDialog = true }
-                )
+                if (YouTubeHelper.isYouTubeSupported) {
+                    SpatialPillChip(
+                        label = "Importar de YouTube",
+                        icon = Icons.Rounded.Link,
+                        selected = false,
+                        onClick = { showImportDialog = true }
+                    )
+                }
             }
 
             if (playlists.isNotEmpty()) {
@@ -1009,7 +1061,7 @@ fun PlaylistTabScreen(
                                         }
                                     }
                                 }
-                                if (!playlist.sourceUrl.isNullOrBlank()) {
+                                if (YouTubeHelper.isYouTubeSupported && !playlist.sourceUrl.isNullOrBlank()) {
                                     Surface(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
@@ -1032,6 +1084,27 @@ fun PlaylistTabScreen(
                                                 text = if (isSyncingItem) "..." else "YT",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = SpatialFrostWhite
+                                            )
+                                        }
+                                    }
+                                }
+                                if (playlist.songs.isNotEmpty()) {
+                                    Surface(
+                                        onClick = { onSongSelected(playlist.songs.first(), playlist.songs) },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(8.dp)
+                                            .size(34.dp),
+                                        shape = CircleShape,
+                                        color = SpatialFrostWhite.copy(alpha = 0.96f),
+                                        shadowElevation = 8.dp
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Reproducir playlist",
+                                                tint = SpatialObsidian,
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
@@ -1073,81 +1146,83 @@ fun PlaylistTabScreen(
                                                 }
                                             )
                                         }
-                                        if (!playlist.sourceUrl.isNullOrBlank()) {
-                                            SpatialDropdownItem(
-                                                text = if (isSyncingItem) "Sincronizando..." else "Sincronizar con YouTube",
-                                                icon = Icons.Rounded.Sync,
-                                                enabled = !isSyncingItem,
-                                                onClick = {
-                                                    menuExpanded = false
-                                                    onSyncYouTubePlaylist(playlist.id, null, false) { _, msg ->
-                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        if (YouTubeHelper.isYouTubeSupported) {
+                                            if (!playlist.sourceUrl.isNullOrBlank()) {
+                                                SpatialDropdownItem(
+                                                    text = if (isSyncingItem) "Sincronizando..." else "Sincronizar con YouTube",
+                                                    icon = Icons.Rounded.Sync,
+                                                    enabled = !isSyncingItem,
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        onSyncYouTubePlaylist(playlist.id, null, false) { _, msg ->
+                                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
-                                                }
-                                            )
-                                        } else {
-                                            SpatialDropdownItem(
-                                                text = "Vincular enlace YouTube",
-                                                icon = Icons.Rounded.Link,
-                                                onClick = {
-                                                    menuExpanded = false
-                                                    linkUrlValue = ""
-                                                    playlistToLinkUrl = playlist
-                                                }
-                                            )
-                                        }
-                                        if (cardRemoteKeys.isNotEmpty()) {
-                                            when {
-                                                isDlActive || isDlQueued -> {
-                                                    SpatialDropdownItem(
-                                                        text = "Cancelar descarga",
-                                                        icon = Icons.Rounded.Close,
-                                                        tint = SpatialRose,
-                                                        onClick = {
-                                                            menuExpanded = false
-                                                            onCancelDownload(playlist.id)
-                                                        }
-                                                    )
-                                                }
-                                                playlist.isDownloadedOffline && cardOfflineCount < cardRemoteKeys.size -> {
-                                                    SpatialDropdownItem(
-                                                        text = "Descargar faltantes",
-                                                        icon = Icons.Rounded.Download,
-                                                        onClick = {
-                                                            menuExpanded = false
-                                                            onDownloadPlaylist(playlist.id)
-                                                        }
-                                                    )
-                                                    SpatialDropdownItem(
-                                                        text = "Quitar descarga offline",
-                                                        icon = Icons.Rounded.DeleteOutline,
-                                                        tint = SpatialDanger,
-                                                        onClick = {
-                                                            menuExpanded = false
-                                                            playlistToRemoveOffline = playlist
-                                                        }
-                                                    )
-                                                }
-                                                playlist.isDownloadedOffline -> {
-                                                    SpatialDropdownItem(
-                                                        text = "Quitar descarga offline",
-                                                        icon = Icons.Rounded.DeleteOutline,
-                                                        tint = SpatialDanger,
-                                                        onClick = {
-                                                            menuExpanded = false
-                                                            playlistToRemoveOffline = playlist
-                                                        }
-                                                    )
-                                                }
-                                                else -> {
-                                                    SpatialDropdownItem(
-                                                        text = "Descargar sin conexión",
-                                                        icon = Icons.Rounded.Download,
-                                                        onClick = {
-                                                            menuExpanded = false
-                                                            onDownloadPlaylist(playlist.id)
-                                                        }
-                                                    )
+                                                )
+                                            } else {
+                                                SpatialDropdownItem(
+                                                    text = "Vincular enlace YouTube",
+                                                    icon = Icons.Rounded.Link,
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        linkUrlValue = ""
+                                                        playlistToLinkUrl = playlist
+                                                    }
+                                                )
+                                            }
+                                            if (cardRemoteKeys.isNotEmpty()) {
+                                                when {
+                                                    isDlActive || isDlQueued -> {
+                                                        SpatialDropdownItem(
+                                                            text = "Cancelar descarga",
+                                                            icon = Icons.Rounded.Close,
+                                                            tint = SpatialRose,
+                                                            onClick = {
+                                                                menuExpanded = false
+                                                                onCancelDownload(playlist.id)
+                                                            }
+                                                        )
+                                                    }
+                                                    playlist.isDownloadedOffline && cardOfflineCount < cardRemoteKeys.size -> {
+                                                        SpatialDropdownItem(
+                                                            text = "Descargar faltantes",
+                                                            icon = Icons.Rounded.Download,
+                                                            onClick = {
+                                                                menuExpanded = false
+                                                                onDownloadPlaylist(playlist.id)
+                                                            }
+                                                        )
+                                                        SpatialDropdownItem(
+                                                            text = "Quitar descarga offline",
+                                                            icon = Icons.Rounded.DeleteOutline,
+                                                            tint = SpatialDanger,
+                                                            onClick = {
+                                                                menuExpanded = false
+                                                                playlistToRemoveOffline = playlist
+                                                            }
+                                                        )
+                                                    }
+                                                    playlist.isDownloadedOffline -> {
+                                                        SpatialDropdownItem(
+                                                            text = "Quitar descarga offline",
+                                                            icon = Icons.Rounded.DeleteOutline,
+                                                            tint = SpatialDanger,
+                                                            onClick = {
+                                                                menuExpanded = false
+                                                                playlistToRemoveOffline = playlist
+                                                            }
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        SpatialDropdownItem(
+                                                            text = "Descargar sin conexión",
+                                                            icon = Icons.Rounded.Download,
+                                                            onClick = {
+                                                                menuExpanded = false
+                                                                onDownloadPlaylist(playlist.id)
+                                                            }
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

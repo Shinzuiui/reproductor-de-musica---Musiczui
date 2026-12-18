@@ -95,6 +95,10 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    fun saveYtQueryOnlySync(query: String) {
+        uiPrefs.edit().putString("last_yt_query", query).apply()
+    }
+
     fun saveYouTubeSearchStateSync(
         query: String,
         artist: YouTubeArtistResult?,
@@ -269,9 +273,13 @@ class SettingsDataStore(private val context: Context) {
         val uri = prefs[KEY_LAST_URI] ?: ""
         val artUri = prefs[KEY_LAST_ART_URI]
         val sourceUrl = prefs[KEY_LAST_SOURCE_URL]
-        val position = prefs[KEY_LAST_POSITION_MS] ?: 0L
+        val prefsPos = if (uiPrefs.getLong("last_position_song_id", Long.MIN_VALUE) == id) {
+            uiPrefs.getLong("last_position_ms", prefs[KEY_LAST_POSITION_MS] ?: 0L)
+        } else {
+            prefs[KEY_LAST_POSITION_MS] ?: 0L
+        }
 
-        LastPlayedTrack(id, title, artist, uri, artUri, sourceUrl, position)
+        LastPlayedTrack(id, title, artist, uri, artUri, sourceUrl, prefsPos)
     }
 
     val favoritesFlow: Flow<List<Song>> = context.dataStore.data
@@ -361,9 +369,18 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun saveEqSettings(enabled: Boolean, bands: List<Int>, bassBoost: Float) {
+        val bandsJoined = bands.joinToString(",")
+        try {
+            val eqPrefs = context.applicationContext.getSharedPreferences("user_eq_sync", Context.MODE_PRIVATE)
+            eqPrefs.edit()
+                .putBoolean("eq_enabled", enabled)
+                .putString("eq_bands", bandsJoined)
+                .putFloat("bass_boost", bassBoost)
+                .apply()
+        } catch (_: Exception) {}
         context.dataStore.edit { prefs ->
             prefs[KEY_EQ_ENABLED] = enabled
-            prefs[KEY_EQ_BANDS] = bands.joinToString(",")
+            prefs[KEY_EQ_BANDS] = bandsJoined
             prefs[KEY_BASS_BOOST] = bassBoost
         }
     }
@@ -377,6 +394,10 @@ class SettingsDataStore(private val context: Context) {
         sourceUrl: String?,
         positionMs: Long
     ) {
+        uiPrefs.edit()
+            .putLong("last_position_song_id", id)
+            .putLong("last_position_ms", positionMs)
+            .apply()
         context.dataStore.edit { prefs ->
             prefs[KEY_LAST_ID] = id
             prefs[KEY_LAST_TITLE] = title
@@ -388,12 +409,11 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    suspend fun updateLastPosition(positionMs: Long) {
-        context.dataStore.edit { prefs ->
-            if (prefs.contains(KEY_LAST_ID)) {
-                prefs[KEY_LAST_POSITION_MS] = positionMs
-            }
-        }
+    fun updateLastPosition(songId: Long, positionMs: Long) {
+        uiPrefs.edit()
+            .putLong("last_position_song_id", songId)
+            .putLong("last_position_ms", positionMs)
+            .apply()
     }
 
     suspend fun saveFavorites(favorites: List<Song>) {

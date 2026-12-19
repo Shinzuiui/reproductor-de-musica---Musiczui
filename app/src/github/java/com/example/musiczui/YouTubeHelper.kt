@@ -7,6 +7,7 @@ import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistDetails
 import com.example.musiczui.model.YouTubeArtistResult
+import com.example.musiczui.model.YouTubeBrowseEndpoint
 import com.example.musiczui.model.YouTubePlaylistResult
 import com.example.musiczui.model.YouTubeSearchResponse
 import com.example.musiczui.model.YouTubeSearchResult
@@ -18,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
@@ -34,6 +36,7 @@ import org.schabi.newpipe.extractor.search.SearchExtractor
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 
 class OkHttpDownloader : Downloader() {
@@ -89,6 +92,8 @@ object YouTubeHelper {
 
     fun extractVideoId(url: String?): String? = NetworkClient.extractVideoId(url)
 
+    fun extractAlbumBrowseId(url: String?): String? = YouTubeMusicInnerTube.extractAlbumBrowseId(url)
+
     fun buildCacheKey(sourceUrl: String?): String? = NetworkClient.buildCacheKey(sourceUrl)
 
     fun buildStableSongId(url: String): Long = NetworkClient.buildStableYouTubeSongId(url)
@@ -124,6 +129,176 @@ object YouTubeHelper {
             thumbnailUrl = thumbnails.lastOrNull()?.url,
             durationText = formatDurationSec(duration)
         )
+    }
+
+    private fun hasNonLatinForeignScript(text: String): Boolean {
+        for (ch in text) {
+            val block = Character.UnicodeBlock.of(ch)
+            if (block == Character.UnicodeBlock.CYRILLIC ||
+                block == Character.UnicodeBlock.CYRILLIC_SUPPLEMENTARY ||
+                block == Character.UnicodeBlock.ARABIC ||
+                block == Character.UnicodeBlock.DEVANAGARI ||
+                block == Character.UnicodeBlock.THAI ||
+                block == Character.UnicodeBlock.HEBREW
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun scoreMusicCandidate(
+        item: StreamInfoItem,
+        seedArtist: String,
+        seedTitle: String,
+        allowLongForm: Boolean
+    ): Int {
+        val streamType = item.streamType
+        if (streamType == StreamType.LIVE_STREAM ||
+            streamType == StreamType.POST_LIVE_STREAM ||
+            streamType == StreamType.AUDIO_LIVE_STREAM
+        ) {
+            return -1
+        }
+
+        val durationSec = item.duration
+        if (durationSec <= 0L || durationSec < 45L || (!allowLongForm && durationSec > 540L)) {
+            return -1
+        }
+
+        val rawTitle = item.name ?: ""
+        val rawUploader = item.uploaderName ?: ""
+        val titleLower = rawTitle.lowercase()
+        val uploaderLower = rawUploader.lowercase()
+
+        val blockedKeywords = listOf(
+            "gameplay", "resumen", "review", "reacción", "reaccion", "reaction",
+            "podcast", "capítulo", "capitulo", "episodio", "episode",
+            "tutorial", "vlog", "curiosidades", "historia de", "trailer", "tráiler",
+            "entrevista", "interview", "noticias", "unboxing", "top 10",
+            "explicado", "iceberg", "teoría", "teoria", "parodia", "documental", "resumido"
+        )
+        if (blockedKeywords.any { kw -> titleLower.contains(kw) || uploaderLower.contains(kw) }) {
+            return -1
+        }
+
+        val seedHasForeignScript = hasNonLatinForeignScript("$seedTitle $seedArtist")
+        if (!seedHasForeignScript && hasNonLatinForeignScript(rawTitle)) {
+            return -1
+        }
+
+        var score = 0
+        if (uploaderLower.endsWith(" - topic") || uploaderLower.contains("vevo")) {
+            score += 50
+        }
+
+        val cleanSeedArtist = seedArtist.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim().lowercase()
+        val cleanUploader = uploaderLower.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim()
+        if (cleanSeedArtist.length >= 3 &&
+            (cleanUploader.contains(cleanSeedArtist) || (cleanUploader.length >= 3 && cleanSeedArtist.contains(cleanUploader)))
+        ) {
+            score += 35
+        }
+
+        if (durationSec in 120L..360L) {
+            score += 20
+        }
+
+        val spamEditKeywords = listOf("tiktok", "tik tok", "sped up", "speed up", "8d audio")
+        if (spamEditKeywords.any { kw -> titleLower.contains(kw) }) {
+            score -= 25
+        }
+
+        return score.coerceAtLeast(0)
+    }
+
+    private suspend fun buildFilteredMusicRadioQueue(
+        streamInfo: StreamInfo,
+        youtubeUrl: String
+    ): List<YouTubeSearchResult> {
+        val currentVideoId = extractVideoId(youtubeUrl)
+        val seedTitle = streamInfo.name ?: ""
+        val seedArtist = streamInfo.uploaderName ?: ""
+        val allowLongForm = listOf("mix", "set", "full album", "ost", "medley", "concierto", "session")
+            .any { seedTitle.contains(it, ignoreCase = true) }
+
+        val collected = mutableListOf<YouTubeSearchResult>()
+        val seenKeys = HashSet<String>()
+        if (currentVideoId != null) {
+            seenKeys.add(currentVideoId)
+        } else {
+            seenKeys.add(youtubeUrl)
+        }
+
+        fun appendValidItems(items: List<StreamInfoItem>, sortByScore: Boolean) {
+            val scored = items.mapNotNull { candidate ->
+                val url = candidate.url ?: return@mapNotNull null
+                val key = extractVideoId(url) ?: url
+                if (key in seenKeys) return@mapNotNull null
+                val score = scoreMusicCandidate(candidate, seedArtist, seedTitle, allowLongForm)
+                if (score < 0) null else Triple(candidate, key, score)
+            }
+            val ordered = if (sortByScore) scored.sortedByDescending { it.third } else scored
+            for ((candidate, key, _) in ordered) {
+                if (collected.size >= 25) break
+                if (seenKeys.add(key)) {
+                    collected.add(candidate.toSearchResult())
+                }
+            }
+        }
+
+        // 1. Radio/Mix musical de YouTube (RDAMVM<id>, fallback a RD<id>)
+        if (currentVideoId != null) {
+            val radioUrls = listOf(
+                "https://music.youtube.com/playlist?list=RDAMVM$currentVideoId",
+                "https://www.youtube.com/watch?v=$currentVideoId&list=RD$currentVideoId"
+            )
+            for (radioUrl in radioUrls) {
+                val radioItems = withTimeoutOrNull(6_000L) {
+                    runCatching {
+                        val extractor: PlaylistExtractor = ServiceList.YouTube.getPlaylistExtractor(radioUrl)
+                        extractor.fetchPage()
+                        extractor.initialPage.items.filterIsInstance<StreamInfoItem>()
+                    }.getOrNull()
+                }
+                if (!radioItems.isNullOrEmpty()) {
+                    appendValidItems(radioItems, sortByScore = false)
+                    if (collected.size >= 12) break
+                }
+            }
+        }
+
+        // 2. Relacionados filtrados por score musical si faltan pistas
+        if (collected.size < 12) {
+            val rawRelated = streamInfo.relatedItems.filterIsInstance<StreamInfoItem>()
+            appendValidItems(rawRelated, sortByScore = true)
+        }
+
+        // 3. Fallback a búsqueda MUSIC_SONGS por artista limpio si aún hay pocas pistas
+        if (collected.size < 8) {
+            val query = seedArtist
+                .replace(Regex("(?i)\\s*-\\s*topic$"), "")
+                .trim()
+                .ifBlank { seedTitle.trim() }
+            if (query.isNotBlank()) {
+                val musicSearchItems = withTimeoutOrNull(5_000L) {
+                    runCatching {
+                        val extractor: SearchExtractor = ServiceList.YouTube.getSearchExtractor(
+                            query,
+                            listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
+                            ""
+                        )
+                        extractor.fetchPage()
+                        extractor.initialPage.items.filterIsInstance<StreamInfoItem>()
+                    }.getOrNull()
+                }
+                if (!musicSearchItems.isNullOrEmpty()) {
+                    appendValidItems(musicSearchItems, sortByScore = true)
+                }
+            }
+        }
+
+        return collected
     }
 
     @Throws(IOException::class)
@@ -172,9 +347,7 @@ object YouTubeHelper {
                     )
 
                     val relatedSongs = if (fetchRelated) {
-                        streamInfo.relatedItems
-                            .filterIsInstance<StreamInfoItem>()
-                            .map { it.toSearchResult() }
+                        buildFilteredMusicRadioQueue(streamInfo, youtubeUrl)
                     } else {
                         emptyList()
                     }
@@ -191,7 +364,7 @@ object YouTubeHelper {
         }
     }
 
-    // Extrae álbumes o playlists completas con límite de tiempo y paginación segura
+    // Extrae álbumes (MPREb_ vía InnerTube) o playlists completas con límite de tiempo y paginación segura
     suspend fun extractPlaylist(
         playlistUrl: String,
         fallbackArtist: String = "Varios",
@@ -200,6 +373,14 @@ object YouTubeHelper {
         return withContext(Dispatchers.IO) {
             try {
                 withTimeout(45_000L) {
+                    val albumBrowseId = YouTubeMusicInnerTube.extractAlbumBrowseId(playlistUrl)
+                    if (albumBrowseId != null) {
+                        return@withTimeout YouTubeMusicInnerTube.fetchAlbumByBrowseId(
+                            browseId = albumBrowseId,
+                            fallbackArtist = fallbackArtist
+                        )
+                    }
+
                     ensureInit()
                     val service = ServiceList.YouTube
                     val playlistExtractor: PlaylistExtractor = service.getPlaylistExtractor(playlistUrl)
@@ -258,10 +439,9 @@ object YouTubeHelper {
         try {
             withTimeout(22_000L) {
                 supervisorScope {
-                    ensureInit()
-
                     val artistDeferred = async {
-                        try {
+                        YouTubeMusicInnerTube.searchArtist(query) ?: try {
+                            ensureInit()
                             val artistExtractor = ServiceList.YouTube.getSearchExtractor(
                                 query,
                                 listOf(YoutubeSearchQueryHandlerFactory.MUSIC_ARTISTS),
@@ -285,22 +465,28 @@ object YouTubeHelper {
                     }
 
                     val songsDeferred = async {
-                        try {
-                            val extractor: SearchExtractor = ServiceList.YouTube.getSearchExtractor(
-                                query,
-                                listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
-                                ""
-                            )
-                            extractor.fetchPage()
+                        val innerTubeSongs = YouTubeMusicInnerTube.searchSongs(query)
+                        if (innerTubeSongs.isSuccess && !innerTubeSongs.getOrNull().isNullOrEmpty()) {
+                            innerTubeSongs
+                        } else {
+                            try {
+                                ensureInit()
+                                val extractor: SearchExtractor = ServiceList.YouTube.getSearchExtractor(
+                                    query,
+                                    listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
+                                    ""
+                                )
+                                extractor.fetchPage()
 
-                            val list = extractor.initialPage.items
-                                .filterIsInstance<StreamInfoItem>()
-                                .map { it.toSearchResult() }
-                            Result.success(list)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (t: Throwable) {
-                            Result.failure(t)
+                                val list = extractor.initialPage.items
+                                    .filterIsInstance<StreamInfoItem>()
+                                    .map { it.toSearchResult() }
+                                Result.success(list)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (t: Throwable) {
+                                innerTubeSongs.takeIf { it.isFailure } ?: Result.failure(t)
+                            }
                         }
                     }
 
@@ -331,6 +517,11 @@ object YouTubeHelper {
     suspend fun getArtistDetails(artistName: String, artistUrl: String): Result<YouTubeArtistDetails> = withContext(Dispatchers.IO) {
         try {
             withTimeout(30_000L) {
+                val innerTubeOverview = YouTubeMusicInnerTube.fetchArtistOverview(artistName, artistUrl)
+                if (innerTubeOverview.isSuccess) {
+                    return@withTimeout innerTubeOverview
+                }
+
                 supervisorScope {
                     ensureInit()
 
@@ -348,7 +539,7 @@ object YouTubeHelper {
                             allStreamItems.addAll(currentSongPage.items.filterIsInstance<StreamInfoItem>())
 
                             var songPages = 0
-                            while (currentSongPage.hasNextPage() && currentSongPage.nextPage != null && songPages < 3) {
+                            while (currentSongPage.hasNextPage() && currentSongPage.nextPage != null && songPages < 1) {
                                 try {
                                     currentSongPage = extractor.getPage(currentSongPage.nextPage)
                                     val newItems = currentSongPage.items.filterIsInstance<StreamInfoItem>()
@@ -379,15 +570,7 @@ object YouTubeHelper {
                                 matchesArtist && !isSpam
                             }
 
-                            val filtered = if (officialSongs.size >= 3) {
-                                officialSongs
-                            } else {
-                                rawSongs.filter { song ->
-                                    val title = song.title.trim().lowercase()
-                                    !spamKeywords.any { kw -> title.contains(kw) }
-                                }
-                            }
-                            Result.success(filtered)
+                            Result.success(officialSongs)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
@@ -409,7 +592,7 @@ object YouTubeHelper {
                             allAlbumItems.addAll(currentAlbumPage.items.filterIsInstance<PlaylistInfoItem>())
 
                             var albumPages = 0
-                            while (currentAlbumPage.hasNextPage() && currentAlbumPage.nextPage != null && albumPages < 10) {
+                            while (currentAlbumPage.hasNextPage() && currentAlbumPage.nextPage != null && albumPages < 2) {
                                 try {
                                     currentAlbumPage = albumExtractor.getPage(currentAlbumPage.nextPage)
                                     val newItems = currentAlbumPage.items.filterIsInstance<PlaylistInfoItem>()
@@ -423,8 +606,15 @@ object YouTubeHelper {
                                 }
                             }
 
+                            val cleanArtist = artistName.trim().lowercase()
                             val list = allAlbumItems
                                 .distinctBy { it.url }
+                                .filter { item ->
+                                    val uploader = item.uploaderName?.trim()?.lowercase() ?: ""
+                                    cleanArtist.length >= 2 &&
+                                        (uploader.contains(cleanArtist) ||
+                                            (uploader.length >= 2 && cleanArtist.contains(uploader)))
+                                }
                                 .map { item ->
                                     val count = item.streamCount
                                     val countText = if (count > 0) "$count canciones" else "Álbum / EP"
@@ -459,6 +649,54 @@ object YouTubeHelper {
                         )
                     )
                 }
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun getAllArtistSongs(
+        endpoint: YouTubeBrowseEndpoint,
+        fallbackArtist: String,
+        maxItems: Int = 500
+    ): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(30_000L) {
+                YouTubeMusicInnerTube.fetchAllArtistSongs(
+                    endpoint = endpoint,
+                    fallbackArtist = fallbackArtist,
+                    maxItems = maxItems
+                )
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun getAllArtistAlbums(
+        initialAlbums: List<YouTubeAlbumResult>,
+        initialSingles: List<YouTubeAlbumResult>,
+        albumsEndpoint: YouTubeBrowseEndpoint?,
+        singlesEndpoint: YouTubeBrowseEndpoint?,
+        fallbackArtist: String
+    ): Result<List<YouTubeAlbumResult>> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(25_000L) {
+                YouTubeMusicInnerTube.fetchAllArtistAlbums(
+                    initialAlbums = initialAlbums,
+                    initialSingles = initialSingles,
+                    albumsEndpoint = albumsEndpoint,
+                    singlesEndpoint = singlesEndpoint,
+                    fallbackArtist = fallbackArtist
+                )
             }
         } catch (e: TimeoutCancellationException) {
             Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))

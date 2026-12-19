@@ -21,6 +21,37 @@ val LocalSpatialWaveformConfig = compositionLocalOf {
     SpatialWaveformConfig()
 }
 
+/** Efectos visuales animados alrededor de la carátula mientras suena la música. */
+enum class ArtworkEffect(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    NONE("NONE", "Sin efecto", "Carátula limpia"),
+    AURA("AURA", "Olas fluidas", "Capas traslúcidas estilo Huawei Music"),
+    CLOUDS("CLOUDS", "Nubes suaves", "Olas onduladas en movimiento por el borde"),
+    PARTICLES("PARTICLES", "Partículas", "Destellos saliendo desde el centro"),
+    PULSES("PULSES", "Aura pulsante", "Brillo y ondas que laten con la música");
+
+    companion object {
+        fun fromId(id: String?): ArtworkEffect = when (id) {
+            "RADIAL_BARS" -> CLOUDS
+            "ORBIT_LINES" -> PULSES
+            else -> entries.firstOrNull { it.id == id } ?: AURA
+        }
+    }
+}
+
+@Immutable
+data class SpatialArtworkEffectConfig(
+    val effect: ArtworkEffect = ArtworkEffect.AURA,
+    val onSelectEffect: (ArtworkEffect) -> Unit = {}
+)
+
+val LocalSpatialArtworkEffectConfig = compositionLocalOf {
+    SpatialArtworkEffectConfig()
+}
+
 private val SpatialDarkColorScheme = darkColorScheme(
     primary = SpatialFrostWhite,
     onPrimary = SpatialObsidian,

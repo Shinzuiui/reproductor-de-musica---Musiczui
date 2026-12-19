@@ -95,8 +95,9 @@ fun ArtworkDeck(
     isPlaying: Boolean,
     isFavorite: Boolean,
     dominantColor: Color,
-    currentPosition: Long = 0L,
-    totalDuration: Long = 0L,
+    positionProvider: () -> Long = { 0L },
+    durationProvider: () -> Long = { 0L },
+    audioLevelProvider: () -> Float = { 0f },
     previousArtworkUri: Uri? = null,
     nextArtworkUri: Uri? = null,
     canSwipePrevious: Boolean = false,
@@ -112,8 +113,9 @@ fun ArtworkDeck(
     modifier: Modifier = Modifier
 ) {
     val style = LocalSpatialStyle.current
-    val currentPosState by rememberUpdatedState(currentPosition)
-    val durationState by rememberUpdatedState(totalDuration)
+    val artworkEffect = com.example.musiczui.ui.theme.LocalSpatialArtworkEffectConfig.current.effect
+    val positionProviderState by rememberUpdatedState(positionProvider)
+    val durationProviderState by rememberUpdatedState(durationProvider)
     val onSeekState by rememberUpdatedState(onSeek)
     val canPrevState by rememberUpdatedState(canSwipePrevious)
     val canNextState by rememberUpdatedState(canSwipeNext)
@@ -222,6 +224,14 @@ fun ArtworkDeck(
             val offset = dragOffsetX.value
             val dragFrac = (abs(offset) / containerWidthPx).coerceIn(0f, 1f)
 
+            ArtworkEffectLayer(
+                effect = artworkEffect,
+                isPlaying = isPlaying,
+                audioLevelProvider = audioLevelProvider,
+                color = dominantColor,
+                accent = style.accentColor
+            )
+
             val peekingUri = when {
                 offset < -8f && canSwipeNext -> nextArtworkUri
                 offset > 8f && canSwipePrevious -> previousArtworkUri
@@ -305,7 +315,7 @@ fun ArtworkDeck(
                                     } else {
                                         seekSide = side
                                         tapStreak = 1
-                                        val current = currentPosState
+                                        val current = positionProviderState()
                                         baseSeekPosition = current
                                         current
                                     }
@@ -323,7 +333,7 @@ fun ArtworkDeck(
                                     lastTapSide = side
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
-                                    val total = durationState
+                                    val total = durationProviderState()
                                     val maxDuration = if (total > 0L) total else Long.MAX_VALUE
                                     val targetMs = (base + deltaSec * 1000L).coerceIn(0L, maxDuration)
                                     onSeekState(targetMs)

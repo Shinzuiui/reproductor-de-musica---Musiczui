@@ -41,7 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -69,8 +72,9 @@ import kotlinx.coroutines.launch
 fun MiniPlayerBar(
     song: Song,
     isPlaying: Boolean,
-    currentPosition: Long,
-    totalDuration: Long,
+    positionProvider: () -> Long,
+    durationProvider: () -> Long,
+    isCovered: Boolean = false,
     dominantColor: Color = SpatialFrostWhite,
     canSwipePrevious: Boolean = false,
     canSwipeNext: Boolean = true,
@@ -95,9 +99,7 @@ fun MiniPlayerBar(
         dragOffsetX.snapTo(0f)
     }
 
-    val progress = if (totalDuration > 0L) {
-        (currentPosition.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val latestCovered by rememberUpdatedState(isCovered)
 
     SpatialGlassSurface(
         modifier = modifier
@@ -254,25 +256,34 @@ fun MiniPlayerBar(
                 }
             }
 
-            // Línea de progreso espacial ultrafina integrada en la base de la cápsula (Original 1X)
-            Box(
+            // Línea de progreso leída exclusivamente en fase Draw (0 recomposiciones del mini reproductor)
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .height(2.5.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.12f))
-            ) {
-                if (progress > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(SpatialFrostWhite.copy(alpha = 0.92f))
-                    )
-                }
-            }
+                    .drawBehind {
+                        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.12f),
+                            size = size,
+                            cornerRadius = radius
+                        )
+                        if (!latestCovered) {
+                            val dur = durationProvider()
+                            val frac = if (dur > 0L) {
+                                (positionProvider().toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                            if (frac > 0f) {
+                                drawRoundRect(
+                                    color = SpatialFrostWhite.copy(alpha = 0.92f),
+                                    size = Size(size.width * frac, size.height),
+                                    cornerRadius = radius
+                                )
+                            }
+                        }
+                    }
+            )
             Spacer(modifier = Modifier.height(3.dp))
         }
     }

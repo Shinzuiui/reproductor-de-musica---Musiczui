@@ -39,6 +39,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -160,6 +161,7 @@ class PlaybackService : MediaSessionService() {
     private var preWarmJob: Job? = null
     private var activeCacheWriter: CacheWriter? = null
     private var preWarmingKey: String? = null
+    private var currentWakeMode: Int = C.WAKE_MODE_LOCAL
 
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "musiczui_playback_channel"
@@ -517,11 +519,11 @@ class PlaybackService : MediaSessionService() {
         rubberBandProcessor = RubberBandAudioProcessor()
         preAmpProcessor = PreAmpAudioProcessor()
 
-        // 1. Búfer de salida amplio (1.0s a 2.0s) seguro bajo AudioFlinger sin desbordar heap nativo
+        // 1. Búfer de salida equilibrado (~250-500 ms): respuesta rápida al cambiar DSP/seek sin underruns con cámara
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-            .setMinPcmBufferDurationUs(1_000_000)
-            .setMaxPcmBufferDurationUs(2_000_000)
-            .setPcmBufferMultiplicationFactor(12)
+            .setMinPcmBufferDurationUs(250_000)
+            .setMaxPcmBufferDurationUs(500_000)
+            .setPcmBufferMultiplicationFactor(4)
             .build()
 
         // 2. RenderersFactory con AudioProcessorChain propio: mantiene RubberBand sin Sonic y calibra el reloj al tempo
@@ -550,20 +552,20 @@ class PlaybackService : MediaSessionService() {
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(false)
+                    .setEnableFloatOutput(true)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .setAudioProcessorChain(audioProcessorChain)
                     .build()
             }
         }
 
-        // 3. Control de búfer para descargar pistas completas a disco mientras se escuchan en segundo plano
+        // 3. Control de búfer: seek/inicio ágil (100 ms) manteniendo caché larga en segundo plano
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 60_000,
                 360_000,
-                500,
-                1_500
+                100,
+                1_200
             )
             .setTargetBufferBytes(16 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
@@ -587,6 +589,7 @@ class PlaybackService : MediaSessionService() {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO)
             .build()
 
         val player = ExoPlayer.Builder(this, renderersFactory)
@@ -594,8 +597,11 @@ class PlaybackService : MediaSessionService() {
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+            .apply {
+                setSeekParameters(SeekParameters.EXACT)
+            }
 
         setupAudioFocus(player)
 
@@ -623,6 +629,7 @@ class PlaybackService : MediaSessionService() {
                 } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     preAmpProcessor?.resetLevel()
                 }
+                updateWakeModeForPlayback(player)
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -634,12 +641,14 @@ class PlaybackService : MediaSessionService() {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (player.playbackState != Player.STATE_IDLE) {
                     preWarmNextTrack(player)
+                    updateWakeModeForPlayback(player)
                 }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 retryCountForCurrentItem = 0
                 preWarmNextTrack(player)
+                updateWakeModeForPlayback(player)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -787,6 +796,38 @@ class PlaybackService : MediaSessionService() {
             .setSessionActivity(sessionActivityPendingIntent)
             .setCallback(sessionCallback)
             .build()
+    }
+
+    private fun itemNeedsNetworkWakeLock(item: MediaItem?): Boolean {
+        item ?: return false
+        val extras = item.mediaMetadata.extras
+        val sourceUrl = extras?.getString("sourceUrl")
+        val cacheKey = item.localConfiguration?.customCacheKey
+            ?: extras?.getString("cacheKey")
+            ?: YouTubeHelper.buildCacheKey(sourceUrl)
+        val uriScheme = item.localConfiguration?.uri?.scheme?.lowercase()
+        val isRemote = !sourceUrl.isNullOrBlank() ||
+            !cacheKey.isNullOrBlank() ||
+            uriScheme == "http" ||
+            uriScheme == "https"
+        if (!isRemote) return false
+        if (cacheKey != null && isTrackOfflineDownloadedByKey(this, cacheKey)) return false
+        if (!sourceUrl.isNullOrBlank() && isTrackFullyCached(this, sourceUrl)) return false
+        return true
+    }
+
+    private fun updateWakeModeForPlayback(player: ExoPlayer) {
+        val currentNeedsNet = itemNeedsNetworkWakeLock(player.currentMediaItem)
+        val nextNeedsNet = if (player.bufferedPercentage < 95 && player.nextMediaItemIndex != C.INDEX_UNSET) {
+            itemNeedsNetworkWakeLock(player.getMediaItemAt(player.nextMediaItemIndex))
+        } else {
+            false
+        }
+        val targetMode = if (currentNeedsNet || nextNeedsNet) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL
+        if (targetMode != currentWakeMode) {
+            currentWakeMode = targetMode
+            player.setWakeMode(targetMode)
+        }
     }
 
     private fun setupAudioFocus(player: ExoPlayer) {

@@ -70,7 +70,7 @@ object OfflineDownloadManager {
     ) {
         val appCtx = context.applicationContext
         val remoteTracks = playlist.songs
-            .filter { !it.sourceUrl.isNullOrBlank() }
+            .filter { !it.sourceUrl.isNullOrBlank() && !NetworkClient.isSoundCloudUrl(it.sourceUrl) }
             .distinctBy { YouTubeHelper.buildCacheKey(it.sourceUrl) ?: it.sourceUrl }
 
         if (remoteTracks.isEmpty()) return

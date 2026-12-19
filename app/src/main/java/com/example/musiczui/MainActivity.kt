@@ -83,18 +83,25 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
+import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.ui.components.SoundCloudBrandIcon
 import com.example.musiczui.ui.components.SpatialAmbientBackdrop
 import com.example.musiczui.ui.components.SpatialBottomNavDock
 import com.example.musiczui.ui.components.SpatialNavItem
+import com.example.musiczui.ui.components.YouTubeBrandIcon
 import com.example.musiczui.ui.components.rememberArtworkPaletteColors
 import com.example.musiczui.ui.player.EqualizerSheet
 import com.example.musiczui.ui.player.FullPlayerContent
 import com.example.musiczui.ui.player.MiniPlayerBar
 import com.example.musiczui.ui.player.SleepTimerSheet
+import com.example.musiczui.ui.screens.AddToPlaylistDialog
 import com.example.musiczui.ui.screens.AudioPermissionScreen
+import com.example.musiczui.ui.screens.GlobalHistoryDialog
 import com.example.musiczui.ui.screens.PlaylistTabScreen
 import com.example.musiczui.ui.screens.SongListScreen
+import com.example.musiczui.ui.screens.SoundCloudSearchTab
 import com.example.musiczui.ui.screens.YouTubeSearchTab
 import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.LocalSpatialArtworkEffectConfig
@@ -210,6 +217,8 @@ fun MusicPlayerContainer(
 ) {
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
+    var showGlobalHistoryDialog by remember { mutableStateOf(false) }
+    var historySongPendingPlaylist by remember { mutableStateOf<Song?>(null) }
 
     val rawTab = viewModel.selectedTab
     val selectedTab = if (!YouTubeHelper.isYouTubeSupported && rawTab == 1) 0 else rawTab
@@ -259,9 +268,9 @@ fun MusicPlayerContainer(
         buildList {
             add(SpatialNavItem(0, "Local", Icons.Rounded.LibraryMusic))
             if (YouTubeHelper.isYouTubeSupported) {
-                add(SpatialNavItem(1, "YouTube", Icons.Rounded.Explore))
+                add(SpatialNavItem(1, "YouTube", YouTubeBrandIcon))
+                add(SpatialNavItem(2, "SoundCloud", SoundCloudBrandIcon))
             }
-            add(SpatialNavItem(2, "Favoritos", Icons.Rounded.Favorite))
             add(SpatialNavItem(3, "Playlists", Icons.AutoMirrored.Rounded.QueueMusic))
         }
     }
@@ -292,6 +301,7 @@ fun MusicPlayerContainer(
                     allSongs = allSongs,
                     selectedTab = selectedTab,
                     bottomReservedPadding = bottomReservedPadding,
+                    onOpenGlobalHistory = { showGlobalHistoryDialog = true },
                     viewModel = viewModel
                 )
 
@@ -324,7 +334,17 @@ fun MusicPlayerContainer(
                         SpatialBottomNavDock(
                             items = navItems,
                             selectedIndex = selectedTab,
-                            onSelect = viewModel::updateSelectedTab
+                            onSelect = { index ->
+                                if (index == selectedTab) {
+                                    when (index) {
+                                        1 -> viewModel.resetYouTubeToHome()
+                                        2 -> viewModel.resetSoundCloudToHome()
+                                        3 -> viewModel.updateSelectedPlaylistId(null)
+                                    }
+                                } else {
+                                    viewModel.updateSelectedTab(index)
+                                }
+                            }
                         )
                     }
                 }
@@ -374,6 +394,87 @@ fun MusicPlayerContainer(
                     onSelectPreset = { viewModel.applyEqPreset(it) }
                 )
             }
+
+            if (showGlobalHistoryDialog) {
+                val extractRemoteEntry: (com.example.musiczui.model.GlobalHistoryEntry, Boolean, (Song, List<YouTubeSearchResult>) -> Unit) -> Unit =
+                    { entry, fetchRelated, cb ->
+                        val url = entry.song.sourceUrl ?: ""
+                        val ytItem = YouTubeSearchResult(
+                            title = entry.song.title,
+                            uploader = entry.song.artist,
+                            url = url,
+                            thumbnailUrl = entry.song.albumArtUri?.toString(),
+                            durationText = ""
+                        )
+                        when (entry.source) {
+                            MusicSource.SOUNDCLOUD -> viewModel.launchSoundCloudItemExtraction(
+                                item = ytItem,
+                                fetchRelated = fetchRelated,
+                                onResolved = cb
+                            )
+                            MusicSource.YOUTUBE -> viewModel.launchYouTubeItemExtraction(
+                                item = ytItem,
+                                fetchRelated = fetchRelated,
+                                onResolved = cb
+                            )
+                            MusicSource.LOCAL -> cb(entry.song, emptyList())
+                        }
+                    }
+
+                GlobalHistoryDialog(
+                    history = viewModel.globalHistory,
+                    onDismiss = { showGlobalHistoryDialog = false },
+                    onPlayEntry = { entry ->
+                        if (entry.source == MusicSource.LOCAL) {
+                            viewModel.playSongQueue(entry.song, listOf(entry.song), false)
+                            viewModel.updatePlayerSheetOpen(true)
+                        } else {
+                            extractRemoteEntry(entry, true) { song, related ->
+                                viewModel.playYouTubeWithQueue(song, related)
+                                viewModel.updatePlayerSheetOpen(true)
+                            }
+                        }
+                    },
+                    onPlayNext = { entry ->
+                        if (entry.source == MusicSource.LOCAL) {
+                            viewModel.playNextInQueue(entry.song)
+                        } else {
+                            extractRemoteEntry(entry, false) { song, _ ->
+                                viewModel.playNextInQueue(song)
+                            }
+                        }
+                    },
+                    onAddToQueue = { entry ->
+                        if (entry.source == MusicSource.LOCAL) {
+                            viewModel.addToEndOfQueue(entry.song)
+                        } else {
+                            extractRemoteEntry(entry, false) { song, _ ->
+                                viewModel.addToEndOfQueue(song)
+                            }
+                        }
+                    },
+                    onAddToPlaylist = { entry ->
+                        if (entry.source == MusicSource.LOCAL) {
+                            historySongPendingPlaylist = entry.song
+                        } else {
+                            extractRemoteEntry(entry, false) { song, _ ->
+                                historySongPendingPlaylist = song
+                            }
+                        }
+                    },
+                    onClearHistory = viewModel::clearGlobalHistory
+                )
+            }
+
+            historySongPendingPlaylist?.let { pendingSong ->
+                AddToPlaylistDialog(
+                    song = pendingSong,
+                    playlists = viewModel.playlists,
+                    onDismiss = { historySongPendingPlaylist = null },
+                    onAddToPlaylist = { id, s -> viewModel.addSongToPlaylist(id, s) },
+                    onCreatePlaylistAndAdd = { name, s -> viewModel.createPlaylistAndAddSong(name, s) }
+                )
+            }
         }
     }
 }
@@ -383,6 +484,7 @@ private fun MainTabsHost(
     allSongs: List<Song>,
     selectedTab: Int,
     bottomReservedPadding: androidx.compose.ui.unit.Dp,
+    onOpenGlobalHistory: () -> Unit,
     viewModel: PlayerViewModel,
     modifier: Modifier = Modifier
 ) {
@@ -485,6 +587,7 @@ private fun MainTabsHost(
                             onClearCache = { viewModel.clearYouTubeCache() },
                             onClearOfflineDownloads = { viewModel.clearAllOfflineDownloads() },
                             onClearRecentSongs = { viewModel.clearRecentYouTubeSongs() },
+                            onOpenGlobalHistory = onOpenGlobalHistory,
                             favoriteSongs = viewModel.favoriteSongs,
                             playlists = viewModel.playlists,
                             onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
@@ -494,8 +597,73 @@ private fun MainTabsHost(
                         )
                         }
 
+                        2 -> if (YouTubeHelper.isYouTubeSupported) {
+                            SoundCloudSearchTab(
+                                scQuery = viewModel.scQuery,
+                                onScQueryChange = viewModel::updateScQuery,
+                                isSearching = viewModel.scIsSearching,
+                                isExtractingStream = viewModel.scIsExtractingStream,
+                                searchError = viewModel.scSearchError,
+                                onDismissSearchError = viewModel::dismissScSearchError,
+                                searchResults = viewModel.scSearchResults,
+                                foundArtist = viewModel.scFoundArtist,
+                                viewingArtist = viewModel.scViewingArtist,
+                                artistTracks = viewModel.scArtistTracks,
+                                artistAlbums = viewModel.scArtistAlbums,
+                                isLoadingArtistDetails = viewModel.scIsLoadingArtistDetails,
+                                viewingAllArtistSongs = viewModel.scViewingAllArtistSongs,
+                                allArtistSongs = viewModel.scAllArtistSongs,
+                                isLoadingAllArtistSongs = viewModel.scIsLoadingAllArtistSongs,
+                                viewingAllArtistAlbums = viewModel.scViewingAllArtistAlbums,
+                                allArtistAlbums = viewModel.scAllArtistAlbums,
+                                isLoadingAllArtistAlbums = viewModel.scIsLoadingAllArtistAlbums,
+                                viewingAlbum = viewModel.scViewingAlbum,
+                                albumTracks = viewModel.scAlbumTracks,
+                                isLoadingAlbumTracks = viewModel.scIsLoadingAlbumTracks,
+                                onPerformSearchOrExtract = {
+                                    viewModel.submitSoundCloudSearchOrUrl { song, pending ->
+                                        viewModel.playYouTubeWithQueue(song, pending)
+                                        viewModel.updatePlayerSheetOpen(true)
+                                    }
+                                },
+                                canGoBackSearch = viewModel.canGoBackInSoundCloudSearch,
+                                onGoBackSearch = viewModel::goBackInSoundCloudSearch,
+                                onExtractItem = viewModel::launchSoundCloudItemExtraction,
+                                onOpenArtist = viewModel::openSoundCloudArtist,
+                                onCloseArtist = viewModel::closeSoundCloudArtist,
+                                onOpenAllArtistSongs = viewModel::openAllScArtistSongs,
+                                onCloseAllArtistSongs = viewModel::closeAllScArtistSongs,
+                                onOpenAllArtistAlbums = viewModel::openAllScArtistAlbums,
+                                onCloseAllArtistAlbums = viewModel::closeAllScArtistAlbums,
+                                onOpenAlbum = viewModel::openSoundCloudAlbum,
+                                onCloseAlbum = viewModel::closeSoundCloudAlbum,
+                                selectedThemeMode = selectedThemeMode,
+                                onSelectThemeMode = viewModel::updateSpatialThemeMode,
+                                onPlayWithQueue = { song, pending ->
+                                    viewModel.playYouTubeWithQueue(song, pending)
+                                    viewModel.updatePlayerSheetOpen(true)
+                                },
+                                onPlayNext = { viewModel.playNextInQueue(it) },
+                                onAddToQueue = { viewModel.addToEndOfQueue(it) },
+                                recentSongs = viewModel.recentSoundCloudSongs,
+                                homeFeed = viewModel.scHomeFeed,
+                                isLoadingHomeFeed = viewModel.scIsLoadingHomeFeed,
+                                homeFeedError = viewModel.scHomeFeedError,
+                                onLoadHomeFeed = viewModel::loadSoundCloudHomeFeedIfNeeded,
+                                onClearRecentSongs = viewModel::clearRecentSoundCloudSongs,
+                                onOpenGlobalHistory = onOpenGlobalHistory,
+                                playlists = viewModel.playlists,
+                                onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
+                                onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
+                                isTabVisible = isSelected,
+                                bottomContentPadding = bottomReservedPadding
+                            )
+                        }
+
                         3 -> PlaylistTabScreen(
                             playlists = viewModel.playlists,
+                            favoriteSongs = viewModel.favoriteSongs,
+                            onToggleFavorite = viewModel::toggleFavorite,
                             currentPlayingSongId = currentPlayingId,
                             onSongSelected = openLocalSong,
                             onShufflePlayAll = shufflePlayList,
@@ -519,6 +687,7 @@ private fun MainTabsHost(
                             onSelectPlaylistId = viewModel::updateSelectedPlaylistId,
                             selectedThemeMode = selectedThemeMode,
                             onSelectThemeMode = viewModel::updateSpatialThemeMode,
+                            onOpenGlobalHistory = onOpenGlobalHistory,
                             isTabVisible = isSelected,
                             bottomContentPadding = bottomReservedPadding
                         )
@@ -526,11 +695,12 @@ private fun MainTabsHost(
                         else -> SongListScreen(
                             songs = allSongs,
                             favoriteSongs = viewModel.favoriteSongs,
-                            isFavoritesMode = tabIndex == 2,
+                            isFavoritesMode = false,
                             currentPlayingSongId = currentPlayingId,
                             playlists = viewModel.playlists,
                             selectedThemeMode = selectedThemeMode,
                             onSelectThemeMode = viewModel::updateSpatialThemeMode,
+                            onOpenGlobalHistory = onOpenGlobalHistory,
                             onNavigateToLocal = { viewModel.updateSelectedTab(0) },
                             bottomContentPadding = bottomReservedPadding,
                             onSongSelected = openLocalSong,
@@ -843,7 +1013,8 @@ private fun LivePlayerSheetOverlay(
                         playlists = viewModel.playlists,
                         onAddSongToPlaylist = { id, s -> viewModel.addSongToPlaylist(id, s) },
                         onCreatePlaylistAndAdd = { name, s -> viewModel.createPlaylistAndAddSong(name, s) },
-                        onArtistClick = viewModel::openArtistFromPlayer
+                        onArtistClick = viewModel::openArtistFromPlayer,
+                        realWaveformBars = viewModel.currentWaveformBars
                     )
                 }
             }

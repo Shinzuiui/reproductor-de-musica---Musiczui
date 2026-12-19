@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
+import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
@@ -158,7 +159,8 @@ fun FullPlayerContent(
     playlists: List<Playlist> = emptyList(),
     onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
     onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> },
-    onArtistClick: ((String) -> Unit)? = null
+    onArtistClick: ((String) -> Unit)? = null,
+    realWaveformBars: FloatArray? = null
 ) {
     var selectedTab by remember { mutableStateOf(PlayerViewTab.NOW_PLAYING) }
     var songPendingPlaylistAdd by remember { mutableStateOf<Song?>(null) }
@@ -185,9 +187,17 @@ fun FullPlayerContent(
         if (currentQueueIndex > 0) queueList.getOrNull(currentQueueIndex - 1)?.albumArtUri else null
     }
 
+    val preferRealWaveformStyle = remember(song.id, song.sourceUrl, song.uri) {
+        val scheme = song.uri.scheme?.lowercase() ?: ""
+        NetworkClient.isSoundCloudUrl(song.sourceUrl) ||
+            (song.sourceUrl.isNullOrBlank() && (scheme == "content" || scheme == "file"))
+    }
+
     val transportBar: @Composable (Boolean) -> Unit = { showWaveform ->
         PlayerTransportBar(
             songId = song.id,
+            realWaveformBars = realWaveformBars,
+            preferRealWaveformStyle = preferRealWaveformStyle,
             isPlaying = isPlaying,
             positionProvider = positionProvider,
             durationProvider = durationProvider,

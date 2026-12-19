@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.musiczui.model.GlobalHistoryEntry
+import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeArtistResult
@@ -118,6 +120,30 @@ class SettingsDataStore(private val context: Context) {
         query: String,
         artist: YouTubeArtistResult?,
         results: List<YouTubeSearchResult>
+    ) = saveSearchStateByPrefix("last_yt", query, artist, results)
+
+    private fun getSavedArtistByPrefix(key: String): YouTubeArtistResult? {
+        val raw = uiPrefs.getString(key, null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            val name = obj.optString("name", "")
+            val url = obj.optString("url", "")
+            if (name.isBlank() || url.isBlank()) null
+            else YouTubeArtistResult(
+                name = name,
+                url = url,
+                thumbnailUrl = obj.optNullableString("thumbnailUrl")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveSearchStateByPrefix(
+        prefix: String,
+        query: String,
+        artist: YouTubeArtistResult?,
+        results: List<YouTubeSearchResult>
     ) {
         val artistJson = artist?.let { a ->
             JSONObject().apply {
@@ -128,10 +154,100 @@ class SettingsDataStore(private val context: Context) {
         }
         val trimmedResults = results.take(25)
         uiPrefs.edit().apply {
-            putString("last_yt_query", query)
-            if (artistJson != null) putString("last_yt_artist_json", artistJson) else remove("last_yt_artist_json")
-            putString("last_yt_results_json", youTubeResultsToJsonArray(trimmedResults).toString())
+            putString("${prefix}_query", query)
+            if (artistJson != null) putString("${prefix}_artist_json", artistJson) else remove("${prefix}_artist_json")
+            putString("${prefix}_results_json", youTubeResultsToJsonArray(trimmedResults).toString())
         }.apply()
+    }
+
+    fun getSavedScQuerySync(): String = uiPrefs.getString("last_sc_query", "") ?: ""
+
+    fun getSavedScResultsSync(): List<YouTubeSearchResult> =
+        parseYouTubeResultsJson(uiPrefs.getString("last_sc_results_json", "") ?: "")
+
+    fun getSavedScArtistSync(): YouTubeArtistResult? = getSavedArtistByPrefix("last_sc_artist_json")
+
+    fun saveScQueryOnlySync(query: String) {
+        uiPrefs.edit().putString("last_sc_query", query).apply()
+    }
+
+    fun saveSoundCloudSearchStateSync(
+        query: String,
+        artist: YouTubeArtistResult?,
+        results: List<YouTubeSearchResult>
+    ) = saveSearchStateByPrefix("last_sc", query, artist, results)
+
+    fun getRecentSoundCloudSongsSync(): List<YouTubeSearchResult> =
+        parseYouTubeResultsJson(uiPrefs.getString("sc_recent_songs_json", "") ?: "")
+
+    @Synchronized
+    fun addRecentSoundCloudSongSync(item: YouTubeSearchResult): List<YouTubeSearchResult> {
+        val currentList = getRecentSoundCloudSongsSync().toMutableList()
+        currentList.removeAll { it.url == item.url }
+        currentList.add(0, item)
+        val trimmed = currentList.take(30)
+        uiPrefs.edit().putString("sc_recent_songs_json", youTubeResultsToJsonArray(trimmed).toString()).apply()
+        return trimmed
+    }
+
+    fun clearRecentSoundCloudSongsSync() {
+        uiPrefs.edit().remove("sc_recent_songs_json").apply()
+    }
+
+    // --- HISTORIAL GLOBAL UNIFICADO (LOCAL + YOUTUBE + SOUNDCLOUD) ---
+
+    private fun historyEntryKey(song: Song, source: MusicSource): String {
+        val remoteKey = NetworkClient.buildCacheKey(song.sourceUrl)
+        return if (source == MusicSource.LOCAL || remoteKey == null) {
+            "local:${song.id}"
+        } else {
+            "${source.name.lowercase()}:$remoteKey"
+        }
+    }
+
+    fun getGlobalHistorySync(): List<GlobalHistoryEntry> {
+        val raw = uiPrefs.getString("global_play_history_json", null)
+        if (raw.isNullOrBlank()) return emptyList()
+        val out = mutableListOf<GlobalHistoryEntry>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val songObj = obj.optJSONObject("song") ?: continue
+                val srcName = obj.optString("source", MusicSource.LOCAL.name)
+                val source = runCatching { MusicSource.valueOf(srcName) }.getOrDefault(MusicSource.LOCAL)
+                val playedAtMs = obj.optLong("playedAtMs", 0L)
+                out.add(GlobalHistoryEntry(song = songObj.toSong(), source = source, playedAtMs = playedAtMs))
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    @Synchronized
+    fun addGlobalHistoryEntrySync(song: Song, source: MusicSource): List<GlobalHistoryEntry> {
+        val now = System.currentTimeMillis()
+        val newEntry = GlobalHistoryEntry(song = song, source = source, playedAtMs = now)
+        val newKey = historyEntryKey(song, source)
+        val current = getGlobalHistorySync().toMutableList()
+        current.removeAll { historyEntryKey(it.song, it.source) == newKey }
+        current.add(0, newEntry)
+        val trimmed = current.take(80)
+        val arr = JSONArray()
+        for (entry in trimmed) {
+            arr.put(
+                JSONObject().apply {
+                    put("song", entry.song.toJsonObject())
+                    put("source", entry.source.name)
+                    put("playedAtMs", entry.playedAtMs)
+                }
+            )
+        }
+        uiPrefs.edit().putString("global_play_history_json", arr.toString()).apply()
+        return trimmed
+    }
+
+    fun clearGlobalHistorySync() {
+        uiPrefs.edit().remove("global_play_history_json").apply()
     }
 
     // --- RECOMENDACIONES PERSONALES (AFINIDAD LOCAL, ROTACIÓN Y CACHÉ DE FEED) ---
@@ -212,13 +328,15 @@ class SettingsDataStore(private val context: Context) {
     }
 
     @Synchronized
-    fun recordAffinitySignal(
+    private fun recordAffinitySignalForPrefix(
+        prefix: String,
         artistRaw: String,
-        videoId: String?,
+        trackKey: String?,
         trackTitle: String?,
+        trackExtra: String?,
         deltaScore: Double,
-        isPlay: Boolean = false,
-        isSkip: Boolean = false
+        isPlay: Boolean,
+        isSkip: Boolean
     ) {
         val now = System.currentTimeMillis()
         val editor = uiPrefs.edit()
@@ -226,7 +344,8 @@ class SettingsDataStore(private val context: Context) {
         val cleanArtist = normalizeAffinityArtist(artistRaw)
         if (cleanArtist != null) {
             val aKey = cleanArtist.lowercase()
-            val artists = parseAffinityArray(uiPrefs.getString("yt_artist_affinity_json", "") ?: "")
+            val prefKey = "${prefix}_artist_affinity_json"
+            val artists = parseAffinityArray(uiPrefs.getString(prefKey, "") ?: "")
             val idx = artists.indexOfFirst { it.key == aKey }
             if (idx >= 0) {
                 val prev = artists[idx]
@@ -253,13 +372,15 @@ class SettingsDataStore(private val context: Context) {
             val trimmedArtists = artists
                 .sortedByDescending { decayedScore(it.score, it.lastUpdatedMs, now) }
                 .take(60)
-            editor.putString("yt_artist_affinity_json", affinityListToJson(trimmedArtists))
+            editor.putString(prefKey, affinityListToJson(trimmedArtists))
         }
 
-        if (!videoId.isNullOrBlank()) {
-            val tracks = parseAffinityArray(uiPrefs.getString("yt_track_affinity_json", "") ?: "")
-            val idx = tracks.indexOfFirst { it.key == videoId }
-            val safeTitle = trackTitle?.takeIf { it.isNotBlank() } ?: videoId
+        if (!trackKey.isNullOrBlank()) {
+            val prefKey = "${prefix}_track_affinity_json"
+            val tracks = parseAffinityArray(uiPrefs.getString(prefKey, "") ?: "")
+            val idx = tracks.indexOfFirst { it.key == trackKey }
+            val safeTitle = trackTitle?.takeIf { it.isNotBlank() } ?: trackKey
+            val resolvedExtra = trackExtra?.takeIf { it.isNotBlank() } ?: cleanArtist ?: ""
             if (idx >= 0) {
                 val prev = tracks[idx]
                 val decayed = decayedScore(prev.score, prev.lastUpdatedMs, now)
@@ -269,50 +390,76 @@ class SettingsDataStore(private val context: Context) {
                     plays = prev.plays + if (isPlay) 1 else 0,
                     skips = prev.skips + if (isSkip) 1 else 0,
                     lastUpdatedMs = now,
-                    extra = cleanArtist ?: prev.extra
+                    extra = resolvedExtra.ifBlank { prev.extra }
                 )
             } else {
                 tracks.add(
                     AffinityEntry(
-                        key = videoId,
+                        key = trackKey,
                         displayName = safeTitle,
                         score = deltaScore.coerceIn(-10.0, 200.0),
                         plays = if (isPlay) 1 else 0,
                         skips = if (isSkip) 1 else 0,
                         lastUpdatedMs = now,
-                        extra = cleanArtist ?: ""
+                        extra = resolvedExtra
                     )
                 )
             }
             val trimmedTracks = tracks
                 .sortedByDescending { decayedScore(it.score, it.lastUpdatedMs, now) }
                 .take(120)
-            editor.putString("yt_track_affinity_json", affinityListToJson(trimmedTracks))
+            editor.putString(prefKey, affinityListToJson(trimmedTracks))
         }
 
         editor.apply()
     }
 
-    fun getTopAffinityArtists(limit: Int = 15): List<String> {
+    fun recordAffinitySignal(
+        artistRaw: String,
+        videoId: String?,
+        trackTitle: String?,
+        deltaScore: Double,
+        isPlay: Boolean = false,
+        isSkip: Boolean = false
+    ) = recordAffinitySignalForPrefix("yt", artistRaw, videoId, trackTitle, null, deltaScore, isPlay, isSkip)
+
+    fun recordSoundCloudAffinitySignal(
+        artistRaw: String,
+        trackUrl: String?,
+        trackTitle: String?,
+        deltaScore: Double,
+        isPlay: Boolean = false,
+        isSkip: Boolean = false
+    ) = recordAffinitySignalForPrefix("sc", artistRaw, trackUrl, trackTitle, trackUrl, deltaScore, isPlay, isSkip)
+
+    private fun getTopAffinityArtistsForPrefix(prefix: String, limit: Int): List<String> {
         val now = System.currentTimeMillis()
-        return parseAffinityArray(uiPrefs.getString("yt_artist_affinity_json", "") ?: "")
+        return parseAffinityArray(uiPrefs.getString("${prefix}_artist_affinity_json", "") ?: "")
             .filter { decayedScore(it.score, it.lastUpdatedMs, now) > 0.2 }
             .sortedByDescending { decayedScore(it.score, it.lastUpdatedMs, now) }
             .map { it.displayName }
             .take(limit)
     }
 
-    fun getTopAffinityVideoIds(limit: Int = 10): List<String> {
+    private fun getTopAffinityTrackKeysForPrefix(prefix: String, limit: Int): List<String> {
         val now = System.currentTimeMillis()
-        return parseAffinityArray(uiPrefs.getString("yt_track_affinity_json", "") ?: "")
+        return parseAffinityArray(uiPrefs.getString("${prefix}_track_affinity_json", "") ?: "")
             .filter { decayedScore(it.score, it.lastUpdatedMs, now) > 0.2 }
             .sortedByDescending { decayedScore(it.score, it.lastUpdatedMs, now) }
             .map { it.key }
             .take(limit)
     }
 
-    fun getRecentDiscoverySeeds(): List<String> {
-        val raw = uiPrefs.getString("yt_recent_discovery_seeds", "") ?: ""
+    fun getTopAffinityArtists(limit: Int = 15): List<String> = getTopAffinityArtistsForPrefix("yt", limit)
+
+    fun getTopAffinityVideoIds(limit: Int = 10): List<String> = getTopAffinityTrackKeysForPrefix("yt", limit)
+
+    fun getTopScAffinityArtists(limit: Int = 15): List<String> = getTopAffinityArtistsForPrefix("sc", limit)
+
+    fun getTopScAffinityTrackUrls(limit: Int = 10): List<String> = getTopAffinityTrackKeysForPrefix("sc", limit)
+
+    private fun getRecentDiscoverySeedsForPrefix(prefix: String): List<String> {
+        val raw = uiPrefs.getString("${prefix}_recent_discovery_seeds", "") ?: ""
         if (raw.isBlank()) return emptyList()
         return try {
             val arr = JSONArray(raw)
@@ -326,16 +473,24 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    fun pushDiscoverySeed(artistName: String) {
+    private fun pushDiscoverySeedForPrefix(prefix: String, artistName: String) {
         val trimmed = artistName.trim()
         if (trimmed.isBlank()) return
-        val updated = getRecentDiscoverySeeds().toMutableList()
+        val updated = getRecentDiscoverySeedsForPrefix(prefix).toMutableList()
         updated.removeAll { it.equals(trimmed, ignoreCase = true) }
         updated.add(0, trimmed)
         val arr = JSONArray()
         updated.take(6).forEach { arr.put(it) }
-        uiPrefs.edit().putString("yt_recent_discovery_seeds", arr.toString()).apply()
+        uiPrefs.edit().putString("${prefix}_recent_discovery_seeds", arr.toString()).apply()
     }
+
+    fun getRecentDiscoverySeeds(): List<String> = getRecentDiscoverySeedsForPrefix("yt")
+
+    fun pushDiscoverySeed(artistName: String) = pushDiscoverySeedForPrefix("yt", artistName)
+
+    fun getRecentScDiscoverySeeds(): List<String> = getRecentDiscoverySeedsForPrefix("sc")
+
+    fun pushScDiscoverySeed(artistName: String) = pushDiscoverySeedForPrefix("sc", artistName)
 
     private fun artistsToJsonArray(artists: List<YouTubeArtistResult>): JSONArray = JSONArray().apply {
         for (a in artists) {
@@ -368,8 +523,8 @@ class SettingsDataStore(private val context: Context) {
         return out
     }
 
-    fun getCachedHomeFeedSync(): YouTubeHomeFeed? {
-        val raw = uiPrefs.getString("yt_home_feed_json", null) ?: return null
+    private fun getCachedHomeFeedForPrefix(key: String): YouTubeHomeFeed? {
+        val raw = uiPrefs.getString(key, null) ?: return null
         return try {
             val obj = JSONObject(raw)
             val feed = YouTubeHomeFeed(
@@ -386,7 +541,7 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    fun saveCachedHomeFeedSync(feed: YouTubeHomeFeed) {
+    private fun saveCachedHomeFeedForPrefix(key: String, feed: YouTubeHomeFeed) {
         val obj = JSONObject().apply {
             put("generatedAtMs", feed.generatedAtMs)
             put("quickPicks", youTubeResultsToJsonArray(feed.quickPicks))
@@ -395,8 +550,16 @@ class SettingsDataStore(private val context: Context) {
             put("relatedArtists", artistsToJsonArray(feed.relatedArtists))
             put("moreForYou", youTubeResultsToJsonArray(feed.moreForYou))
         }
-        uiPrefs.edit().putString("yt_home_feed_json", obj.toString()).apply()
+        uiPrefs.edit().putString(key, obj.toString()).apply()
     }
+
+    fun getCachedHomeFeedSync(): YouTubeHomeFeed? = getCachedHomeFeedForPrefix("yt_home_feed_json")
+
+    fun saveCachedHomeFeedSync(feed: YouTubeHomeFeed) = saveCachedHomeFeedForPrefix("yt_home_feed_json", feed)
+
+    fun getCachedScHomeFeedSync(): YouTubeHomeFeed? = getCachedHomeFeedForPrefix("sc_home_feed_json")
+
+    fun saveCachedScHomeFeedSync(feed: YouTubeHomeFeed) = saveCachedHomeFeedForPrefix("sc_home_feed_json", feed)
 
     companion object {
         // DSP Keys

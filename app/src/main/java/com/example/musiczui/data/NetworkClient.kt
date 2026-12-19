@@ -54,8 +54,48 @@ object NetworkClient {
         }
     }
 
+    fun isSoundCloudUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.lowercase()
+        return lower.contains("soundcloud.com") ||
+            lower.contains("sndcdn.com") ||
+            lower.contains("media-streaming.soundcloud.cloud")
+    }
+
+    fun isSoundCloudCdnMediaUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.lowercase()
+        return lower.contains("media-streaming.soundcloud.cloud") || lower.contains("sndcdn.com")
+    }
+
+    fun canonicalizeSoundCloudUrl(url: String): String {
+        val trimmed = url.trim()
+        return try {
+            val parsed = Uri.parse(trimmed)
+            val host = (parsed.host ?: "").lowercase().replace(Regex("^m\\."), "")
+            val path = (parsed.path ?: "").lowercase().trimEnd('/')
+            if (host.isNotBlank()) "https://$host$path" else trimmed.substringBefore('?').substringBefore('#').trimEnd('/').lowercase()
+        } catch (_: Exception) {
+            trimmed.substringBefore('?').substringBefore('#').trimEnd('/').lowercase()
+        }
+    }
+
+    private fun fnv1a64(input: String): Long {
+        var hash = -3750763034362895579L // 0xcbf29ce484222325L (FNV-1a offset basis)
+        val prime = 1099511628211L
+        for (i in input.indices) {
+            hash = hash xor input[i].code.toLong()
+            hash *= prime
+        }
+        return hash
+    }
+
     fun buildCacheKey(sourceUrl: String?): String? {
         if (sourceUrl.isNullOrBlank()) return null
+        if (isSoundCloudUrl(sourceUrl)) {
+            val canonical = canonicalizeSoundCloudUrl(sourceUrl)
+            return "sc_${fnv1a64(canonical).toULong().toString(16)}"
+        }
         val videoId = extractVideoId(sourceUrl)
         return if (videoId != null) {
             "yt_$videoId"
@@ -64,20 +104,20 @@ object NetworkClient {
         }
     }
 
+    fun buildStableOnlineSongId(url: String): Long {
+        if (isSoundCloudUrl(url)) {
+            val canonical = "sc:" + canonicalizeSoundCloudUrl(url)
+            return fnv1a64(canonical) or Long.MIN_VALUE
+        }
+        val canonical = extractVideoId(url) ?: url.trim()
+        return fnv1a64(canonical) or Long.MIN_VALUE
+    }
+
     /**
      * Genera un identificador estable negativo de 64 bits (FNV-1a) usando el videoId canónico,
      * evitando colisiones con IDs positivos de MediaStore y duplicados entre youtu.be / music.youtube / www.
      */
-    fun buildStableYouTubeSongId(url: String): Long {
-        val canonical = extractVideoId(url) ?: url.trim()
-        var hash = -3750763034362895579L // 0xcbf29ce484222325L (FNV-1a offset basis)
-        val prime = 1099511628211L
-        for (i in canonical.indices) {
-            hash = hash xor canonical[i].code.toLong()
-            hash *= prime
-        }
-        return hash or Long.MIN_VALUE
-    }
+    fun buildStableYouTubeSongId(url: String): Long = buildStableOnlineSongId(url)
 
     fun getFriendlyErrorMessage(t: Throwable?, context: Context? = null): String =
         classifyErrorMessage(
@@ -145,6 +185,16 @@ object NetworkClient {
                 msg.contains("age restricted", ignoreCase = true)
             ) {
                 return "Restringida por edad"
+            }
+
+            if (msg.contains("SoundCloud Go+", ignoreCase = true) ||
+                msg.contains("preview de 30 s", ignoreCase = true)
+            ) {
+                return "Solo para SoundCloud Go+"
+            }
+
+            if (msg.contains("DRM", ignoreCase = true)) {
+                return "Protegida por DRM"
             }
 
             if (className.contains("PaidContent", ignoreCase = true) ||

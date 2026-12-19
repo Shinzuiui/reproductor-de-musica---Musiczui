@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,6 +35,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -69,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.musiczui.PlaybackService
 import com.example.musiczui.YouTubeHelper
+import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.PlaylistDownloadState
 import com.example.musiczui.model.Song
@@ -102,9 +107,13 @@ import com.example.musiczui.ui.theme.SpatialTextPrimary
 import com.example.musiczui.ui.theme.SpatialTextSecondary
 import com.example.musiczui.ui.theme.SpatialThemeMode
 
+const val FAVORITES_PLAYLIST_ID = "__favorites_special__"
+
 @Composable
 fun PlaylistTabScreen(
     playlists: List<Playlist>,
+    favoriteSongs: List<Song> = emptyList(),
+    onToggleFavorite: (Song) -> Unit = {},
     currentPlayingSongId: Long?,
     onSongSelected: (Song, List<Song>) -> Unit,
     onShufflePlayAll: (List<Song>) -> Unit,
@@ -126,12 +135,22 @@ fun PlaylistTabScreen(
     onSelectPlaylistId: (String?) -> Unit = {},
     selectedThemeMode: SpatialThemeMode = SpatialThemeMode.DYNAMIC_ARTWORK,
     onSelectThemeMode: (SpatialThemeMode) -> Unit = {},
+    onOpenGlobalHistory: () -> Unit = {},
     isTabVisible: Boolean = true,
     bottomContentPadding: Dp = 156.dp
 ) {
     val context = LocalContext.current
 
-    val activePlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+    val isFavoritesSpecial = selectedPlaylistId == FAVORITES_PLAYLIST_ID
+    val activePlaylist = if (isFavoritesSpecial) {
+        Playlist(
+            id = FAVORITES_PLAYLIST_ID,
+            name = "Favoritos",
+            songs = favoriteSongs
+        )
+    } else {
+        playlists.firstOrNull { it.id == selectedPlaylistId }
+    }
 
     BackHandler(enabled = isTabVisible && activePlaylist != null) {
         onSelectPlaylistId(null)
@@ -221,16 +240,16 @@ fun PlaylistTabScreen(
         )
     }
 
-    // --- DIÁLOGO: IMPORTAR PLAYLIST DE YOUTUBE / YOUTUBE MUSIC ---
+    // --- DIÁLOGO: IMPORTAR PLAYLIST (YOUTUBE O SOUNDCLOUD) ---
     if (showImportDialog) {
         SpatialDialog(
             onDismissRequest = { if (!isImporting) showImportDialog = false },
-            title = "Importar de YouTube",
-            subtitle = "Pública u Oculta (No listada)",
+            title = "Importar playlist",
+            subtitle = "YouTube o SoundCloud (Likes, Perfil o Set)",
             icon = Icons.Rounded.Download,
             content = {
                 Text(
-                    text = "Pega el enlace de YouTube o YouTube Music para crear la playlist y mantenerla sincronizada:",
+                    text = "Pega una playlist pública u oculta de YouTube Music, o tu perfil / /likes / set de SoundCloud para crear una playlist sincronizada:",
                     style = MaterialTheme.typography.bodySmall,
                     color = SpatialTextSecondary
                 )
@@ -238,7 +257,7 @@ fun PlaylistTabScreen(
                 SpatialInputField(
                     value = importUrl,
                     onValueChange = { importUrl = it },
-                    placeholder = "https://music.youtube.com/playlist?list=...",
+                    placeholder = "https://music.youtube.com/... o https://soundcloud.com/...",
                     enabled = !isImporting
                 )
                 if (isImporting) {
@@ -285,17 +304,17 @@ fun PlaylistTabScreen(
         )
     }
 
-    // --- DIÁLOGO: VINCULAR ENLACE DE YOUTUBE ---
+    // --- DIÁLOGO: VINCULAR ENLACE DE YOUTUBE O SOUNDCLOUD ---
     if (playlistToLinkUrl != null) {
         val targetPlaylist = playlistToLinkUrl!!
         SpatialDialog(
             onDismissRequest = { if (!isLinkingAndSyncing) playlistToLinkUrl = null },
-            title = "Vincular YouTube",
+            title = "Vincular enlace",
             subtitle = targetPlaylist.name,
             icon = Icons.Rounded.Link,
             content = {
                 Text(
-                    text = "Pega un enlace Público u Oculto de YouTube Music para sincronizar canciones nuevas en esta lista:",
+                    text = "Pega una playlist de YouTube Music o un perfil / /likes / set de SoundCloud para sincronizar canciones nuevas en esta lista:",
                     style = MaterialTheme.typography.bodySmall,
                     color = SpatialTextSecondary
                 )
@@ -303,7 +322,7 @@ fun PlaylistTabScreen(
                 SpatialInputField(
                     value = linkUrlValue,
                     onValueChange = { linkUrlValue = it },
-                    placeholder = "https://music.youtube.com/playlist?list=...",
+                    placeholder = "https://music.youtube.com/... o https://soundcloud.com/...",
                     enabled = !isLinkingAndSyncing
                 )
                 if (isLinkingAndSyncing) {
@@ -376,10 +395,12 @@ fun PlaylistTabScreen(
 
     // --- VISTA 1: DETALLE DE UNA PLAYLIST SELECCIONADA ---
     if (activePlaylist != null) {
-        val isSyncingActive = syncingPlaylistIds.contains(activePlaylist.id)
+        val isSyncingActive = !isFavoritesSpecial && syncingPlaylistIds.contains(activePlaylist.id)
         val firstArt = activePlaylist.songs.firstOrNull { it.albumArtUri != null }?.albumArtUri
-        val remoteCacheKeys = remember(activePlaylist.id, activePlaylist.songs) {
-            activePlaylist.songs
+        val remoteCacheKeys = remember(isFavoritesSpecial, activePlaylist.id, activePlaylist.songs) {
+            if (isFavoritesSpecial) emptyList()
+            else activePlaylist.songs
+                .filter { !it.sourceUrl.isNullOrBlank() && !NetworkClient.isSoundCloudUrl(it.sourceUrl) }
                 .mapNotNull { YouTubeHelper.buildCacheKey(it.sourceUrl) }
                 .distinct()
         }
@@ -388,9 +409,9 @@ fun PlaylistTabScreen(
                 PlaybackService.isTrackOfflineDownloadedByKey(context, it)
             }.toHashSet()
         }
-        val isDownloadingThis = YouTubeHelper.isYouTubeSupported && downloadState.activePlaylistId == activePlaylist.id
-        val isQueuedThis = YouTubeHelper.isYouTubeSupported && activePlaylist.id in downloadState.queuedPlaylistIds
-        val hasRemoteTracks = YouTubeHelper.isYouTubeSupported && remoteCacheKeys.isNotEmpty()
+        val isDownloadingThis = !isFavoritesSpecial && YouTubeHelper.isYouTubeSupported && downloadState.activePlaylistId == activePlaylist.id
+        val isQueuedThis = !isFavoritesSpecial && YouTubeHelper.isYouTubeSupported && activePlaylist.id in downloadState.queuedPlaylistIds
+        val hasRemoteTracks = !isFavoritesSpecial && YouTubeHelper.isYouTubeSupported && remoteCacheKeys.isNotEmpty()
         val missingOfflineCount = (remoteCacheKeys.size - offlineDownloadedKeys.size).coerceAtLeast(0)
         val isAllRemoteOffline = hasRemoteTracks && missingOfflineCount == 0
 
@@ -414,10 +435,15 @@ fun PlaylistTabScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (YouTubeHelper.isYouTubeSupported) {
+                    if (YouTubeHelper.isYouTubeSupported && !isFavoritesSpecial) {
+                        val isScActive = NetworkClient.isSoundCloudUrl(activePlaylist.sourceUrl)
                         if (!activePlaylist.sourceUrl.isNullOrBlank()) {
                             SpatialPillChip(
-                                label = if (isSyncingActive) "Sincronizando..." else "Sincronizar YT",
+                                label = when {
+                                    isSyncingActive -> "Sincronizando..."
+                                    isScActive -> "Sincronizar SC"
+                                    else -> "Sincronizar YT"
+                                },
                                 icon = Icons.Rounded.Sync,
                                 selected = isSyncingActive,
                                 enabled = !isSyncingActive,
@@ -429,7 +455,7 @@ fun PlaylistTabScreen(
                             )
                         } else {
                             SpatialPillChip(
-                                label = "Vincular YT",
+                                label = "Vincular",
                                 icon = Icons.Rounded.Link,
                                 selected = false,
                                 onClick = {
@@ -502,7 +528,11 @@ fun PlaylistTabScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Esta playlist está vacía. Usa el menú de opciones (⋮) en cualquier canción local o de YouTube para agregarla aquí.",
+                                text = if (isFavoritesSpecial) {
+                                    "Aún no tienes canciones favoritas. Toca el corazón en cualquier canción local, de YouTube o de SoundCloud para guardarla aquí."
+                                } else {
+                                    "Esta playlist está vacía. Usa el menú de opciones (⋮) en cualquier canción local, de YouTube o SoundCloud para agregarla aquí."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = SpatialTextSecondary,
                                 textAlign = TextAlign.Center
@@ -517,7 +547,7 @@ fun PlaylistTabScreen(
                     activePlaylist.id,
                     songSearchQuery.isBlank()
                 )
-                val canReorder = songSearchQuery.isBlank() && activePlaylist.songs.size > 1
+                val canReorder = !isFavoritesSpecial && songSearchQuery.isBlank() && activePlaylist.songs.size > 1
 
                 val filteredPlaylistSongs = if (songSearchQuery.isBlank()) {
                     activePlaylist.songs
@@ -556,29 +586,63 @@ fun PlaylistTabScreen(
                             Box(
                                 modifier = Modifier
                                     .size(164.dp)
-                                    .shadow(22.dp, RoundedCornerShape(26.dp), spotColor = Color.Black.copy(alpha = 0.7f))
+                                    .shadow(22.dp, RoundedCornerShape(26.dp), spotColor = if (isFavoritesSpecial) SpatialRose.copy(alpha = 0.5f) else Color.Black.copy(alpha = 0.7f))
                                     .clip(RoundedCornerShape(26.dp))
-                                    .background(SpatialGlassSurfaceRaised)
+                                    .background(
+                                        if (isFavoritesSpecial) {
+                                            Brush.linearGradient(
+                                                listOf(SpatialRose.copy(alpha = 0.85f), Color(0xFF7B285A))
+                                            )
+                                        } else {
+                                            Brush.linearGradient(
+                                                listOf(SpatialGlassSurfaceRaised, SpatialGlassSurfaceRaised)
+                                            )
+                                        }
+                                    )
                                     .border(
                                         1.dp,
-                                        Brush.linearGradient(listOf(SpatialBorderLight, SpatialBorderSubtle)),
+                                        Brush.linearGradient(
+                                            if (isFavoritesSpecial) {
+                                                listOf(SpatialRose.copy(alpha = 0.7f), SpatialBorderSubtle)
+                                            } else {
+                                                listOf(SpatialBorderLight, SpatialBorderSubtle)
+                                            }
+                                        ),
                                         RoundedCornerShape(26.dp)
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                                    contentDescription = null,
-                                    tint = SpatialTextMuted,
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                if (firstArt != null) {
-                                    AsyncImage(
-                                        model = firstArt,
-                                        contentDescription = activePlaylist.name,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
+                                if (isFavoritesSpecial) {
+                                    if (firstArt != null) {
+                                        AsyncImage(
+                                            model = firstArt,
+                                            contentDescription = null,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop,
+                                            alpha = 0.28f
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.Favorite,
+                                        contentDescription = "Favoritos",
+                                        tint = SpatialFrostWhite,
+                                        modifier = Modifier.size(62.dp)
                                     )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        contentDescription = null,
+                                        tint = SpatialTextMuted,
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                    if (firstArt != null) {
+                                        AsyncImage(
+                                            model = firstArt,
+                                            contentDescription = activePlaylist.name,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    }
                                 }
                             }
 
@@ -599,7 +663,14 @@ fun PlaylistTabScreen(
                                 text = buildString {
                                     append("${activePlaylist.songs.size} canciones")
                                     if (!activePlaylist.sourceUrl.isNullOrBlank()) {
-                                        append(if (isSyncingActive) " • Sincronizando..." else " • Sincronizada con YouTube")
+                                        val isScActive = NetworkClient.isSoundCloudUrl(activePlaylist.sourceUrl)
+                                        append(
+                                            when {
+                                                isSyncingActive -> " • Sincronizando..."
+                                                isScActive -> " • Sincronizada con SoundCloud"
+                                                else -> " • Sincronizada con YouTube"
+                                            }
+                                        )
                                     }
                                     if (activePlaylist.isDownloadedOffline && isAllRemoteOffline) {
                                         append(" • Sin conexión")
@@ -858,12 +929,16 @@ fun PlaylistTabScreen(
                                     }
                                 )
                                 SpatialDropdownItem(
-                                    text = "Quitar de la playlist",
-                                    icon = Icons.Rounded.PlaylistRemove,
+                                    text = if (isFavoritesSpecial) "Quitar de favoritos" else "Quitar de la playlist",
+                                    icon = if (isFavoritesSpecial) Icons.Rounded.FavoriteBorder else Icons.Rounded.PlaylistRemove,
                                     tint = SpatialDanger,
                                     onClick = {
                                         dismissMenu()
-                                        onRemoveSongFromPlaylist(activePlaylist.id, song.id)
+                                        if (isFavoritesSpecial) {
+                                            onToggleFavorite(song)
+                                        } else {
+                                            onRemoveSongFromPlaylist(activePlaylist.id, song.id)
+                                        }
                                     }
                                 )
                             }
@@ -879,13 +954,20 @@ fun PlaylistTabScreen(
             SpatialSectionHeader(
                 eyebrow = "Colecciones",
                 title = "Playlists",
-                subtitle = "${playlists.size} listas guardadas",
+                subtitle = "${playlists.size} listas guardadas • Favoritos",
                 actions = {
-                    if (YouTubeHelper.isYouTubeSupported) {
+                    SpatialGlassIconButton(
+                        onClick = onOpenGlobalHistory,
+                        icon = Icons.Rounded.History,
+                        contentDescription = "Historial global",
+                        size = 40.dp,
+                        iconSize = 19.dp
+                    )
+                    if (YouTubeHelper.isYouTubeSupported && !isFavoritesSpecial) {
                         SpatialGlassIconButton(
                             onClick = { showImportDialog = true },
                             icon = Icons.Rounded.Download,
-                            contentDescription = "Importar playlist de YouTube"
+                            contentDescription = "Importar playlist"
                         )
                     }
                     SpatialGlassIconButton(
@@ -902,28 +984,6 @@ fun PlaylistTabScreen(
                 }
             )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SpatialPillChip(
-                    label = "Nueva playlist",
-                    icon = Icons.Rounded.Add,
-                    selected = false,
-                    onClick = { showCreateDialog = true }
-                )
-                if (YouTubeHelper.isYouTubeSupported) {
-                    SpatialPillChip(
-                        label = "Importar de YouTube",
-                        icon = Icons.Rounded.Link,
-                        selected = false,
-                        onClick = { showImportDialog = true }
-                    )
-                }
-            }
-
             if (playlists.isNotEmpty()) {
                 SpatialSearchBar(
                     query = playlistSearchQuery,
@@ -933,82 +993,229 @@ fun PlaylistTabScreen(
                 )
             }
 
-            if (playlists.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 24.dp)
-                        .padding(bottom = bottomContentPadding / 2),
-                    contentAlignment = Alignment.Center
-                ) {
-                    SpatialGlassSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(28.dp),
-                        containerColor = SpatialGlassSurfaceRaised
+            val filteredPlaylists = if (playlistSearchQuery.isBlank()) {
+                playlists
+            } else {
+                val q = playlistSearchQuery.trim()
+                playlists.filter { it.name.contains(q, ignoreCase = true) }
+            }
+            val showFavoritesBanner = playlistSearchQuery.isBlank() ||
+                "favoritos".contains(playlistSearchQuery.trim(), ignoreCase = true)
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = bottomContentPadding
+                ),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                if (showFavoritesBanner) {
+                    item(
+                        key = FAVORITES_PLAYLIST_ID,
+                        span = { GridItemSpan(2) }
                     ) {
-                        Column(
+                        val favFirstArt = favoriteSongs.firstOrNull { it.albumArtUri != null }?.albumArtUri
+                        SpatialGlassSurface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .height(114.dp)
+                                .border(
+                                    width = 1.dp,
+                                    brush = Brush.linearGradient(
+                                        listOf(SpatialRose.copy(alpha = 0.55f), SpatialBorderSubtle)
+                                    ),
+                                    shape = RoundedCornerShape(24.dp)
+                                ),
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = Color.Transparent,
+                            elevationShadow = 14.dp,
+                            onClick = { onSelectPlaylistId(FAVORITES_PLAYLIST_ID) }
                         ) {
-                            SpatialGlassSurface(
-                                modifier = Modifier.size(64.dp),
-                                shape = CircleShape,
-                                containerColor = SpatialGlassSurfaceRaised
-                            ) {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                                        contentDescription = null,
-                                        tint = SpatialFrostWhite,
-                                        modifier = Modifier.size(30.dp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                SpatialRose.copy(alpha = 0.30f),
+                                                Color(0xFF7B285A).copy(alpha = 0.24f),
+                                                SpatialGlassSurfaceRaised
+                                            )
+                                        )
                                     )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(76.dp)
+                                            .shadow(12.dp, RoundedCornerShape(20.dp), spotColor = SpatialRose.copy(alpha = 0.5f))
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(SpatialRose, Color(0xFF7B285A))
+                                                )
+                                            )
+                                            .border(
+                                                1.dp,
+                                                Color.White.copy(alpha = 0.28f),
+                                                RoundedCornerShape(20.dp)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (favFirstArt != null) {
+                                            AsyncImage(
+                                                model = favFirstArt,
+                                                contentDescription = null,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop,
+                                                alpha = 0.26f
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Favorite,
+                                            contentDescription = "Favoritos",
+                                            tint = SpatialFrostWhite,
+                                            modifier = Modifier.size(34.dp)
+                                        )
+                                    }
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "DESTACADA",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SpatialRose.copy(alpha = 0.95f),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Favoritos",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SpatialTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = if (favoriteSongs.size == 1) "1 canción guardada" else "${favoriteSongs.size} canciones guardadas",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SpatialTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    if (favoriteSongs.isNotEmpty()) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Surface(
+                                                onClick = { onShufflePlayAll(favoriteSongs) },
+                                                modifier = Modifier.size(36.dp),
+                                                shape = CircleShape,
+                                                color = Color.White.copy(alpha = 0.16f)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Shuffle,
+                                                        contentDescription = "Favoritos aleatorio",
+                                                        tint = SpatialFrostWhite,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                onClick = { onSongSelected(favoriteSongs.first(), favoriteSongs) },
+                                                modifier = Modifier.size(38.dp),
+                                                shape = CircleShape,
+                                                color = SpatialFrostWhite.copy(alpha = 0.96f),
+                                                shadowElevation = 8.dp
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        contentDescription = "Reproducir favoritos",
+                                                        tint = SpatialObsidian,
+                                                        modifier = Modifier.size(21.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "Aún no tienes playlists",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = SpatialTextPrimary
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Crea una lista local o importa tus playlists favoritas de YouTube Music.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = SpatialTextSecondary,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            SpatialActionButton(
-                                text = "Crear primera playlist",
-                                icon = Icons.Rounded.Add,
-                                primary = true,
-                                onClick = { showCreateDialog = true }
-                            )
                         }
                     }
                 }
-            } else {
-                val filteredPlaylists = if (playlistSearchQuery.isBlank()) {
-                    playlists
-                } else {
-                    val q = playlistSearchQuery.trim()
-                    playlists.filter { it.name.contains(q, ignoreCase = true) }
-                }
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 12.dp,
-                        bottom = bottomContentPadding
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
+                if (playlists.isEmpty()) {
+                    item(
+                        key = "empty_playlists_card",
+                        span = { GridItemSpan(2) }
+                    ) {
+                        SpatialGlassSurface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            shape = RoundedCornerShape(28.dp),
+                            containerColor = SpatialGlassSurfaceRaised
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 26.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                SpatialGlassSurface(
+                                    modifier = Modifier.size(60.dp),
+                                    shape = CircleShape,
+                                    containerColor = SpatialGlassSurfaceRaised
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                            contentDescription = null,
+                                            tint = SpatialFrostWhite,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Aún no tienes playlists",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = SpatialTextPrimary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Crea una lista local o importa tus playlists favoritas de YouTube Music.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SpatialTextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                SpatialActionButton(
+                                    text = "Crear primera playlist",
+                                    icon = Icons.Rounded.Add,
+                                    primary = true,
+                                    onClick = { showCreateDialog = true }
+                                )
+                            }
+                        }
+                    }
+                } else {
                     items(
                         items = filteredPlaylists,
                         key = { it.id }
@@ -1019,7 +1226,10 @@ fun PlaylistTabScreen(
                         val isDlActive = downloadState.activePlaylistId == playlist.id
                         val isDlQueued = playlist.id in downloadState.queuedPlaylistIds
                         val cardRemoteKeys = remember(playlist.id, playlist.songs) {
-                            playlist.songs.mapNotNull { YouTubeHelper.buildCacheKey(it.sourceUrl) }.distinct()
+                            playlist.songs
+                                .filter { !it.sourceUrl.isNullOrBlank() && !NetworkClient.isSoundCloudUrl(it.sourceUrl) }
+                                .mapNotNull { YouTubeHelper.buildCacheKey(it.sourceUrl) }
+                                .distinct()
                         }
                         val cardOfflineCount = remember(playlist.id, playlist.songs, downloadState.offlineVersion) {
                             cardRemoteKeys.count { PlaybackService.isTrackOfflineDownloadedByKey(context, it) }
@@ -1062,6 +1272,7 @@ fun PlaylistTabScreen(
                                     }
                                 }
                                 if (YouTubeHelper.isYouTubeSupported && !playlist.sourceUrl.isNullOrBlank()) {
+                                    val isScItem = NetworkClient.isSoundCloudUrl(playlist.sourceUrl)
                                     Surface(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
@@ -1076,12 +1287,16 @@ fun PlaylistTabScreen(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Sync,
-                                                contentDescription = "YouTube Sync",
+                                                contentDescription = if (isScItem) "SoundCloud Sync" else "YouTube Sync",
                                                 tint = if (isSyncingItem) SpatialRose else SpatialFrostWhite,
                                                 modifier = Modifier.size(12.dp)
                                             )
                                             Text(
-                                                text = if (isSyncingItem) "..." else "YT",
+                                                text = when {
+                                                    isSyncingItem -> "..."
+                                                    isScItem -> "SC"
+                                                    else -> "YT"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = SpatialFrostWhite
                                             )
@@ -1146,10 +1361,15 @@ fun PlaylistTabScreen(
                                                 }
                                             )
                                         }
-                                        if (YouTubeHelper.isYouTubeSupported) {
+                                        if (YouTubeHelper.isYouTubeSupported && !isFavoritesSpecial) {
+                                            val isScItem = NetworkClient.isSoundCloudUrl(playlist.sourceUrl)
                                             if (!playlist.sourceUrl.isNullOrBlank()) {
                                                 SpatialDropdownItem(
-                                                    text = if (isSyncingItem) "Sincronizando..." else "Sincronizar con YouTube",
+                                                    text = when {
+                                                        isSyncingItem -> "Sincronizando..."
+                                                        isScItem -> "Sincronizar con SoundCloud"
+                                                        else -> "Sincronizar con YouTube"
+                                                    },
                                                     icon = Icons.Rounded.Sync,
                                                     enabled = !isSyncingItem,
                                                     onClick = {
@@ -1161,7 +1381,7 @@ fun PlaylistTabScreen(
                                                 )
                                             } else {
                                                 SpatialDropdownItem(
-                                                    text = "Vincular enlace YouTube",
+                                                    text = "Vincular enlace",
                                                     icon = Icons.Rounded.Link,
                                                     onClick = {
                                                         menuExpanded = false

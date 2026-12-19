@@ -187,10 +187,29 @@ object NetworkClient {
                 return "Restringida por edad"
             }
 
+            if (msg.contains("protegidas por DRM", ignoreCase = true) ||
+                msg.contains("sin audio sin DRM", ignoreCase = true)
+            ) {
+                return if (shortForm) "Protegida por DRM" else "Este álbum usa cifrado DRM (solo app oficial de SoundCloud)"
+            }
+
+            if (msg.contains("sin pistas gratuitas", ignoreCase = true) ||
+                msg.contains("no tiene pistas gratuitas", ignoreCase = true)
+            ) {
+                return if (shortForm) "Solo SoundCloud Go+" else "Este set solo tiene pistas de SoundCloud Go+ (sin audio gratuito)"
+            }
+
             if (msg.contains("SoundCloud Go+", ignoreCase = true) ||
                 msg.contains("preview de 30 s", ignoreCase = true)
             ) {
                 return "Solo para SoundCloud Go+"
+            }
+
+            if (msg.contains("no corresponde a un álbum", ignoreCase = true) ||
+                msg.contains("No se encontró el perfil en SoundCloud", ignoreCase = true) ||
+                msg.contains("No se pudieron cargar las pistas del set", ignoreCase = true)
+            ) {
+                return msg
             }
 
             if (msg.contains("DRM", ignoreCase = true)) {
@@ -210,6 +229,7 @@ object NetworkClient {
             if (className.contains("GeographicRestriction", ignoreCase = true) ||
                 msg.contains("your country", ignoreCase = true) ||
                 msg.contains("in your region", ignoreCase = true) ||
+                msg.contains("en tu región", ignoreCase = true) ||
                 msg.contains("blocked it in your country", ignoreCase = true)
             ) {
                 return "No disponible en tu región"

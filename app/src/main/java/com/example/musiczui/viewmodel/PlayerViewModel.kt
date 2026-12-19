@@ -304,6 +304,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var scArtistAlbums by mutableStateOf<List<YouTubeAlbumResult>>(emptyList())
         private set
+    var scArtistPlaylists by mutableStateOf<List<YouTubeAlbumResult>>(emptyList())
+        private set
+    var scArtistRepostTracks by mutableStateOf<List<YouTubeSearchResult>>(emptyList())
+        private set
+    var scArtistRepostPlaylists by mutableStateOf<List<YouTubeAlbumResult>>(emptyList())
+        private set
+    var scArtistRelatedArtists by mutableStateOf<List<YouTubeArtistResult>>(emptyList())
+        private set
     private var scArtistSongsEndpoint: YouTubeBrowseEndpoint? = null
     private var scArtistAlbumsEndpoint: YouTubeBrowseEndpoint? = null
     var scViewingAllArtistSongs by mutableStateOf(false)
@@ -2158,6 +2166,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         scIsLoadingAlbumTracks = false
         scArtistTracks = emptyList()
         scArtistAlbums = emptyList()
+        scArtistPlaylists = emptyList()
+        scArtistRepostTracks = emptyList()
+        scArtistRepostPlaylists = emptyList()
+        scArtistRelatedArtists = emptyList()
         scAllArtistSongs = emptyList()
         scAllArtistAlbums = emptyList()
         scArtistSongsEndpoint = null
@@ -2168,6 +2180,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 res.onSuccess { details ->
                     scArtistTracks = details.songs
                     scArtistAlbums = details.albums
+                    scArtistPlaylists = details.playlists
+                    scArtistRepostTracks = details.reposts
+                    scArtistRepostPlaylists = details.repostedPlaylists
+                    scArtistRelatedArtists = details.relatedArtists
                     scArtistSongsEndpoint = details.songsEndpoint
                     scArtistAlbumsEndpoint = details.albumsEndpoint
                 }.onFailure { err ->
@@ -2190,6 +2206,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         scIsLoadingArtistDetails = false
         scIsLoadingAlbumTracks = false
         scViewingArtist = null
+        scArtistTracks = emptyList()
+        scArtistAlbums = emptyList()
+        scArtistPlaylists = emptyList()
+        scArtistRepostTracks = emptyList()
+        scArtistRepostPlaylists = emptyList()
+        scArtistRelatedArtists = emptyList()
         scAllArtistSongs = emptyList()
         scAllArtistAlbums = emptyList()
         scArtistSongsEndpoint = null
@@ -2292,13 +2314,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         scAlbumTracks = emptyList()
         scAlbumLoadJob = viewModelScope.launch {
             try {
-                val res = SoundCloudClient.extractPlaylist(url, fallbackArtist = "SoundCloud")
+                val res = SoundCloudClient.extractPlaylist(
+                    playlistUrl = url,
+                    fallbackArtist = "SoundCloud",
+                    includeUnavailable = true
+                )
                 res.onSuccess { playlist ->
+                    val playableCount = playlist.tracks.count { it.unavailableReason == null }
+                    val meta = if (playableCount < playlist.tracks.size) {
+                        "$playableCount/${playlist.tracks.size} reproducibles"
+                    } else {
+                        "${playlist.tracks.size} canciones"
+                    }
                     scViewingAlbum = placeholder.copy(
                         title = playlist.title,
                         artist = playlist.uploader,
                         thumbnailUrl = playlist.bannerUrl,
-                        trackCountText = "${playlist.tracks.size} canciones"
+                        trackCountText = meta
                     )
                     scAlbumTracks = playlist.tracks
                 }.onFailure { err ->
@@ -2327,21 +2359,33 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         scAlbumTracks = emptyList()
         scAlbumLoadJob = viewModelScope.launch {
             try {
-                val res = SoundCloudClient.extractPlaylist(album.url, fallbackArtist = album.artist)
+                val res = SoundCloudClient.extractPlaylist(
+                    playlistUrl = album.url,
+                    fallbackArtist = album.artist,
+                    includeUnavailable = true
+                )
                 res.onSuccess { playlist ->
+                    val playableCount = playlist.tracks.count { it.unavailableReason == null }
+                    val meta = if (playableCount < playlist.tracks.size) {
+                        "$playableCount/${playlist.tracks.size} reproducibles"
+                    } else {
+                        "${playlist.tracks.size} canciones"
+                    }
                     scAlbumTracks = playlist.tracks
                     scViewingAlbum = album.copy(
                         title = playlist.title.ifBlank { album.title },
                         artist = playlist.uploader.ifBlank { album.artist },
                         thumbnailUrl = album.thumbnailUrl ?: playlist.bannerUrl,
-                        trackCountText = "${playlist.tracks.size} canciones"
+                        trackCountText = meta
                     )
                 }.onFailure { err ->
+                    scViewingAlbum = null
                     showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                scViewingAlbum = null
                 showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
             } finally {
                 scIsLoadingAlbumTracks = false
@@ -2466,6 +2510,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             scViewingAlbum = null
             scArtistTracks = emptyList()
             scArtistAlbums = emptyList()
+            scArtistPlaylists = emptyList()
+            scArtistRepostTracks = emptyList()
+            scArtistRepostPlaylists = emptyList()
+            scArtistRelatedArtists = emptyList()
             scAllArtistSongs = emptyList()
             scAllArtistAlbums = emptyList()
             scArtistSongsEndpoint = null

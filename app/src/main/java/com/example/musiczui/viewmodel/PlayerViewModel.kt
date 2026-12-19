@@ -30,9 +30,12 @@ import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeBrowseEndpoint
+import com.example.musiczui.model.YouTubeHomeFeed
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.theme.ArtworkEffect
 import com.example.musiczui.ui.theme.SpatialThemeMode
+import com.example.musiczui.util.cleanArtistDisplayName
+import com.example.musiczui.util.extractPrimaryArtistName
 import com.example.musiczui.util.isSameTrackAs
 import com.example.musiczui.util.toMediaItem
 import com.example.musiczui.util.toSong
@@ -250,11 +253,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var ytIsLoadingAlbumTracks by mutableStateOf(false)
         private set
+    var ytHomeFeed by mutableStateOf<YouTubeHomeFeed?>(settingsDataStore.getCachedHomeFeedSync())
+        private set
+    var ytIsLoadingHomeFeed by mutableStateOf(false)
+        private set
+    var ytHomeFeedError by mutableStateOf<String?>(null)
+        private set
 
     private var ytArtistLoadJob: Job? = null
     private var ytAlbumLoadJob: Job? = null
     private var ytAllSongsLoadJob: Job? = null
     private var ytAllAlbumsLoadJob: Job? = null
+    private var ytHomeFeedJob: Job? = null
 
     // --- ESTADOS DEL ECUALIZADOR NATIVO ---
     var isEqEnabled by mutableStateOf(false)
@@ -316,7 +326,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val prevSong = currentSong
+            val prevPositionMs = currentPosition
             currentPosition = 0L
+
+            if (prevSong != null) {
+                val prevVid = YouTubeHelper.extractVideoId(prevSong.sourceUrl)
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    settingsDataStore.recordAffinitySignal(
+                        artistRaw = prevSong.artist,
+                        videoId = prevVid,
+                        trackTitle = prevSong.title,
+                        deltaScore = 2.5
+                    )
+                } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && prevPositionMs in 1_000L..25_000L) {
+                    settingsDataStore.recordAffinitySignal(
+                        artistRaw = prevSong.artist,
+                        videoId = prevVid,
+                        trackTitle = prevSong.title,
+                        deltaScore = -1.5,
+                        isSkip = true
+                    )
+                }
+            }
 
             // Si estaba configurado apagar al terminar la canción actual:
             val stopForSleepTimer = isSleepTimerAtEndOfSong && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
@@ -357,6 +389,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(resolvedSong) }
                 clearLoop()
                 if (!stopForSleepTimer) {
+                    val resolvedVid = YouTubeHelper.extractVideoId(resolvedSong.sourceUrl)
+                    settingsDataStore.recordAffinitySignal(
+                        artistRaw = resolvedSong.artist,
+                        videoId = resolvedVid,
+                        trackTitle = resolvedSong.title,
+                        deltaScore = 1.0,
+                        isPlay = true
+                    )
                     resolvedSong.sourceUrl?.let { url ->
                         recordRecentYouTubeSong(
                             YouTubeSearchResult(
@@ -1392,6 +1432,124 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         ytSearchError = null
     }
 
+    private fun extractCleanSeedArtist(raw: String): String? {
+        val cleaned = raw
+            .replace(Regex("(?i)\\s*-\\s*topic$"), "")
+            .replace(Regex("(?i)\\s*vevo$"), "")
+            .split(Regex("""\s*(?:,|&|\by\b|\band\b|\bfeat\.?\b|\bft\.?\b)\s*"""))
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (cleaned.length < 2) return null
+        val lower = cleaned.lowercase()
+        if (lower in setOf("varios", "desconocido", "unknown", "artista", "youtube music", "youtube", "audio de youtube")) {
+            return null
+        }
+        return cleaned
+    }
+
+    fun loadYouTubeHomeFeedIfNeeded(forceRefresh: Boolean = false) {
+        if (ytIsLoadingHomeFeed && !forceRefresh) return
+
+        val cacheTtlMs = 4L * 60L * 60L * 1000L
+        val cached = ytHomeFeed
+        if (!forceRefresh && cached != null && !cached.isEmpty) {
+            val ageMs = System.currentTimeMillis() - cached.generatedAtMs
+            if (ageMs in 0L..cacheTtlMs) return
+        }
+
+        val recentVidIds = recentYouTubeSongs.mapNotNull { YouTubeHelper.extractVideoId(it.url) }
+        val favVidIds = favoriteSongs.mapNotNull { YouTubeHelper.extractVideoId(it.sourceUrl) }
+        val playlistVidIds = playlists.flatMap { it.songs }.mapNotNull { YouTubeHelper.extractVideoId(it.sourceUrl) }
+
+        val seedPool = buildList {
+            addAll(settingsDataStore.getTopAffinityVideoIds(10))
+            addAll(recentVidIds.take(10))
+            addAll(favVidIds.take(10))
+            addAll(playlistVidIds.take(10))
+        }.distinct()
+
+        val candidateArtistPool = buildList {
+            addAll(settingsDataStore.getTopAffinityArtists(15))
+            favoriteSongs.forEach { extractCleanSeedArtist(it.artist)?.let(::add) }
+            recentYouTubeSongs.forEach { extractCleanSeedArtist(it.uploader)?.let(::add) }
+            playlists.forEach { pl ->
+                pl.songs.take(15).forEach { extractCleanSeedArtist(it.artist)?.let(::add) }
+            }
+        }.distinctBy { it.lowercase() }
+
+        if (seedPool.isEmpty() && candidateArtistPool.isEmpty()) return
+
+        if (!YouTubeHelper.isNetworkAvailable(context)) {
+            if (forceRefresh) {
+                showToast("No hay conexión a internet")
+            }
+            return
+        }
+
+        val seedVideoIds = if (forceRefresh && seedPool.size > 3) {
+            seedPool.shuffled().take(3)
+        } else {
+            seedPool.take(3)
+        }
+
+        val recentSeeds = settingsDataStore.getRecentDiscoverySeeds().map { it.lowercase() }.toMutableSet()
+        val currentFeatured = ytHomeFeed?.becauseArtistName?.lowercase()
+        if (forceRefresh && currentFeatured != null) {
+            recentSeeds.add(currentFeatured)
+        }
+
+        val notRecentlyFeatured = candidateArtistPool.filterNot { it.lowercase() in recentSeeds }
+        val alreadyFeatured = candidateArtistPool.filter { it.lowercase() in recentSeeds }
+        val discoveryCandidates = buildList {
+            addAll(notRecentlyFeatured.take(8).shuffled())
+            addAll(alreadyFeatured.filterNot { forceRefresh && it.lowercase() == currentFeatured }.reversed())
+            if (currentFeatured != null) {
+                candidateArtistPool.firstOrNull { it.lowercase() == currentFeatured }?.let(::add)
+            }
+        }.distinctBy { it.lowercase() }
+
+        ytHomeFeedJob?.cancel()
+        ytIsLoadingHomeFeed = true
+        ytHomeFeedError = null
+        ytHomeFeedJob = viewModelScope.launch {
+            try {
+                val res = YouTubeHelper.buildPersonalizedHomeFeed(
+                    seedVideoIds = seedVideoIds,
+                    discoveryArtistCandidates = discoveryCandidates,
+                    recentlyExcludedVideoIds = recentVidIds.toSet(),
+                    favoriteVideoIds = favVidIds.toSet()
+                )
+                res.onSuccess { feed ->
+                    ytHomeFeed = feed
+                    ytHomeFeedError = null
+                    settingsDataStore.saveCachedHomeFeedSync(feed)
+                    feed.becauseArtistName?.let { settingsDataStore.pushDiscoverySeed(it) }
+                }.onFailure { err ->
+                    val msg = YouTubeHelper.getFriendlyErrorMessage(err, context)
+                    if (ytHomeFeed == null) {
+                        ytHomeFeedError = msg
+                    }
+                    if (forceRefresh) {
+                        showToast(msg)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val msg = YouTubeHelper.getFriendlyErrorMessage(t, context)
+                if (ytHomeFeed == null) {
+                    ytHomeFeedError = msg
+                }
+                if (forceRefresh) {
+                    showToast(msg)
+                }
+            } finally {
+                ytIsLoadingHomeFeed = false
+            }
+        }
+    }
+
     fun launchYouTubeItemExtraction(
         item: YouTubeSearchResult,
         fetchRelated: Boolean,
@@ -1581,6 +1739,59 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
             } finally {
                 ytIsLoadingArtistDetails = false
+            }
+        }
+    }
+
+    fun openArtistFromPlayer(rawArtistName: String) {
+        val primaryArtist = extractPrimaryArtistName(rawArtistName)
+        if (primaryArtist == null) {
+            showToast("No hay información oficial del artista")
+            return
+        }
+        if (!YouTubeHelper.isNetworkAvailable(context)) {
+            showToast("No hay conexión a internet")
+            return
+        }
+
+        ytArtistLoadJob?.cancel()
+        ytAlbumLoadJob?.cancel()
+        resetArtistSubViews()
+        ytViewingAlbum = null
+        ytArtistTracks = emptyList()
+        ytArtistAlbums = emptyList()
+        ytArtistSingles = emptyList()
+        ytAllArtistSongs = emptyList()
+        ytAllArtistAlbums = emptyList()
+        ytArtistSongsEndpoint = null
+        ytArtistAlbumsEndpoint = null
+        ytArtistSinglesEndpoint = null
+        ytViewingArtist = YouTubeArtistResult(
+            name = cleanArtistDisplayName(rawArtistName).ifBlank { primaryArtist },
+            url = "",
+            thumbnailUrl = null
+        )
+        ytIsLoadingArtistDetails = true
+
+        updatePlayerSheetOpen(false)
+        updateSelectedTab(1)
+
+        ytArtistLoadJob = viewModelScope.launch {
+            try {
+                val resolved = YouTubeHelper.findArtistByName(primaryArtist)
+                if (resolved != null) {
+                    openYouTubeArtist(resolved)
+                } else {
+                    ytViewingArtist = null
+                    ytIsLoadingArtistDetails = false
+                    showToast("No se encontró el perfil oficial de $primaryArtist")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                ytViewingArtist = null
+                ytIsLoadingArtistDetails = false
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
             }
         }
     }
@@ -2139,6 +2350,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 favoriteSongs + song
             }
             settingsDataStore.saveFavorites(updatedList)
+            settingsDataStore.recordAffinitySignal(
+                artistRaw = song.artist,
+                videoId = YouTubeHelper.extractVideoId(song.sourceUrl),
+                trackTitle = song.title,
+                deltaScore = if (!exists) 4.0 else -2.0
+            )
             if (currentSong?.let { it.isSameTrackAs(song) } == true) {
                 isCurrentSongFavorite = !exists
             }

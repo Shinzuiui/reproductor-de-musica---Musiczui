@@ -8,9 +8,11 @@ import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistDetails
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeBrowseEndpoint
+import com.example.musiczui.model.YouTubeHomeFeed
 import com.example.musiczui.model.YouTubePlaylistResult
 import com.example.musiczui.model.YouTubeSearchResponse
 import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.util.cleanArtistDisplayName
 import com.example.musiczui.util.formatDurationSec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -124,7 +126,7 @@ object YouTubeHelper {
     private fun StreamInfoItem.toSearchResult(fallbackArtist: String = "Artista"): YouTubeSearchResult {
         return YouTubeSearchResult(
             title = name ?: "Sin título",
-            uploader = uploaderName ?: fallbackArtist,
+            uploader = cleanArtistDisplayName(uploaderName).ifBlank { fallbackArtist },
             url = url,
             thumbnailUrl = thumbnails.lastOrNull()?.url,
             durationText = formatDurationSec(duration)
@@ -340,7 +342,7 @@ object YouTubeHelper {
                     val song = Song(
                         id = buildStableSongId(youtubeUrl),
                         title = streamInfo.name ?: "Audio de YouTube",
-                        artist = streamInfo.uploaderName ?: "YouTube Music",
+                        artist = cleanArtistDisplayName(streamInfo.uploaderName).ifBlank { "YouTube Music" },
                         uri = streamAudioUri,
                         albumArtUri = thumbnailUri,
                         sourceUrl = youtubeUrl
@@ -413,7 +415,9 @@ object YouTubeHelper {
                     val tracks = allStreamItems.map { it.toSearchResult(fallbackArtist) }
 
                     val title = runCatching { playlistExtractor.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Álbum"
-                    val uploader = runCatching { playlistExtractor.uploaderName }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackArtist
+                    val uploader = cleanArtistDisplayName(
+                        runCatching { playlistExtractor.uploaderName }.getOrNull()
+                    ).ifBlank { fallbackArtist }
                     val bannerUrl = runCatching { playlistExtractor.thumbnails.lastOrNull()?.url }.getOrNull()
 
                     val result = YouTubePlaylistResult(
@@ -511,6 +515,12 @@ object YouTubeHelper {
             throw e
         } catch (t: Throwable) {
             Result.failure(t)
+        }
+    }
+
+    suspend fun findArtistByName(artistName: String): YouTubeArtistResult? = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(12_000L) {
+            YouTubeMusicInnerTube.searchArtist(artistName)
         }
     }
 
@@ -697,6 +707,225 @@ object YouTubeHelper {
                     singlesEndpoint = singlesEndpoint,
                     fallbackArtist = fallbackArtist
                 )
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private fun normalizeArtistText(raw: String): String {
+        return raw
+            .replace(Regex("(?i)\\s*-\\s*topic$"), "")
+            .replace(Regex("(?i)\\s*vevo$"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+    }
+
+    private fun matchesExcludedArtist(text: String, excludedSeedNorm: String): Boolean {
+        if (excludedSeedNorm.length < 2) return false
+        val normalized = normalizeArtistText(text)
+        if (normalized.isBlank()) return false
+        if (normalized == excludedSeedNorm) return true
+        val boundaryRegex = Regex("""(?:^|[^\p{L}\p{N}])${Regex.escape(excludedSeedNorm)}(?:$|[^\p{L}\p{N}])""")
+        return boundaryRegex.containsMatchIn(normalized)
+    }
+
+    private fun primaryArtistKey(uploader: String): String {
+        return normalizeArtistText(uploader)
+            .split(Regex("""\s*(?:,|&|\by\b|\band\b|\bfeat\.?\b|\bft\.?\b|\bx\b)\s*"""))
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
+            .ifBlank { normalizeArtistText(uploader) }
+    }
+
+    private fun appendWithVariety(
+        source: List<YouTubeSearchResult>,
+        target: MutableList<YouTubeSearchResult>,
+        seenVideoIds: MutableSet<String>,
+        artistCounts: MutableMap<String, Int>,
+        maxTotal: Int,
+        maxPerArtist: Int,
+        excludedArtistNorm: String? = null
+    ) {
+        for (song in source) {
+            if (target.size >= maxTotal) break
+            val key = extractVideoId(song.url) ?: song.url
+            if (key in seenVideoIds) continue
+            if (excludedArtistNorm != null &&
+                (matchesExcludedArtist(song.uploader, excludedArtistNorm) ||
+                    matchesExcludedArtist(song.title, excludedArtistNorm))
+            ) {
+                continue
+            }
+            val aKey = primaryArtistKey(song.uploader)
+            val currentCount = artistCounts[aKey] ?: 0
+            if (currentCount >= maxPerArtist) continue
+
+            if (seenVideoIds.add(key)) {
+                artistCounts[aKey] = currentCount + 1
+                target.add(song)
+            }
+        }
+    }
+
+    suspend fun buildPersonalizedHomeFeed(
+        seedVideoIds: List<String>,
+        discoveryArtistCandidates: List<String>,
+        recentlyExcludedVideoIds: Set<String>,
+        favoriteVideoIds: Set<String>
+    ): Result<YouTubeHomeFeed> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(28_000L) {
+                supervisorScope {
+                    val globalExcluded = HashSet<String>(recentlyExcludedVideoIds.size + favoriteVideoIds.size + seedVideoIds.size)
+                    globalExcluded.addAll(recentlyExcludedVideoIds)
+                    globalExcluded.addAll(favoriteVideoIds)
+                    globalExcluded.addAll(seedVideoIds)
+
+                    // 1. Radios semilla en paralelo para Selección rápida y Basado en tus gustos
+                    val distinctSeeds = seedVideoIds.distinct().take(3)
+                    val radioDeferreds = distinctSeeds.map { vid ->
+                        async {
+                            runCatching { YouTubeMusicInnerTube.fetchRadioMix(vid, limit = 20).getOrDefault(emptyList()) }
+                                .getOrDefault(emptyList())
+                        }
+                    }
+
+                    // 2. Descubrimiento "Porque escuchaste a <artista>" (sin incluir al propio artista)
+                    val discoveryDeferred = async {
+                        for (candidateName in discoveryArtistCandidates.take(3)) {
+                            val cleanCandidate = candidateName.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim()
+                            if (cleanCandidate.length < 2) continue
+                            val bundle = runCatching {
+                                YouTubeMusicInnerTube.fetchArtistDiscoveryBundle(cleanCandidate).getOrNull()
+                            }.getOrNull() ?: continue
+
+                            val (officialName, relatedArtists) = bundle
+                            val excludedNorm = normalizeArtistText(officialName)
+                            val filteredRelated = relatedArtists.filterNot { rel ->
+                                matchesExcludedArtist(rel.name, excludedNorm)
+                            }
+                            if (filteredRelated.isEmpty()) continue
+
+                            val sampledRelated = filteredRelated.shuffled().take(6)
+                            val topSongsPerArtist = sampledRelated.map { relArtist ->
+                                async {
+                                    YouTubeMusicInnerTube.fetchArtistTopSongsByChannelId(
+                                        artistUrl = relArtist.url,
+                                        fallbackArtist = relArtist.name,
+                                        limit = 3
+                                    )
+                                }
+                            }.map { it.await() }
+
+                            // Intercala 1ª canción de cada artista, luego 2ª, para máxima variedad
+                            val interleaved = mutableListOf<YouTubeSearchResult>()
+                            val maxLen = topSongsPerArtist.maxOfOrNull { it.size } ?: 0
+                            for (round in 0 until maxLen) {
+                                for (list in topSongsPerArtist) {
+                                    if (round < list.size) interleaved.add(list[round])
+                                }
+                            }
+
+                            val discoverySongs = mutableListOf<YouTubeSearchResult>()
+                            val discSeen = globalExcluded.toMutableSet()
+                            val discArtistCounts = mutableMapOf<String, Int>()
+                            appendWithVariety(
+                                source = interleaved,
+                                target = discoverySongs,
+                                seenVideoIds = discSeen,
+                                artistCounts = discArtistCounts,
+                                maxTotal = 12,
+                                maxPerArtist = 2,
+                                excludedArtistNorm = excludedNorm
+                            )
+
+                            if (discoverySongs.isNotEmpty() || filteredRelated.isNotEmpty()) {
+                                return@async Triple(officialName, discoverySongs, filteredRelated.take(8))
+                            }
+                        }
+                        null
+                    }
+
+                    val radioResults = radioDeferreds.map { it.await() }
+                    val discoveryResult = discoveryDeferred.await()
+
+                    val feedSeen = globalExcluded.toMutableSet()
+                    val becauseSongs = discoveryResult?.second.orEmpty()
+                    val becauseArtist = discoveryResult?.first
+                    val relatedArtists = discoveryResult?.third.orEmpty()
+
+                    // Evita duplicar canciones de "Porque escuchaste a..." en las otras filas
+                    becauseSongs.forEach { song ->
+                        feedSeen.add(extractVideoId(song.url) ?: song.url)
+                    }
+
+                    val quickPicks = mutableListOf<YouTubeSearchResult>()
+                    val quickArtistCounts = mutableMapOf<String, Int>()
+                    val primaryRadioPool = radioResults.firstOrNull().orEmpty()
+                    appendWithVariety(
+                        source = primaryRadioPool,
+                        target = quickPicks,
+                        seenVideoIds = feedSeen,
+                        artistCounts = quickArtistCounts,
+                        maxTotal = 12,
+                        maxPerArtist = 2
+                    )
+                    // Completa Selección rápida con la 2ª semilla si la 1ª devolvió pocas pistas
+                    if (quickPicks.size < 8 && radioResults.size > 1) {
+                        appendWithVariety(
+                            source = radioResults[1],
+                            target = quickPicks,
+                            seenVideoIds = feedSeen,
+                            artistCounts = quickArtistCounts,
+                            maxTotal = 12,
+                            maxPerArtist = 2
+                        )
+                    }
+
+                    val morePool = mutableListOf<YouTubeSearchResult>()
+                    val restRadios = radioResults.drop(1)
+                    val maxRadioLen = restRadios.maxOfOrNull { it.size } ?: 0
+                    for (idx in 0 until maxRadioLen) {
+                        for (list in restRadios) {
+                            if (idx < list.size) morePool.add(list[idx])
+                        }
+                    }
+                    morePool.addAll(primaryRadioPool)
+
+                    val moreForYou = mutableListOf<YouTubeSearchResult>()
+                    val moreArtistCounts = mutableMapOf<String, Int>()
+                    appendWithVariety(
+                        source = morePool,
+                        target = moreForYou,
+                        seenVideoIds = feedSeen,
+                        artistCounts = moreArtistCounts,
+                        maxTotal = 14,
+                        maxPerArtist = 2
+                    )
+
+                    // Si aún faltan resultados para un usuario nuevo que solo tenía artista en favoritos
+                    if (quickPicks.isEmpty() && becauseSongs.isEmpty() && moreForYou.isEmpty()) {
+                        return@supervisorScope Result.failure(IOException("No se pudieron generar recomendaciones"))
+                    }
+
+                    Result.success(
+                        YouTubeHomeFeed(
+                            generatedAtMs = System.currentTimeMillis(),
+                            quickPicks = quickPicks,
+                            becauseArtistName = becauseArtist,
+                            becauseArtistSongs = becauseSongs,
+                            relatedArtists = relatedArtists,
+                            moreForYou = moreForYou
+                        )
+                    )
+                }
             }
         } catch (e: TimeoutCancellationException) {
             Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))

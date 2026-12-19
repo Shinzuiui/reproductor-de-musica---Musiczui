@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MusicNote
@@ -71,6 +73,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.musiczui.model.Song
+import com.example.musiczui.util.cleanArtistDisplayName
+import com.example.musiczui.util.extractPrimaryArtistName
 import com.example.musiczui.ui.components.SpatialGlassIconButton
 import com.example.musiczui.ui.components.SpatialPillChip
 import com.example.musiczui.ui.theme.LocalSpatialStyle
@@ -108,6 +112,7 @@ fun ArtworkDeck(
     onSeek: (Long) -> Unit = {},
     onAddToPlaylist: (Song) -> Unit = {},
     onToggleFavorite: (Song) -> Unit,
+    onArtistClick: ((String) -> Unit)? = null,
     onApplyPreset: (Float, Float, Float) -> Unit,
     onOpenDspStudio: () -> Unit,
     modifier: Modifier = Modifier
@@ -425,13 +430,36 @@ fun ArtworkDeck(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = SpatialTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                val displayArtist = cleanArtistDisplayName(song.artist).ifBlank { song.artist }
+                val canOpenArtist = onArtistClick != null && extractPrimaryArtistName(song.artist) != null
+                Row(
+                    modifier = if (canOpenArtist) {
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onArtistClick?.invoke(displayArtist) }
+                            .padding(end = 4.dp, top = 1.dp, bottom = 1.dp)
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = displayArtist,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = SpatialTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (canOpenArtist) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Ver discografía de $displayArtist",
+                            tint = SpatialTextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.size(10.dp))

@@ -7,6 +7,7 @@ import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeBrowseEndpoint
 import com.example.musiczui.model.YouTubePlaylistResult
 import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.util.cleanArtistDisplayName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,6 +39,17 @@ object YouTubeMusicInnerTube {
     private val ALBUM_BROWSE_ID_REGEX = Regex("""/browse/(MPREb_[A-Za-z0-9_-]+)""")
     private val DURATION_REGEX = Regex("""^\d+:\d{2}(?::\d{2})?$""")
     private val LOW_RES_THUMB_REGEX = Regex("""=w\d+-h\d+""")
+    private val VIEW_COUNT_REGEX = Regex(
+        """(\d+(?:[.,]\d+)?)\s*(k|mil|m|b)?\s*(?:vistas|views|reproducciones|plays)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val RADIO_SPAM_KEYWORDS = listOf(
+        "podcast", "gameplay", "resumen", "review", "reacción", "reaccion", "reaction",
+        "tutorial", "vlog", "entrevista", "interview", "parodia", "documental",
+        "slowed", "sped up", "speed up", "nightcore", "8d audio", "tiktok", "tik tok",
+        "full album", "compilación", "live stream", "en vivo", "capítulo", "episodio",
+        "instrumental", "karaoke"
+    )
 
     fun extractChannelId(url: String?): String? {
         if (url.isNullOrBlank()) return null
@@ -225,7 +237,9 @@ object YouTubeMusicInnerTube {
                 !part.contains("views", ignoreCase = true) &&
                 !part.contains("plays", ignoreCase = true)
         }
-        val uploader = artistCandidate?.takeIf { it.isNotBlank() } ?: fallbackArtist
+        val uploader = cleanArtistDisplayName(artistCandidate).ifBlank {
+            cleanArtistDisplayName(fallbackArtist).ifBlank { fallbackArtist }
+        }
 
         val thumb = extractLastThumbnailUrl(item.optJSONObject("thumbnail")) ?: fallbackThumb
 
@@ -572,6 +586,33 @@ object YouTubeMusicInnerTube {
         }
     }
 
+    private fun extractAlbumAudioPlaylistId(header: JSONObject?, trackItems: List<JSONObject>): String? {
+        fun findPlaylistIdInNode(node: JSONObject?): String? {
+            if (node == null) return null
+            val watchEndpoints = mutableListOf<JSONObject>()
+            collectObjectsByKey(node, "watchEndpoint", watchEndpoints)
+            for (we in watchEndpoints) {
+                val pid = we.optString("playlistId", "")
+                if (pid.startsWith("OLAK5uy_")) return pid
+            }
+            val watchPlaylists = mutableListOf<JSONObject>()
+            collectObjectsByKey(node, "watchPlaylistEndpoint", watchPlaylists)
+            for (wp in watchPlaylists) {
+                val pid = wp.optString("playlistId", "")
+                if (pid.startsWith("OLAK5uy_")) return pid
+            }
+            return null
+        }
+
+        // 1. Botón de reproducir en la cabecera del álbum (playlist de audio oficial OLAK5uy_)
+        findPlaylistIdInNode(header)?.let { return it }
+        // 2. watchEndpoint.playlistId de la primera pista del álbum
+        for (item in trackItems.take(3)) {
+            findPlaylistIdInNode(item)?.let { return it }
+        }
+        return null
+    }
+
     suspend fun fetchAlbumByBrowseId(
         browseId: String,
         fallbackArtist: String = "Artista"
@@ -591,16 +632,50 @@ object YouTubeMusicInnerTube {
             val trackItems = mutableListOf<JSONObject>()
             collectObjectsByKey(root, "musicResponsiveListItemRenderer", trackItems)
 
+            // Preferir siempre la playlist de audio oficial (VLOLAK5uy_...):
+            // MPREb_ suele sustituir pistas por OMV (videoclips originales/otro idioma o recaps en vivo),
+            // mientras que VLOLAK5uy_ devuelve exclusivamente los videoId ATV (audio oficial del álbum).
+            val audioPlaylistId = extractAlbumAudioPlaylistId(header, trackItems)
             val tracks = mutableListOf<YouTubeSearchResult>()
             val seen = HashSet<String>()
-            for (item in trackItems) {
-                val track = parseSongRow(
-                    item = item,
-                    fallbackArtist = uploader,
-                    fallbackThumb = bannerUrl
-                ) ?: continue
-                if (seen.add(track.url)) {
-                    tracks.add(track)
+
+            if (audioPlaylistId != null) {
+                runCatching {
+                    var plRoot = post("browse", JSONObject().put("browseId", "VL$audioPlaylistId"))
+                    var page = 0
+                    while (page < 4) {
+                        val plItems = mutableListOf<JSONObject>()
+                        collectObjectsByKey(plRoot, "musicResponsiveListItemRenderer", plItems)
+                        var added = 0
+                        for (item in plItems) {
+                            val track = parseSongRow(
+                                item = item,
+                                fallbackArtist = uploader,
+                                fallbackThumb = bannerUrl
+                            ) ?: continue
+                            if (seen.add(track.url)) {
+                                tracks.add(track)
+                                added++
+                            }
+                        }
+                        if (added == 0) break
+                        val token = extractContinuationToken(plRoot) ?: break
+                        plRoot = post("browse", JSONObject().put("continuation", token))
+                        page++
+                    }
+                }
+            }
+
+            if (tracks.isEmpty()) {
+                for (item in trackItems) {
+                    val track = parseSongRow(
+                        item = item,
+                        fallbackArtist = uploader,
+                        fallbackThumb = bannerUrl
+                    ) ?: continue
+                    if (seen.add(track.url)) {
+                        tracks.add(track)
+                    }
                 }
             }
 
@@ -616,6 +691,205 @@ object YouTubeMusicInnerTube {
                     tracks = tracks
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private fun parseDurationToSeconds(durationText: String): Int {
+        val parts = durationText.trim().split(":").mapNotNull { it.toIntOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> -1
+        }
+    }
+
+    private fun isTooLowViews(metaText: String): Boolean {
+        val normalized = metaText.replace('\u00A0', ' ')
+        val match = VIEW_COUNT_REGEX.find(normalized) ?: return false
+        val numStr = match.groupValues[1].trim()
+        val suffix = match.groupValues[2].trim().lowercase()
+        val numeric = if (suffix.isNotEmpty()) {
+            numStr.replace(",", ".").toDoubleOrNull() ?: return false
+        } else {
+            numStr.replace(".", "").replace(",", "").toDoubleOrNull() ?: return false
+        }
+        val total = when {
+            suffix.startsWith("b") -> numeric * 1_000_000_000.0
+            suffix.startsWith("m") -> numeric * 1_000_000.0
+            suffix.startsWith("k") || suffix == "mil" -> numeric * 1_000.0
+            else -> numeric
+        }
+        return total < 5_000.0
+    }
+
+    private fun parseRelatedArtistCard(card: JSONObject): YouTubeArtistResult? {
+        val browseId = card.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("browseEndpoint")
+            ?.optString("browseId", "")
+            ?.takeIf { it.startsWith("UC") }
+            ?: return null
+        val name = joinRuns(card.optJSONObject("title")).ifBlank { return null }
+        val thumb = extractLastThumbnailUrl(card.optJSONObject("thumbnailRenderer"))
+        return YouTubeArtistResult(
+            name = name,
+            url = "https://music.youtube.com/channel/$browseId",
+            thumbnailUrl = thumb
+        )
+    }
+
+    suspend fun fetchArtistDiscoveryBundle(
+        artistName: String,
+        artistUrl: String? = null
+    ): Result<Pair<String, List<YouTubeArtistResult>>> = withContext(Dispatchers.IO) {
+        try {
+            val resolvedArtist = if (!artistUrl.isNullOrBlank() && extractChannelId(artistUrl) != null) {
+                YouTubeArtistResult(artistName, artistUrl, null)
+            } else {
+                searchArtist(artistName)
+                    ?: return@withContext Result.failure(IOException("No se encontró el artista"))
+            }
+            val channelId = extractChannelId(resolvedArtist.url)
+                ?: return@withContext Result.failure(IOException("Canal inválido"))
+
+            val root = post("browse", JSONObject().put("browseId", channelId))
+            val carousels = mutableListOf<JSONObject>()
+            collectObjectsByKey(root, "musicCarouselShelfRenderer", carousels)
+
+            val related = mutableListOf<YouTubeArtistResult>()
+            val seenIds = HashSet<String>()
+            seenIds.add(channelId)
+
+            for (car in carousels) {
+                val header = car.optJSONObject("header")
+                    ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                val headerTitle = joinRuns(header?.optJSONObject("title")).lowercase()
+                val isRelated = headerTitle.contains("fans") ||
+                    headerTitle.contains("gustar") ||
+                    headerTitle.contains("similar") ||
+                    headerTitle.contains("also like")
+                if (!isRelated) continue
+
+                val cards = mutableListOf<JSONObject>()
+                collectObjectsByKey(car, "musicTwoRowItemRenderer", cards)
+                for (card in cards) {
+                    val artist = parseRelatedArtistCard(card) ?: continue
+                    val id = extractChannelId(artist.url) ?: continue
+                    if (seenIds.add(id)) {
+                        related.add(artist)
+                    }
+                }
+            }
+
+            Result.success(resolvedArtist.name to related)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun fetchArtistTopSongsByChannelId(
+        artistUrl: String,
+        fallbackArtist: String,
+        limit: Int = 3
+    ): List<YouTubeSearchResult> = withContext(Dispatchers.IO) {
+        try {
+            val channelId = extractChannelId(artistUrl) ?: return@withContext emptyList()
+            val root = post("browse", JSONObject().put("browseId", channelId))
+            val shelves = mutableListOf<JSONObject>()
+            collectObjectsByKey(root, "musicShelfRenderer", shelves)
+
+            for (shelf in shelves) {
+                val title = joinRuns(shelf.optJSONObject("title")).lowercase()
+                val looksLikeSongs = title.contains("canci") || title.contains("song") ||
+                    title.contains("top")
+                if (!looksLikeSongs && shelf !== shelves.first()) continue
+
+                val items = mutableListOf<JSONObject>()
+                collectObjectsByKey(shelf, "musicResponsiveListItemRenderer", items)
+                val songs = mutableListOf<YouTubeSearchResult>()
+                val seen = HashSet<String>()
+                for (item in items) {
+                    val song = parseSongRow(item, fallbackArtist = fallbackArtist) ?: continue
+                    if (seen.add(song.url)) {
+                        songs.add(song)
+                        if (songs.size >= limit) break
+                    }
+                }
+                if (songs.isNotEmpty()) return@withContext songs
+            }
+            emptyList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    suspend fun fetchRadioMix(
+        videoId: String,
+        limit: Int = 20,
+        allowInstrumental: Boolean = false
+    ): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
+        try {
+            val payload = JSONObject()
+                .put("videoId", videoId)
+                .put("playlistId", "RDAMVM$videoId")
+            val root = post("next", payload)
+            val items = mutableListOf<JSONObject>()
+            collectObjectsByKey(root, "playlistPanelVideoRenderer", items)
+
+            val out = mutableListOf<YouTubeSearchResult>()
+            val seen = HashSet<String>()
+            seen.add(videoId)
+
+            for (item in items) {
+                val vid = item.optString("videoId", "").takeIf { it.isNotBlank() } ?: continue
+                if (!seen.add(vid)) continue
+
+                val title = joinRuns(item.optJSONObject("title")).ifBlank { continue }
+                val titleLower = title.lowercase()
+                val byline = joinRuns(item.optJSONObject("longBylineText"))
+                    .ifBlank { joinRuns(item.optJSONObject("shortBylineText")) }
+                val bylineLower = byline.lowercase()
+
+                val isSpam = RADIO_SPAM_KEYWORDS.any { kw ->
+                    if (allowInstrumental && kw == "instrumental") false
+                    else titleLower.contains(kw) || bylineLower.contains(kw)
+                }
+                if (isSpam) continue
+
+                val durationText = joinRuns(item.optJSONObject("lengthText"))
+                val durationSec = parseDurationToSeconds(durationText)
+                if (durationSec > 0 && (durationSec < 60 || durationSec > 480)) continue
+
+                if (isTooLowViews(byline)) continue
+
+                val rawUploader = byline.split("•")
+                    .firstOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "YouTube Music"
+                val uploader = cleanArtistDisplayName(rawUploader).ifBlank { "YouTube Music" }
+                val thumb = extractLastThumbnailUrl(item.optJSONObject("thumbnail"))
+
+                out.add(
+                    YouTubeSearchResult(
+                        title = title,
+                        uploader = uploader,
+                        url = "https://music.youtube.com/watch?v=$vid",
+                        thumbnailUrl = thumb,
+                        durationText = durationText
+                    )
+                )
+                if (out.size >= limit) break
+            }
+
+            Result.success(out)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

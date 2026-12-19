@@ -474,6 +474,10 @@ private fun MainTabsHost(
                             onPlayNext = { viewModel.playNextInQueue(it) },
                             onAddToQueue = { viewModel.addToEndOfQueue(it) },
                             recentSongs = viewModel.recentYouTubeSongs,
+                            homeFeed = viewModel.ytHomeFeed,
+                            isLoadingHomeFeed = viewModel.ytIsLoadingHomeFeed,
+                            homeFeedError = viewModel.ytHomeFeedError,
+                            onLoadHomeFeed = viewModel::loadYouTubeHomeFeedIfNeeded,
                             cacheMaxMb = viewModel.cacheMaxMb,
                             cacheUsedMb = viewModel.cacheUsedMb,
                             offlineUsedMb = viewModel.offlineUsedMb,
@@ -838,7 +842,8 @@ private fun LivePlayerSheetOverlay(
                         onPreAmpChange = { viewModel.updatePreAmpGain(it) },
                         playlists = viewModel.playlists,
                         onAddSongToPlaylist = { id, s -> viewModel.addSongToPlaylist(id, s) },
-                        onCreatePlaylistAndAdd = { name, s -> viewModel.createPlaylistAndAddSong(name, s) }
+                        onCreatePlaylistAndAdd = { name, s -> viewModel.createPlaylistAndAddSong(name, s) },
+                        onArtistClick = viewModel::openArtistFromPlayer
                     )
                 }
             }

@@ -157,7 +157,8 @@ fun FullPlayerContent(
     onPreAmpChange: (Float) -> Unit = {},
     playlists: List<Playlist> = emptyList(),
     onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
-    onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> }
+    onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> },
+    onArtistClick: ((String) -> Unit)? = null
 ) {
     var selectedTab by remember { mutableStateOf(PlayerViewTab.NOW_PLAYING) }
     var songPendingPlaylistAdd by remember { mutableStateOf<Song?>(null) }
@@ -393,6 +394,7 @@ fun FullPlayerContent(
                                         onSeek = onSeek,
                                         onAddToPlaylist = { songPendingPlaylistAdd = it },
                                         onToggleFavorite = onToggleFavorite,
+                                        onArtistClick = onArtistClick,
                                         onApplyPreset = onApplyPreset,
                                         onOpenDspStudio = { selectedTab = PlayerViewTab.DSP_STUDIO },
                                         modifier = Modifier
@@ -432,6 +434,7 @@ fun FullPlayerContent(
                                         onSeek = onSeek,
                                         onAddToPlaylist = { songPendingPlaylistAdd = it },
                                         onToggleFavorite = onToggleFavorite,
+                                        onArtistClick = onArtistClick,
                                         onApplyPreset = onApplyPreset,
                                         onOpenDspStudio = { selectedTab = PlayerViewTab.DSP_STUDIO }
                                     )

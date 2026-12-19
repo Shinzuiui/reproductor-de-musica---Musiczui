@@ -48,9 +48,18 @@ data class YouTubeAlbumResult(
     val trackCountText: String
 )
 
+data class YouTubeBrowseEndpoint(
+    val browseId: String,
+    val params: String? = null
+)
+
 data class YouTubeArtistDetails(
     val songs: List<YouTubeSearchResult>,
-    val albums: List<YouTubeAlbumResult>
+    val albums: List<YouTubeAlbumResult>,
+    val singles: List<YouTubeAlbumResult> = emptyList(),
+    val songsEndpoint: YouTubeBrowseEndpoint? = null,
+    val albumsEndpoint: YouTubeBrowseEndpoint? = null,
+    val singlesEndpoint: YouTubeBrowseEndpoint? = null
 )
 
 data class YouTubeSearchResponse(
@@ -73,7 +82,8 @@ data class Playlist(
     val createdAt: Long = System.currentTimeMillis(),
     val sourceUrl: String? = null,
     val lastSyncedAt: Long? = null,
-    val isDownloadedOffline: Boolean = false
+    val isDownloadedOffline: Boolean = false,
+    val dismissedVideoIds: Set<String> = emptySet()
 )
 
 @Immutable

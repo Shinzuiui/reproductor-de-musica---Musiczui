@@ -46,6 +46,11 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Adjust
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -104,7 +109,8 @@ import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.musiczui.ui.theme.LocalSpatialStyle
-import com.example.musiczui.ui.theme.LocalSpatialWaveformConfig
+import com.example.musiczui.ui.theme.ArtworkEffect
+import com.example.musiczui.ui.theme.LocalSpatialArtworkEffectConfig
 import com.example.musiczui.ui.theme.SpatialBorderActive
 import com.example.musiczui.ui.theme.SpatialBorderFaint
 import com.example.musiczui.ui.theme.SpatialBorderLight
@@ -1153,7 +1159,7 @@ fun SpatialThemePickerButton(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val style = LocalSpatialStyle.current
-    val waveformConfig = LocalSpatialWaveformConfig.current
+    val artworkEffectConfig = LocalSpatialArtworkEffectConfig.current
 
     Box(modifier = modifier) {
         SpatialGlassIconButton(
@@ -1232,90 +1238,61 @@ fun SpatialThemePickerButton(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
             Text(
-                text = "ESTILO DE ONDA",
+                text = "EFECTO DE CARÁTULA",
                 style = MaterialTheme.typography.labelSmall,
                 color = SpatialTextMuted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
-            val isZoomedSelected = waveformConfig.zoomLevel >= 0.5f
-            DropdownMenuItem(
-                text = {
-                    Column {
-                        Text(
-                            text = "Cinta con zoom (SoundCloud)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (isZoomedSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isZoomedSelected) SpatialFrostWhite else SpatialTextSecondary
-                        )
-                        Text(
-                            text = "Ondas grandes en movimiento",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SpatialTextMuted
-                        )
-                    }
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = if (isZoomedSelected) style.accentColor else SpatialTextMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                trailingIcon = {
-                    if (isZoomedSelected) {
+            ArtworkEffect.entries.forEach { effectOption ->
+                val isEffectSelected = effectOption == artworkEffectConfig.effect
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                text = effectOption.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isEffectSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isEffectSelected) SpatialFrostWhite else SpatialTextSecondary
+                            )
+                            Text(
+                                text = effectOption.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.Check,
+                            imageVector = when (effectOption) {
+                                ArtworkEffect.NONE -> Icons.Rounded.Block
+                                ArtworkEffect.AURA -> Icons.Rounded.BlurOn
+                                ArtworkEffect.CLOUDS -> Icons.Rounded.Cloud
+                                ArtworkEffect.PARTICLES -> Icons.Rounded.AutoAwesome
+                                ArtworkEffect.PULSES -> Icons.Rounded.Adjust
+                            },
                             contentDescription = null,
-                            tint = style.accentColor,
-                            modifier = Modifier.size(18.dp)
+                            tint = if (isEffectSelected) style.accentColor else SpatialTextMuted,
+                            modifier = Modifier.size(20.dp)
                         )
+                    },
+                    trailingIcon = {
+                        if (isEffectSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = style.accentColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        artworkEffectConfig.onSelectEffect(effectOption)
                     }
-                },
-                onClick = {
-                    expanded = false
-                    waveformConfig.onSelectZoomLevel(1f)
-                }
-            )
-            DropdownMenuItem(
-                text = {
-                    Column {
-                        Text(
-                            text = "Vista completa",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (!isZoomedSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (!isZoomedSelected) SpatialFrostWhite else SpatialTextSecondary
-                        )
-                        Text(
-                            text = "Toda la canción en la barra",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SpatialTextMuted
-                        )
-                    }
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Waves,
-                        contentDescription = null,
-                        tint = if (!isZoomedSelected) style.accentColor else SpatialTextMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                trailingIcon = {
-                    if (!isZoomedSelected) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = style.accentColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                },
-                onClick = {
-                    expanded = false
-                    waveformConfig.onSelectZoomLevel(0f)
-                }
-            )
+                )
+            }
         }
     }
 }

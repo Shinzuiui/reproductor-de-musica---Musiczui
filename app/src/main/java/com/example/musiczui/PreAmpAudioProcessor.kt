@@ -16,16 +16,22 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
 
     @Volatile
     private var gainFactor: Float = 1.0f
+
+    @Volatile
+    var meteringEnabled: Boolean = false
+
     private var sampleArray = ShortArray(4096)
+    private var floatArray = FloatArray(4096)
 
     @Volatile
     var liveAudioLevel: Float = 0.0f
         private set
 
     fun setGain(db: Float) {
-        if (gainDb != db) {
-            gainDb = db.coerceIn(-10.0f, 10.0f)
-            gainFactor = 10.0.pow(gainDb / 20.0).toFloat()
+        val clamped = db.coerceIn(-10.0f, 10.0f)
+        if (gainDb != clamped) {
+            gainDb = clamped
+            gainFactor = 10.0.pow(clamped / 20.0).toFloat()
         }
     }
 
@@ -34,7 +40,9 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+        ) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         return inputAudioFormat
@@ -51,20 +59,35 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
 
-        inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+        val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
         val remainingBytes = inputBuffer.remaining()
-        val totalSamples = remainingBytes / 2
 
-        // Muestreo rápido lock-free para animar el visualizador de onda sin perturbar el audio ni asignar memoria
-        if (totalSamples > 0) {
+        // Zero-work transparent passthrough when screen/waveform isn't metering and gain is 0 dB
+        if (!meteringEnabled && gainDb == 0.0f) {
+            val outBuffer = replaceOutputBuffer(remainingBytes)
+            outBuffer.put(inputBuffer)
+            outBuffer.flip()
+            return
+        }
+
+        inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+        val bytesPerSample = if (isFloat) 4 else 2
+        val totalSamples = remainingBytes / bytesPerSample
+
+        if (meteringEnabled && totalSamples > 0) {
             val startPos = inputBuffer.position()
             val stride = (totalSamples / 16).coerceAtLeast(1)
             var peak = 0f
             var idx = 0
             while (idx < totalSamples) {
-                val byteIndex = startPos + idx * 2
-                if (byteIndex + 1 < inputBuffer.limit()) {
-                    val sample = abs(inputBuffer.getShort(byteIndex).toInt()) / 32768.0f
+                val byteIndex = startPos + idx * bytesPerSample
+                if (byteIndex + bytesPerSample <= inputBuffer.limit()) {
+                    val sample = if (isFloat) {
+                        val f = inputBuffer.getFloat(byteIndex)
+                        if (f.isFinite()) abs(f) else 0f
+                    } else {
+                        abs(inputBuffer.getShort(byteIndex).toInt()) / 32768.0f
+                    }
                     if (sample > peak) peak = sample
                 }
                 idx += stride
@@ -78,7 +101,6 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
             }
         }
 
-        // 1. Bypass transparente: si la ganancia es 0 dB, copia el bloque sin tocar muestras
         if (gainDb == 0.0f) {
             val outBuffer = replaceOutputBuffer(remainingBytes)
             outBuffer.put(inputBuffer)
@@ -88,38 +110,43 @@ class PreAmpAudioProcessor : BaseAudioProcessor() {
 
         val outBuffer = replaceOutputBuffer(remainingBytes)
         outBuffer.order(ByteOrder.LITTLE_ENDIAN)
-
-        if (sampleArray.size < totalSamples) {
-            sampleArray = ShortArray(totalSamples)
-        }
-
-        val shortBuffer = inputBuffer.asShortBuffer()
-        shortBuffer.get(sampleArray, 0, totalSamples)
-        inputBuffer.position(inputBuffer.position() + remainingBytes)
-
         val factor = gainFactor
-        val invMax = 1.0f / 32768.0f
 
-        // Multiplicación en coma flotante con limitador de estudio analógico anti-clipping
-        for (i in 0 until totalSamples) {
-            val sampleF = (sampleArray[i] * invMax) * factor
-            val limited = studioSoftLimit(sampleF)
-            sampleArray[i] = (limited * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+        if (isFloat) {
+            if (floatArray.size < totalSamples) {
+                floatArray = FloatArray(totalSamples)
+            }
+            inputBuffer.asFloatBuffer().get(floatArray, 0, totalSamples)
+            inputBuffer.position(inputBuffer.position() + remainingBytes)
+
+            for (i in 0 until totalSamples) {
+                val raw = floatArray[i]
+                val safe = if (raw.isFinite()) raw * factor else 0f
+                floatArray[i] = studioSoftLimit(safe, threshold = 0.90f)
+            }
+            outBuffer.asFloatBuffer().put(floatArray, 0, totalSamples)
+        } else {
+            if (sampleArray.size < totalSamples) {
+                sampleArray = ShortArray(totalSamples)
+            }
+            inputBuffer.asShortBuffer().get(sampleArray, 0, totalSamples)
+            inputBuffer.position(inputBuffer.position() + remainingBytes)
+
+            val invMax = 1.0f / 32768.0f
+            for (i in 0 until totalSamples) {
+                val sampleF = (sampleArray[i] * invMax) * factor
+                val limited = studioSoftLimit(sampleF, threshold = 0.85f)
+                sampleArray[i] = (limited * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+            outBuffer.asShortBuffer().put(sampleArray, 0, totalSamples)
         }
 
-        outBuffer.asShortBuffer().put(sampleArray, 0, totalSamples)
         outBuffer.position(0)
         outBuffer.limit(remainingBytes)
     }
 
-    /**
-     * Limitador suave de estudio (Soft-Knee Studio Limiter):
-     * - Para |x| <= 0.85 (-1.4 dBFS): 100% bit-perfect y transparente (cero alteración armónica).
-     * - Para |x| > 0.85: Saturación suave de rodilla analógica asintótica (nunca pasa de 1.0f / 0 dBFS).
-     */
-    private fun studioSoftLimit(x: Float): Float {
-        val threshold = 0.85f
-        val margin = 0.15f
+    private fun studioSoftLimit(x: Float, threshold: Float): Float {
+        val margin = 1.0f - threshold
         return when {
             x > threshold -> {
                 val diff = x - threshold

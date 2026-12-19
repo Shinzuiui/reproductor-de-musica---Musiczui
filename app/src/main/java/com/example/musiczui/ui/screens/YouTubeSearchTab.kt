@@ -151,7 +151,14 @@ fun YouTubeSearchTab(
     viewingArtist: YouTubeArtistResult?,
     artistTracks: List<YouTubeSearchResult>,
     artistAlbums: List<YouTubeAlbumResult>,
+    artistSingles: List<YouTubeAlbumResult> = emptyList(),
     isLoadingArtistDetails: Boolean,
+    viewingAllArtistSongs: Boolean = false,
+    allArtistSongs: List<YouTubeSearchResult> = emptyList(),
+    isLoadingAllArtistSongs: Boolean = false,
+    viewingAllArtistAlbums: Boolean = false,
+    allArtistAlbums: List<YouTubeAlbumResult> = emptyList(),
+    isLoadingAllArtistAlbums: Boolean = false,
     viewingAlbum: YouTubeAlbumResult?,
     albumTracks: List<YouTubeSearchResult>,
     isLoadingAlbumTracks: Boolean,
@@ -161,6 +168,10 @@ fun YouTubeSearchTab(
     onExtractItem: (YouTubeSearchResult, Boolean, String, (Song, List<YouTubeSearchResult>) -> Unit) -> Unit,
     onOpenArtist: (YouTubeArtistResult) -> Unit,
     onCloseArtist: () -> Unit,
+    onOpenAllArtistSongs: () -> Unit = {},
+    onCloseAllArtistSongs: () -> Unit = {},
+    onOpenAllArtistAlbums: () -> Unit = {},
+    onCloseAllArtistAlbums: () -> Unit = {},
     onOpenAlbum: (YouTubeAlbumResult) -> Unit,
     onCloseAlbum: () -> Unit,
     selectedThemeMode: SpatialThemeMode,
@@ -190,11 +201,19 @@ fun YouTubeSearchTab(
 
     val searchListState = rememberLazyListState()
 
-    BackHandler(enabled = isTabVisible && (viewingAlbum != null || viewingArtist != null)) {
-        if (viewingAlbum != null) {
-            onCloseAlbum()
-        } else if (viewingArtist != null) {
-            onCloseArtist()
+    BackHandler(
+        enabled = isTabVisible && (
+            viewingAlbum != null ||
+                viewingAllArtistAlbums ||
+                viewingAllArtistSongs ||
+                viewingArtist != null
+            )
+    ) {
+        when {
+            viewingAlbum != null -> onCloseAlbum()
+            viewingAllArtistAlbums -> onCloseAllArtistAlbums()
+            viewingAllArtistSongs -> onCloseAllArtistSongs()
+            viewingArtist != null -> onCloseArtist()
         }
     }
 
@@ -248,7 +267,7 @@ fun YouTubeSearchTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SpatialPillChip(
-                    label = viewingArtist?.name ?: "Artista",
+                    label = viewingArtist?.name ?: "Búsqueda",
                     icon = Icons.Rounded.ArrowBackIosNew,
                     selected = false,
                     onClick = onCloseAlbum
@@ -386,8 +405,308 @@ fun YouTubeSearchTab(
                 }
             }
         }
+        // --- MODO 2B: DISCOGRAFÍA COMPLETA DEL ARTISTA (ÁLBUMES, EPs Y SENCILLOS) ---
+        else if (viewingArtist != null && viewingAllArtistAlbums) {
+            val singleOrEpRegex = remember { Regex("""\b(sencillo|single|ep)\b""", RegexOption.IGNORE_CASE) }
+            val fullAlbumsSection = remember(allArtistAlbums) {
+                allArtistAlbums.filterNot { singleOrEpRegex.containsMatchIn(it.trackCountText) }
+            }
+            val fullSinglesSection = remember(allArtistAlbums) {
+                allArtistAlbums.filter { singleOrEpRegex.containsMatchIn(it.trackCountText) }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SpatialPillChip(
+                    label = viewingArtist.name,
+                    icon = Icons.Rounded.ArrowBackIosNew,
+                    selected = false,
+                    onClick = onCloseAllArtistAlbums
+                )
+                SpatialThemePickerButton(
+                    selectedTheme = selectedThemeMode,
+                    onSelectTheme = onSelectThemeMode
+                )
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomContentPadding)
+            ) {
+                item {
+                    Column(modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp)) {
+                        Text(
+                            text = "Álbumes y EPs",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = SpatialTextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (isLoadingAllArtistAlbums) {
+                                "Cargando discografía verificada de YouTube Music..."
+                            } else {
+                                "${allArtistAlbums.size} lanzamientos oficiales"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SpatialTextSecondary
+                        )
+                        if (isLoadingAllArtistAlbums) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(CircleShape),
+                                color = style.accentColor,
+                                trackColor = Color.White.copy(alpha = 0.14f)
+                            )
+                        }
+                    }
+                }
+
+                if (fullAlbumsSection.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Álbumes (${fullAlbumsSection.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SpatialTextPrimary,
+                            modifier = Modifier.padding(top = 14.dp, bottom = 8.dp, start = 2.dp)
+                        )
+                    }
+                    items(
+                        items = fullAlbumsSection.chunked(2),
+                        key = { row -> "all_alb_row_${row.first().url}" }
+                    ) { rowItems ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            for (album in rowItems) {
+                                SpatialSquareMediaCard(
+                                    title = album.title,
+                                    subtitle = album.trackCountText,
+                                    artworkModel = album.thumbnailUrl,
+                                    fallbackIcon = Icons.Rounded.Album,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onOpenAlbum(album) }
+                                )
+                            }
+                            if (rowItems.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                if (fullSinglesSection.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Sencillos y EPs (${fullSinglesSection.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SpatialTextPrimary,
+                            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp, start = 2.dp)
+                        )
+                    }
+                    items(
+                        items = fullSinglesSection.chunked(2),
+                        key = { row -> "all_sng_row_${row.first().url}" }
+                    ) { rowItems ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            for (single in rowItems) {
+                                SpatialSquareMediaCard(
+                                    title = single.title,
+                                    subtitle = single.trackCountText,
+                                    artworkModel = single.thumbnailUrl,
+                                    fallbackIcon = Icons.Rounded.Album,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onOpenAlbum(single) }
+                                )
+                            }
+                            if (rowItems.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                if (!isLoadingAllArtistAlbums && allArtistAlbums.isEmpty()) {
+                    item {
+                        Text(
+                            text = "No se encontraron álbumes ni sencillos para este artista.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SpatialTextMuted,
+                            modifier = Modifier.padding(vertical = 24.dp, horizontal = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+        // --- MODO 2C: TODAS LAS CANCIONES OFICIALES DEL ARTISTA ---
+        else if (viewingArtist != null && viewingAllArtistSongs) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SpatialPillChip(
+                    label = viewingArtist.name,
+                    icon = Icons.Rounded.ArrowBackIosNew,
+                    selected = false,
+                    onClick = onCloseAllArtistSongs
+                )
+                SpatialThemePickerButton(
+                    selectedTheme = selectedThemeMode,
+                    onSelectTheme = onSelectThemeMode
+                )
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = bottomContentPadding)
+            ) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "Todas las canciones",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = SpatialTextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (isLoadingAllArtistSongs) {
+                                "Cargando catálogo completo de YouTube Music..."
+                            } else {
+                                "${allArtistSongs.size} canciones oficiales"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SpatialTextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SpatialActionButton(
+                                text = "Reproducir",
+                                icon = Icons.Rounded.PlayArrow,
+                                primary = true,
+                                enabled = allArtistSongs.isNotEmpty() && !isExtractingStream,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (allArtistSongs.isNotEmpty()) {
+                                        val first = allArtistSongs.first()
+                                        val rest = allArtistSongs.drop(1)
+                                        onExtractItem(first, false, "Reproduciendo canciones...") { song, _ ->
+                                            onPlayYouTubeWithQueue(song, rest)
+                                        }
+                                    }
+                                }
+                            )
+                            SpatialActionButton(
+                                text = "Aleatorio",
+                                icon = Icons.Rounded.Shuffle,
+                                primary = false,
+                                enabled = allArtistSongs.isNotEmpty() && !isExtractingStream,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (allArtistSongs.isNotEmpty()) {
+                                        val shuffled = allArtistSongs.shuffled()
+                                        val first = shuffled.first()
+                                        val rest = shuffled.drop(1)
+                                        onExtractItem(first, false, "Reproduciendo aleatorio...") { song, _ ->
+                                            onPlayYouTubeWithQueue(song, rest)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        if (isLoadingAllArtistSongs) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(CircleShape),
+                                color = style.accentColor,
+                                trackColor = Color.White.copy(alpha = 0.14f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+
+                itemsIndexed(
+                    items = allArtistSongs,
+                    key = { idx, item -> "all_song_${item.url}_$idx" }
+                ) { index, item ->
+                    SpatialSongRowCard(
+                        title = item.title,
+                        subtitle = item.uploader,
+                        artworkUri = item.thumbnailUrl,
+                        isPlaying = false,
+                        leadingIndex = index + 1,
+                        trailingBadge = item.durationText,
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        onClick = {
+                            if (!isExtractingStream) {
+                                val remainingFromHere = allArtistSongs.drop(index + 1)
+                                onExtractItem(item, false, "Cargando audio...") { song, _ ->
+                                    onPlayYouTubeWithQueue(song, remainingFromHere)
+                                }
+                            }
+                        },
+                        menuContent = { dismissMenu ->
+                            YouTubeTrackMenuItems(
+                                onPlayNextClick = {
+                                    dismissMenu()
+                                    extractAndAction(item, onPlayNext)
+                                },
+                                onAddToQueueClick = {
+                                    dismissMenu()
+                                    extractAndAction(item, onAddToQueue)
+                                },
+                                onAddToPlaylistClick = {
+                                    dismissMenu()
+                                    extractAndAddToPlaylist(item)
+                                }
+                            )
+                        }
+                    )
+                }
+
+                if (!isLoadingAllArtistSongs && allArtistSongs.isEmpty()) {
+                    item {
+                        Text(
+                            text = "No se encontraron canciones para este artista.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SpatialTextMuted,
+                            modifier = Modifier.padding(vertical = 24.dp, horizontal = 18.dp)
+                        )
+                    }
+                }
+            }
+        }
         // --- MODO 2: PERFIL DEL ARTISTA ---
         else if (viewingArtist != null) {
+            val previewReleases = remember(artistAlbums, artistSingles) {
+                (artistAlbums + artistSingles).distinctBy { it.url }.take(12)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -535,25 +854,45 @@ fun YouTubeSearchTab(
                     }
                 }
 
-                if (artistAlbums.isNotEmpty()) {
+                if (previewReleases.isNotEmpty()) {
                     item {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 12.dp, bottom = 6.dp)
                         ) {
-                            Text(
-                                text = "Álbumes y EPs",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = SpatialTextPrimary,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Álbumes y EPs",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = SpatialTextPrimary
+                                )
+                                TextButton(onClick = onOpenAllArtistAlbums) {
+                                    Text(
+                                        text = "Mostrar más",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = style.accentColor
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = "Ver todos los álbumes y EPs",
+                                        tint = style.accentColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
 
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                items(artistAlbums, key = { "alb_card_${it.url}" }) { album ->
+                                items(previewReleases, key = { "alb_card_${it.url}" }) { album ->
                                     SpatialSquareMediaCard(
                                         title = album.title,
                                         subtitle = album.trackCountText,
@@ -570,12 +909,32 @@ fun YouTubeSearchTab(
 
                 if (artistTracks.isNotEmpty()) {
                     item {
-                        Text(
-                            text = "Canciones populares",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = SpatialTextPrimary,
-                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 8.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Canciones populares",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = SpatialTextPrimary
+                            )
+                            TextButton(onClick = onOpenAllArtistSongs) {
+                                Text(
+                                    text = "Mostrar más",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = style.accentColor
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Ver todas las canciones",
+                                    tint = style.accentColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
 
                     itemsIndexed(

@@ -69,6 +69,7 @@ import com.example.musiczui.ui.theme.SpatialTextPrimary
 import com.example.musiczui.ui.theme.SpatialTextSecondary
 import com.example.musiczui.util.formatTimeMs
 import kotlin.math.PI
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -515,12 +516,12 @@ private fun SpatialSlimProgressSlider(
 fun PlayerTransportBar(
     songId: Long = 0L,
     isPlaying: Boolean,
-    currentPosition: Long,
-    totalDuration: Long,
+    positionProvider: () -> Long,
+    durationProvider: () -> Long,
     speed: Float = 1f,
     isShuffleEnabled: Boolean,
     repeatMode: Int,
-    audioLevel: Float = 0f,
+    audioLevelProvider: () -> Float = { 0f },
     showWaveform: Boolean = true,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
@@ -532,16 +533,20 @@ fun PlayerTransportBar(
 ) {
     val style = LocalSpatialStyle.current
     val waveformConfig = LocalSpatialWaveformConfig.current
+    val currentPosition = positionProvider()
+    val totalDuration = durationProvider()
+    val audioLevel = if (showWaveform) audioLevelProvider() else 0f
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
-    // Interpolación a 60/120 FPS sincronizada al refresco de pantalla para movimiento fluido en cinta
+    // Interpolación a 120 FPS solo cuando el waveform está visible con zoom/arrastre; ~30 FPS en vista fija
     var smoothPositionMs by remember(songId) { mutableLongStateOf(currentPosition) }
     var anchorPosMs by remember(songId) { mutableLongStateOf(currentPosition) }
     var anchorWallNs by remember(songId) { mutableLongStateOf(System.nanoTime()) }
     val latestSpeed by rememberUpdatedState(speed.coerceIn(0.25f, 4.0f))
     val latestDuration by rememberUpdatedState(totalDuration)
     val latestIsScrubbing by rememberUpdatedState(isScrubbing)
+    val latestZoomLevel by rememberUpdatedState(waveformConfig.zoomLevel)
 
     LaunchedEffect(songId, currentPosition, isPlaying) {
         val nowNs = System.nanoTime()
@@ -555,10 +560,11 @@ fun PlayerTransportBar(
         anchorWallNs = nowNs
     }
 
-    LaunchedEffect(songId, isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(songId, isPlaying, showWaveform) {
+        if (!isPlaying || !showWaveform) return@LaunchedEffect
         while (true) {
-            withFrameMillis { _ ->
+            delay(if (latestZoomLevel < 0.05f) 66L else 25L)
+            withFrameMillis {
                 if (!latestIsScrubbing) {
                     val elapsedMs = ((System.nanoTime() - anchorWallNs).coerceAtLeast(0L)) / 1_000_000L
                     val predicted = anchorPosMs + (elapsedMs * latestSpeed).toLong()

@@ -22,7 +22,13 @@ data class DspSettings(
     val reverbWet: Float = 0.0f,
     val isVinylLinked: Boolean = false,
     val isFormantPreserved: Boolean = false,
-    val transientMode: Int = 1 // 0: Crisp (Beats), 1: Balanced (Mixed), 2: Smooth (Acoustic)
+    val transientMode: Int = 1, // 0: Crisp (Short Window), 1: Balanced, 2: Smooth
+    val reverbRoomSize: Float = 0.55f,
+    val reverbLowCutHz: Float = 150f,
+    val reverbHighCutHz: Float = 6500f,
+    val reverbPreDelayMs: Float = 18f,
+    val spatialMode: Int = 0, // 0: Off, 1: Estudio, 2: Sala 3D, 3: HRTF, 4: 8D Orbital
+    val spatialIntensity: Float = 0.65f
 )
 
 data class LastPlayedTrack(
@@ -63,6 +69,12 @@ class SettingsDataStore(private val context: Context) {
 
     fun saveWaveformZoomLevelSync(zoomLevel: Float) {
         uiPrefs.edit().putFloat("waveform_zoom_level", zoomLevel.coerceIn(0f, 1f)).apply()
+    }
+
+    fun getSavedArtworkEffectIdSync(): String = uiPrefs.getString("artwork_effect_id", "AURA") ?: "AURA"
+
+    fun saveArtworkEffectIdSync(effectId: String) {
+        uiPrefs.edit().putString("artwork_effect_id", effectId).apply()
     }
 
     fun getSavedPlayerSheetOpenSync(): Boolean = uiPrefs.getBoolean("was_player_sheet_open", false)
@@ -124,6 +136,12 @@ class SettingsDataStore(private val context: Context) {
         val KEY_SPEED = floatPreferencesKey("dsp_speed")
         val KEY_PITCH = floatPreferencesKey("dsp_pitch")
         val KEY_REVERB = floatPreferencesKey("dsp_reverb")
+        val KEY_REVERB_ROOM = floatPreferencesKey("dsp_reverb_room")
+        val KEY_REVERB_LOW_CUT = floatPreferencesKey("dsp_reverb_low_cut")
+        val KEY_REVERB_HIGH_CUT = floatPreferencesKey("dsp_reverb_high_cut")
+        val KEY_REVERB_PREDELAY = floatPreferencesKey("dsp_reverb_predelay")
+        val KEY_SPATIAL_MODE = intPreferencesKey("dsp_spatial_mode")
+        val KEY_SPATIAL_INTENSITY = floatPreferencesKey("dsp_spatial_intensity")
         val KEY_VINYL = booleanPreferencesKey("dsp_vinyl")
         val KEY_FORMANT = booleanPreferencesKey("dsp_formant")
         val KEY_TRANSIENT_MODE = intPreferencesKey("dsp_transient_mode")
@@ -243,7 +261,13 @@ class SettingsDataStore(private val context: Context) {
             reverbWet = prefs[KEY_REVERB] ?: 0.0f,
             isVinylLinked = prefs[KEY_VINYL] ?: false,
             isFormantPreserved = prefs[KEY_FORMANT] ?: false,
-            transientMode = prefs[KEY_TRANSIENT_MODE] ?: 1
+            transientMode = prefs[KEY_TRANSIENT_MODE] ?: 1,
+            reverbRoomSize = prefs[KEY_REVERB_ROOM] ?: 0.55f,
+            reverbLowCutHz = prefs[KEY_REVERB_LOW_CUT] ?: 150f,
+            reverbHighCutHz = prefs[KEY_REVERB_HIGH_CUT] ?: 6500f,
+            reverbPreDelayMs = prefs[KEY_REVERB_PREDELAY] ?: 18f,
+            spatialMode = prefs[KEY_SPATIAL_MODE] ?: 0,
+            spatialIntensity = prefs[KEY_SPATIAL_INTENSITY] ?: 0.65f
         )
     }.distinctUntilChanged()
 
@@ -345,7 +369,14 @@ class SettingsDataStore(private val context: Context) {
                             } else {
                                 null
                             },
-                            isDownloadedOffline = pObj.optBoolean("isDownloadedOffline", false)
+                            isDownloadedOffline = pObj.optBoolean("isDownloadedOffline", false),
+                            dismissedVideoIds = pObj.optJSONArray("dismissedVideoIds")?.let { arr ->
+                                buildSet(arr.length()) {
+                                    for (k in 0 until arr.length()) {
+                                        arr.optString(k).takeIf { it.isNotBlank() }?.let(::add)
+                                    }
+                                }
+                            } ?: emptySet()
                         )
                     )
                 }
@@ -353,7 +384,20 @@ class SettingsDataStore(private val context: Context) {
             list
         }
 
-    suspend fun saveDspSettings(speed: Float, pitch: Float, reverb: Float, vinyl: Boolean, formant: Boolean, transientMode: Int = 1) {
+    suspend fun saveDspSettings(
+        speed: Float,
+        pitch: Float,
+        reverb: Float,
+        vinyl: Boolean,
+        formant: Boolean,
+        transientMode: Int = 1,
+        reverbRoomSize: Float = 0.55f,
+        reverbLowCutHz: Float = 150f,
+        reverbHighCutHz: Float = 6500f,
+        reverbPreDelayMs: Float = 18f,
+        spatialMode: Int = 0,
+        spatialIntensity: Float = 0.65f
+    ) {
         context.dataStore.edit { prefs ->
             prefs[KEY_SPEED] = speed
             prefs[KEY_PITCH] = pitch
@@ -361,6 +405,12 @@ class SettingsDataStore(private val context: Context) {
             prefs[KEY_VINYL] = vinyl
             prefs[KEY_FORMANT] = formant
             prefs[KEY_TRANSIENT_MODE] = transientMode
+            prefs[KEY_REVERB_ROOM] = reverbRoomSize
+            prefs[KEY_REVERB_LOW_CUT] = reverbLowCutHz
+            prefs[KEY_REVERB_HIGH_CUT] = reverbHighCutHz
+            prefs[KEY_REVERB_PREDELAY] = reverbPreDelayMs
+            prefs[KEY_SPATIAL_MODE] = spatialMode
+            prefs[KEY_SPATIAL_INTENSITY] = spatialIntensity
         }
     }
 
@@ -485,6 +535,9 @@ class SettingsDataStore(private val context: Context) {
                         put("lastSyncedAt", p.lastSyncedAt)
                     }
                     put("isDownloadedOffline", p.isDownloadedOffline)
+                    if (p.dismissedVideoIds.isNotEmpty()) {
+                        put("dismissedVideoIds", JSONArray(p.dismissedVideoIds.toList()))
+                    }
                 }
                 pArray.put(pObj)
             }

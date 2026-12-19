@@ -78,6 +78,9 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
 import com.example.musiczui.model.Song
@@ -94,7 +97,9 @@ import com.example.musiczui.ui.screens.PlaylistTabScreen
 import com.example.musiczui.ui.screens.SongListScreen
 import com.example.musiczui.ui.screens.YouTubeSearchTab
 import com.example.musiczui.ui.theme.LocalSpatialStyle
+import com.example.musiczui.ui.theme.LocalSpatialArtworkEffectConfig
 import com.example.musiczui.ui.theme.LocalSpatialWaveformConfig
+import com.example.musiczui.ui.theme.SpatialArtworkEffectConfig
 import com.example.musiczui.ui.theme.MusiczuiTheme
 import com.example.musiczui.ui.theme.SpatialWaveformConfig
 import com.example.musiczui.ui.theme.resolveSpatialStyle
@@ -211,6 +216,21 @@ fun MusicPlayerContainer(
     val showPlayerSheet = viewModel.isPlayerSheetOpen
     val selectedThemeMode = viewModel.selectedThemeMode
     val currentSong = viewModel.currentSong
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setUiForeground(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setUiForeground(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val (primaryGlow, secondaryGlow) = rememberArtworkPaletteColors(
         songId = currentSong?.id,
@@ -253,6 +273,10 @@ fun MusicPlayerContainer(
         LocalSpatialWaveformConfig provides SpatialWaveformConfig(
             zoomLevel = waveformZoomLevel,
             onSelectZoomLevel = viewModel::updateWaveformZoomLevel
+        ),
+        LocalSpatialArtworkEffectConfig provides SpatialArtworkEffectConfig(
+            effect = viewModel.artworkEffect,
+            onSelectEffect = viewModel::updateArtworkEffect
         )
     ) {
         SpatialAmbientBackdrop(
@@ -362,11 +386,19 @@ private fun MainTabsHost(
     viewModel: PlayerViewModel,
     modifier: Modifier = Modifier
 ) {
-    val visitedTabs = remember { BooleanArray(4) }
     val normalizedTab = selectedTab.coerceIn(0, 3).let {
         if (!YouTubeHelper.isYouTubeSupported && it == 1) 0 else it
     }
-    visitedTabs[normalizedTab] = true
+    // Mantiene compuestas como máximo las 2 pestañas más recientes para reducir CPU y RAM
+    val retainedHistory = remember { ArrayList<Int>(2) }
+    val activeTabs = remember(normalizedTab) {
+        retainedHistory.remove(normalizedTab)
+        retainedHistory.add(normalizedTab)
+        while (retainedHistory.size > 2) {
+            retainedHistory.removeAt(0)
+        }
+        retainedHistory.toList()
+    }
 
     val openLocalSong: (Song, List<Song>) -> Unit = remember(viewModel) {
         { song, activeQueue ->
@@ -387,8 +419,7 @@ private fun MainTabsHost(
     val selectedThemeMode = viewModel.selectedThemeMode
 
     Box(modifier = modifier.fillMaxSize()) {
-        for (tabIndex in 0..3) {
-            if (!visitedTabs[tabIndex]) continue
+        for (tabIndex in activeTabs) {
             val isSelected = normalizedTab == tabIndex
             key(tabIndex) {
                 CachedTabSlot(isSelected = isSelected) {
@@ -406,7 +437,14 @@ private fun MainTabsHost(
                             viewingArtist = viewModel.ytViewingArtist,
                             artistTracks = viewModel.ytArtistTracks,
                             artistAlbums = viewModel.ytArtistAlbums,
+                            artistSingles = viewModel.ytArtistSingles,
                             isLoadingArtistDetails = viewModel.ytIsLoadingArtistDetails,
+                            viewingAllArtistSongs = viewModel.ytViewingAllArtistSongs,
+                            allArtistSongs = viewModel.ytAllArtistSongs,
+                            isLoadingAllArtistSongs = viewModel.ytIsLoadingAllArtistSongs,
+                            viewingAllArtistAlbums = viewModel.ytViewingAllArtistAlbums,
+                            allArtistAlbums = viewModel.ytAllArtistAlbums,
+                            isLoadingAllArtistAlbums = viewModel.ytIsLoadingAllArtistAlbums,
                             viewingAlbum = viewModel.ytViewingAlbum,
                             albumTracks = viewModel.ytAlbumTracks,
                             isLoadingAlbumTracks = viewModel.ytIsLoadingAlbumTracks,
@@ -421,6 +459,10 @@ private fun MainTabsHost(
                             onExtractItem = viewModel::launchYouTubeItemExtraction,
                             onOpenArtist = viewModel::openYouTubeArtist,
                             onCloseArtist = viewModel::closeYouTubeArtist,
+                            onOpenAllArtistSongs = viewModel::openAllArtistSongs,
+                            onCloseAllArtistSongs = viewModel::closeAllArtistSongs,
+                            onOpenAllArtistAlbums = viewModel::openAllArtistAlbums,
+                            onCloseAllArtistAlbums = viewModel::closeAllArtistAlbums,
                             onOpenAlbum = viewModel::openYouTubeAlbum,
                             onCloseAlbum = viewModel::closeYouTubeAlbum,
                             selectedThemeMode = selectedThemeMode,
@@ -546,8 +588,9 @@ private fun LiveMiniPlayerDockSlot(
     MiniPlayerBar(
         song = song,
         isPlaying = viewModel.isPlaying,
-        currentPosition = viewModel.currentPosition,
-        totalDuration = viewModel.totalDuration,
+        positionProvider = { viewModel.currentPosition },
+        durationProvider = { viewModel.totalDuration },
+        isCovered = viewModel.isPlayerSheetOpen,
         dominantColor = dominantColor,
         canSwipePrevious = miniCanPrev,
         canSwipeNext = miniCanNext,
@@ -725,19 +768,25 @@ private fun LivePlayerSheetOverlay(
                     FullPlayerContent(
                         song = activePlayerSong,
                         isPlaying = viewModel.isPlaying,
-                        currentPosition = viewModel.currentPosition,
-                        totalDuration = viewModel.totalDuration,
+                        positionProvider = { viewModel.currentPosition },
+                        durationProvider = { viewModel.totalDuration },
                         isFavorite = viewModel.isCurrentSongFavorite,
                         onToggleFavorite = { viewModel.toggleFavorite(it) },
                         speed = viewModel.speed,
                         pitchSemiTones = viewModel.pitchSemiTones,
                         reverbWet = viewModel.reverbWet,
+                        reverbRoomSize = viewModel.reverbRoomSize,
+                        reverbLowCutHz = viewModel.reverbLowCutHz,
+                        reverbHighCutHz = viewModel.reverbHighCutHz,
+                        reverbPreDelayMs = viewModel.reverbPreDelayMs,
+                        spatialMode = viewModel.spatialMode,
+                        spatialIntensity = viewModel.spatialIntensity,
                         isVinylLinked = viewModel.isVinylLinked,
                         isFormantPreserved = viewModel.isFormantPreserved,
                         transientMode = viewModel.transientMode,
                         isShuffleEnabled = viewModel.isShuffleEnabled,
                         repeatMode = viewModel.repeatMode,
-                        audioLevel = viewModel.liveAudioLevel,
+                        audioLevelProvider = { viewModel.liveAudioLevel },
                         selectedThemeMode = viewModel.selectedThemeMode,
                         onSelectThemeMode = viewModel::updateSpatialThemeMode,
                         queueList = viewModel.queueList,
@@ -746,6 +795,15 @@ private fun LivePlayerSheetOverlay(
                         onSpeedChange = { viewModel.updateSpeed(it) },
                         onPitchChange = { viewModel.updatePitch(it) },
                         onReverbChange = { viewModel.updateReverb(it) },
+                        onReverbRoomSizeChange = { viewModel.updateReverbAdvanced(roomSize = it) },
+                        onReverbLowCutChange = { viewModel.updateReverbAdvanced(lowCutHz = it) },
+                        onReverbHighCutChange = { viewModel.updateReverbAdvanced(highCutHz = it) },
+                        onReverbPreDelayChange = { viewModel.updateReverbAdvanced(preDelayMs = it) },
+                        onApplyReverbPreset = { room, low, high, preDelay ->
+                            viewModel.applyReverbPreset(room, low, high, preDelay)
+                        },
+                        onSpatialModeChange = { viewModel.updateSpatialMode(it) },
+                        onSpatialIntensityChange = { viewModel.updateSpatialIntensity(it) },
                         onVinylLinkedToggle = { viewModel.toggleVinylLinked() },
                         onFormantToggle = { viewModel.toggleFormant() },
                         onTransientModeChange = { viewModel.updateTransientMode(it) },

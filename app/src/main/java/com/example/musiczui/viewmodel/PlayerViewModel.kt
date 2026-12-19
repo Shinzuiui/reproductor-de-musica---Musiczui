@@ -29,7 +29,9 @@ import com.example.musiczui.model.PlaylistDownloadState
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
+import com.example.musiczui.model.YouTubeBrowseEndpoint
 import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.ui.theme.ArtworkEffect
 import com.example.musiczui.ui.theme.SpatialThemeMode
 import com.example.musiczui.util.isSameTrackAs
 import com.example.musiczui.util.toMediaItem
@@ -48,7 +50,9 @@ import kotlin.math.log2
 import kotlin.math.pow
 import kotlinx.coroutines.Job
 import android.net.Uri
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -128,8 +132,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     var isFormantPreserved by mutableStateOf(false)
         private set
 
-    var transientMode by mutableIntStateOf(1) // 0: Crisp (Beats), 1: Balanced (Mixed), 2: Smooth (Acoustic)
+    var transientMode by mutableIntStateOf(1) // 0: Crisp (Short Window), 1: Balanced, 2: Smooth
         private set
+
+    var reverbRoomSize by mutableFloatStateOf(0.55f)
+        private set
+
+    var reverbLowCutHz by mutableFloatStateOf(150f)
+        private set
+
+    var reverbHighCutHz by mutableFloatStateOf(6500f)
+        private set
+
+    var reverbPreDelayMs by mutableFloatStateOf(18f)
+        private set
+
+    var spatialMode by mutableIntStateOf(0) // 0: Off, 1: Estudio, 2: Sala 3D, 3: HRTF, 4: 8D Orbital
+        private set
+
+    var spatialIntensity by mutableFloatStateOf(0.65f)
+        private set
+
+    private var isUiForeground: Boolean = true
+    private val tickerActiveFlow = MutableStateFlow(false)
 
     // Bucles A-B
     var loopA by mutableStateOf<Long?>(null)
@@ -156,6 +181,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
 
     var waveformZoomLevel by mutableFloatStateOf(settingsDataStore.getSavedWaveformZoomLevelSync())
+        private set
+
+    var artworkEffect by mutableStateOf(ArtworkEffect.fromId(settingsDataStore.getSavedArtworkEffectIdSync()))
         private set
 
     var liveAudioLevel by mutableFloatStateOf(0f)
@@ -197,6 +225,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var ytArtistAlbums by mutableStateOf<List<YouTubeAlbumResult>>(emptyList())
         private set
+    var ytArtistSingles by mutableStateOf<List<YouTubeAlbumResult>>(emptyList())
+        private set
+    private var ytArtistSongsEndpoint: YouTubeBrowseEndpoint? = null
+    private var ytArtistAlbumsEndpoint: YouTubeBrowseEndpoint? = null
+    private var ytArtistSinglesEndpoint: YouTubeBrowseEndpoint? = null
+    var ytViewingAllArtistSongs by mutableStateOf(false)
+        private set
+    var ytViewingAllArtistAlbums by mutableStateOf(false)
+        private set
+    var ytAllArtistSongs by mutableStateOf<List<YouTubeSearchResult>>(emptyList())
+        private set
+    var ytAllArtistAlbums by mutableStateOf<List<YouTubeAlbumResult>>(emptyList())
+        private set
+    var ytIsLoadingAllArtistSongs by mutableStateOf(false)
+        private set
+    var ytIsLoadingAllArtistAlbums by mutableStateOf(false)
+        private set
     var ytIsLoadingArtistDetails by mutableStateOf(false)
         private set
     var ytViewingAlbum by mutableStateOf<YouTubeAlbumResult?>(null)
@@ -208,6 +253,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private var ytArtistLoadJob: Job? = null
     private var ytAlbumLoadJob: Job? = null
+    private var ytAllSongsLoadJob: Job? = null
+    private var ytAllAlbumsLoadJob: Job? = null
 
     // --- ESTADOS DEL ECUALIZADOR NATIVO ---
     var isEqEnabled by mutableStateOf(false)
@@ -306,6 +353,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (resolvedSong != null) {
                 currentSong = resolvedSong
+                settingsDataStore.updateLastPosition(resolvedSong.id, 0L)
                 isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(resolvedSong) }
                 clearLoop()
                 if (!stopForSleepTimer) {
@@ -340,6 +388,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         override fun onIsPlayingChanged(playing: Boolean) {
             isPlaying = playing
+            if (!playing) {
+                val pos = mediaController?.currentPosition?.coerceAtLeast(0L) ?: currentPosition
+                currentSong?.id?.let { songId ->
+                    settingsDataStore.updateLastPosition(songId, pos)
+                }
+            }
+            refreshTickerAndMetering()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleEnabled: Boolean) {
@@ -379,6 +434,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             isVinylLinked = saved.isVinylLinked
             isFormantPreserved = saved.isFormantPreserved
             transientMode = saved.transientMode
+            reverbRoomSize = saved.reverbRoomSize
+            reverbLowCutHz = saved.reverbLowCutHz
+            reverbHighCutHz = saved.reverbHighCutHz
+            reverbPreDelayMs = saved.reverbPreDelayMs
+            spatialMode = saved.spatialMode
+            spatialIntensity = saved.spatialIntensity
 
             val savedPreamp = settingsDataStore.preAmpGainFlow.first()
             preAmpGainDb = savedPreamp
@@ -414,7 +475,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 reverb = reverbWet,
                 vinyl = isVinylLinked,
                 formant = isFormantPreserved,
-                transientMode = transientMode
+                transientMode = transientMode,
+                reverbRoomSize = reverbRoomSize,
+                reverbLowCutHz = reverbLowCutHz,
+                reverbHighCutHz = reverbHighCutHz,
+                reverbPreDelayMs = reverbPreDelayMs,
+                spatialMode = spatialMode,
+                spatialIntensity = spatialIntensity
             )
         }
     }
@@ -461,6 +528,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         currentSong = queueList.getOrNull(currentQueueIndex) ?: controller.currentMediaItem?.toSong()
         isCurrentSongFavorite = currentSong?.let { song -> favoriteSongs.any { it.isSameTrackAs(song) } } ?: false
+        refreshTickerAndMetering()
     }
 
     private fun connectMediaController() {
@@ -493,20 +561,65 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun refreshTickerAndMetering() {
+        val shouldTick = isPlaying && (isUiForeground || isLoopActive)
+        tickerActiveFlow.value = shouldTick
+        val shouldMeter = isUiForeground && isPlayerSheetOpen && isPlaying
+        PlaybackService.preAmpProcessor?.meteringEnabled = shouldMeter
+        if (!shouldMeter) {
+            liveAudioLevel = 0f
+        }
+    }
+
+    fun setUiForeground(foreground: Boolean) {
+        if (isUiForeground == foreground) return
+        isUiForeground = foreground
+        if (!foreground) {
+            val pos = mediaController?.currentPosition?.coerceAtLeast(0L) ?: currentPosition
+            currentSong?.id?.let { songId ->
+                settingsDataStore.updateLastPosition(songId, pos)
+            }
+        } else {
+            mediaController?.let { player ->
+                val activeMediaId = player.currentMediaItem?.mediaId?.toLongOrNull()
+                if ((activeMediaId != null && activeMediaId != currentSong?.id) ||
+                    (player.mediaItemCount > 0 && player.mediaItemCount != queueList.size)
+                ) {
+                    syncFromActiveController(player)
+                } else {
+                    isPlaying = player.isPlaying
+                    currentPosition = player.currentPosition.coerceAtLeast(0L)
+                    totalDuration = player.duration.coerceAtLeast(0L)
+                    currentQueueIndex = player.currentMediaItemIndex.coerceAtLeast(0)
+                }
+            }
+        }
+        refreshTickerAndMetering()
+    }
+
     private fun startProgressTicker() {
         viewModelScope.launch {
             while (isActive) {
+                if (!tickerActiveFlow.value) {
+                    // Suspends with zero CPU wakeups when paused or screen is off without A-B loop
+                    tickerActiveFlow.first { it }
+                }
                 val player = mediaController
-                if (player != null) {
+                if (player == null || !isPlaying) {
+                    refreshTickerAndMetering()
+                    continue
+                }
+
+                if (isUiForeground) {
                     val activeMediaId = player.currentMediaItem?.mediaId?.toLongOrNull()
                     if ((activeMediaId != null && activeMediaId != currentSong?.id) ||
                         (player.mediaItemCount > 0 && player.mediaItemCount != queueList.size)
                     ) {
                         syncFromActiveController(player)
                     }
-                }
-                if (player != null && isPlaying) {
-                    currentPosition = player.currentPosition
+
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    currentPosition = pos
                     totalDuration = player.duration.coerceAtLeast(0L)
                     currentQueueIndex = player.currentMediaItemIndex.coerceAtLeast(0)
                     liveAudioLevel = if (isPlayerSheetOpen) {
@@ -515,23 +628,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         0f
                     }
 
-                    val currentSec = currentPosition / 5000L
+                    val currentSec = pos / 5000L
                     if (currentSec != lastSavedTickerSec) {
                         lastSavedTickerSec = currentSec
                         currentSong?.id?.let { songId ->
-                            settingsDataStore.updateLastPosition(songId, currentPosition)
+                            settingsDataStore.updateLastPosition(songId, pos)
                         }
                     }
 
                     if (isLoopActive && loopA != null && loopB != null && loopB!! > loopA!!) {
-                        if (currentPosition >= loopB!! || currentPosition < loopA!!) {
+                        if (pos >= loopB!! || pos < loopA!!) {
                             player.seekTo(loopA!!)
                         }
                     }
                     delay(if (isPlayerSheetOpen) 70L else 150L)
+                } else if (isLoopActive && loopA != null && loopB != null && loopB!! > loopA!!) {
+                    // Minimal background loop check without mutating UI states
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    if (pos >= loopB!! || pos < loopA!!) {
+                        player.seekTo(loopA!!)
+                    }
+                    delay(150L)
                 } else {
-                    liveAudioLevel = 0f
-                    delay(1000)
+                    refreshTickerAndMetering()
                 }
             }
         }
@@ -1240,14 +1359,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun updatePlayerSheetOpen(open: Boolean) {
         isPlayerSheetOpen = open
         settingsDataStore.savePlayerSheetOpenSync(open)
-        if (!open) {
-            liveAudioLevel = 0f
-        }
+        refreshTickerAndMetering()
     }
 
     fun updateSpatialThemeMode(mode: SpatialThemeMode) {
         selectedThemeMode = mode
         settingsDataStore.saveThemeIdSync(mode.id)
+    }
+
+    fun updateArtworkEffect(effect: ArtworkEffect) {
+        artworkEffect = effect
+        settingsDataStore.saveArtworkEffectIdSync(effect.id)
     }
 
     fun updateWaveformZoomLevel(zoomLevel: Float) {
@@ -1311,50 +1433,34 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun resetArtistSubViews() {
+        ytAllSongsLoadJob?.cancel()
+        ytAllAlbumsLoadJob?.cancel()
+        ytIsLoadingAllArtistSongs = false
+        ytIsLoadingAllArtistAlbums = false
+        ytViewingAllArtistSongs = false
+        ytViewingAllArtistAlbums = false
+    }
+
     fun submitYouTubeSearchOrUrl(onPlayTrackWithQueue: (Song, List<YouTubeSearchResult>) -> Unit) {
         val cleanInput = ytQuery.trim()
         if (cleanInput.isEmpty() || ytIsSearching || ytIsExtractingStream) return
 
         ytArtistLoadJob?.cancel()
         ytAlbumLoadJob?.cancel()
+        resetArtistSubViews()
         ytIsLoadingArtistDetails = false
         ytIsLoadingAlbumTracks = false
         ytViewingArtist = null
         ytViewingAlbum = null
         ytSearchError = null
 
-        if (cleanInput.contains("list=")) {
-            ytIsExtractingStream = true
-            showToast("Importando playlist...")
-            viewModelScope.launch {
-                try {
-                    val playlistRes = YouTubeHelper.extractPlaylist(cleanInput)
-                    if (playlistRes.isSuccess) {
-                        val playlist = playlistRes.getOrThrow()
-                        if (playlist.tracks.isNotEmpty()) {
-                            val firstTrack = playlist.tracks.first()
-                            val remainingTracks = playlist.tracks.drop(1)
-                            val firstSongRes = YouTubeHelper.extractSongFromUrl(firstTrack.url, fetchRelated = false)
-                            firstSongRes.onSuccess { (song, _) ->
-                                showToast("Lista: ${playlist.title}")
-                                onPlayTrackWithQueue(song, remainingTracks)
-                            }.onFailure { err ->
-                                showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
-                            }
-                        } else {
-                            showToast("Playlist vacía")
-                        }
-                    } else {
-                        showToast(YouTubeHelper.getFriendlyErrorMessage(playlistRes.exceptionOrNull(), context))
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
-                } finally {
-                    ytIsExtractingStream = false
-                }
-            }
+        val albumBrowseId = YouTubeHelper.extractAlbumBrowseId(cleanInput)
+        val isAlbumOrPlaylistUrl = albumBrowseId != null ||
+            (cleanInput.contains("list=") && !cleanInput.contains("list=RD"))
+
+        if (isAlbumOrPlaylistUrl) {
+            openYouTubeAlbumFromUrl(cleanInput)
         } else if (cleanInput.startsWith("http://") || cleanInput.startsWith("https://") || cleanInput.contains("youtu.be")) {
             ytIsExtractingStream = true
             viewModelScope.launch {
@@ -1443,18 +1549,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun openYouTubeArtist(artist: YouTubeArtistResult) {
         ytArtistLoadJob?.cancel()
         ytAlbumLoadJob?.cancel()
+        resetArtistSubViews()
         ytViewingArtist = artist
         ytViewingAlbum = null
         ytIsLoadingArtistDetails = true
         ytIsLoadingAlbumTracks = false
         ytArtistTracks = emptyList()
         ytArtistAlbums = emptyList()
+        ytArtistSingles = emptyList()
+        ytAllArtistSongs = emptyList()
+        ytAllArtistAlbums = emptyList()
+        ytArtistSongsEndpoint = null
+        ytArtistAlbumsEndpoint = null
+        ytArtistSinglesEndpoint = null
         ytArtistLoadJob = viewModelScope.launch {
             try {
                 val res = YouTubeHelper.getArtistDetails(artist.name, artist.url)
                 res.onSuccess { details ->
                     ytArtistTracks = details.songs
                     ytArtistAlbums = details.albums
+                    ytArtistSingles = details.singles
+                    ytArtistSongsEndpoint = details.songsEndpoint
+                    ytArtistAlbumsEndpoint = details.albumsEndpoint
+                    ytArtistSinglesEndpoint = details.singlesEndpoint
                 }.onFailure { err ->
                     showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
                 }
@@ -1471,9 +1588,160 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun closeYouTubeArtist() {
         ytArtistLoadJob?.cancel()
         ytAlbumLoadJob?.cancel()
+        resetArtistSubViews()
         ytIsLoadingArtistDetails = false
         ytIsLoadingAlbumTracks = false
         ytViewingArtist = null
+        ytAllArtistSongs = emptyList()
+        ytAllArtistAlbums = emptyList()
+        ytArtistSingles = emptyList()
+        ytArtistSongsEndpoint = null
+        ytArtistAlbumsEndpoint = null
+        ytArtistSinglesEndpoint = null
+    }
+
+    fun openAllArtistSongs() {
+        val artist = ytViewingArtist ?: return
+        ytAllAlbumsLoadJob?.cancel()
+        ytIsLoadingAllArtistAlbums = false
+        ytViewingAllArtistAlbums = false
+        ytViewingAllArtistSongs = true
+
+        if (ytAllArtistSongs.isNotEmpty()) return
+
+        val endpoint = ytArtistSongsEndpoint
+        if (endpoint == null) {
+            ytAllArtistSongs = ytArtistTracks
+            return
+        }
+
+        ytAllSongsLoadJob?.cancel()
+        ytIsLoadingAllArtistSongs = true
+        ytAllSongsLoadJob = viewModelScope.launch {
+            try {
+                val res = YouTubeHelper.getAllArtistSongs(endpoint, fallbackArtist = artist.name)
+                res.onSuccess { list ->
+                    ytAllArtistSongs = if (list.isNotEmpty()) list else ytArtistTracks
+                }.onFailure { err ->
+                    if (ytAllArtistSongs.isEmpty()) {
+                        ytAllArtistSongs = ytArtistTracks
+                    }
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (ytAllArtistSongs.isEmpty()) {
+                    ytAllArtistSongs = ytArtistTracks
+                }
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+            } finally {
+                ytIsLoadingAllArtistSongs = false
+            }
+        }
+    }
+
+    fun closeAllArtistSongs() {
+        ytAllSongsLoadJob?.cancel()
+        ytIsLoadingAllArtistSongs = false
+        ytViewingAllArtistSongs = false
+    }
+
+    fun openAllArtistAlbums() {
+        val artist = ytViewingArtist ?: return
+        ytAllSongsLoadJob?.cancel()
+        ytIsLoadingAllArtistSongs = false
+        ytViewingAllArtistSongs = false
+        ytViewingAllArtistAlbums = true
+
+        if (ytAllArtistAlbums.isNotEmpty()) return
+
+        if (ytArtistAlbumsEndpoint == null && ytArtistSinglesEndpoint == null) {
+            ytAllArtistAlbums = (ytArtistAlbums + ytArtistSingles).distinctBy { it.url }
+            return
+        }
+
+        ytAllAlbumsLoadJob?.cancel()
+        ytIsLoadingAllArtistAlbums = true
+        ytAllAlbumsLoadJob = viewModelScope.launch {
+            try {
+                val res = YouTubeHelper.getAllArtistAlbums(
+                    initialAlbums = ytArtistAlbums,
+                    initialSingles = ytArtistSingles,
+                    albumsEndpoint = ytArtistAlbumsEndpoint,
+                    singlesEndpoint = ytArtistSinglesEndpoint,
+                    fallbackArtist = artist.name
+                )
+                res.onSuccess { list ->
+                    ytAllArtistAlbums = list
+                }.onFailure { err ->
+                    ytAllArtistAlbums = (ytArtistAlbums + ytArtistSingles).distinctBy { it.url }
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                ytAllArtistAlbums = (ytArtistAlbums + ytArtistSingles).distinctBy { it.url }
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+            } finally {
+                ytIsLoadingAllArtistAlbums = false
+            }
+        }
+    }
+
+    fun closeAllArtistAlbums() {
+        ytAllAlbumsLoadJob?.cancel()
+        ytIsLoadingAllArtistAlbums = false
+        ytViewingAllArtistAlbums = false
+    }
+
+    private fun openYouTubeAlbumFromUrl(url: String) {
+        ytAlbumLoadJob?.cancel()
+        val placeholder = YouTubeAlbumResult(
+            title = "Cargando álbum...",
+            artist = "YouTube Music",
+            url = url,
+            thumbnailUrl = null,
+            trackCountText = "Cargando pistas..."
+        )
+        ytViewingAlbum = placeholder
+        ytIsLoadingAlbumTracks = true
+        ytAlbumTracks = emptyList()
+        ytAlbumLoadJob = viewModelScope.launch {
+            try {
+                val res = YouTubeHelper.extractPlaylist(url, fallbackArtist = "YouTube Music")
+                res.onSuccess { playlist ->
+                    if (playlist.tracks.isEmpty()) {
+                        ytViewingAlbum = null
+                        val msg = "Álbum o playlist sin canciones"
+                        ytSearchError = msg
+                        showToast(msg)
+                    } else {
+                        ytViewingAlbum = placeholder.copy(
+                            title = playlist.title.ifBlank { "Álbum / Playlist" },
+                            artist = playlist.uploader.ifBlank { "YouTube Music" },
+                            thumbnailUrl = playlist.bannerUrl ?: playlist.tracks.firstOrNull()?.thumbnailUrl,
+                            trackCountText = "${playlist.tracks.size} canciones"
+                        )
+                        ytAlbumTracks = playlist.tracks
+                    }
+                }.onFailure { err ->
+                    ytViewingAlbum = null
+                    val msg = YouTubeHelper.getFriendlyErrorMessage(err, context)
+                    ytSearchError = msg
+                    showToast(msg)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                ytViewingAlbum = null
+                val msg = YouTubeHelper.getFriendlyErrorMessage(t, context)
+                ytSearchError = msg
+                showToast(msg)
+            } finally {
+                ytIsLoadingAlbumTracks = false
+            }
+        }
     }
 
     fun openYouTubeAlbum(album: YouTubeAlbumResult) {
@@ -1486,6 +1754,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val res = YouTubeHelper.extractPlaylist(album.url, fallbackArtist = album.artist)
                 res.onSuccess { playlist ->
                     ytAlbumTracks = playlist.tracks
+                    val countSuffix = if (playlist.tracks.isNotEmpty() && !album.trackCountText.contains("canci", ignoreCase = true)) {
+                        "${album.trackCountText} • ${playlist.tracks.size} canciones"
+                    } else if (playlist.tracks.isNotEmpty()) {
+                        "${playlist.tracks.size} canciones"
+                    } else {
+                        album.trackCountText
+                    }
+                    ytViewingAlbum = album.copy(
+                        title = playlist.title.takeIf { it.isNotBlank() && it != "Álbum" } ?: album.title,
+                        artist = playlist.uploader.takeIf { it.isNotBlank() && it != "Varios" } ?: album.artist,
+                        thumbnailUrl = album.thumbnailUrl ?: playlist.bannerUrl,
+                        trackCountText = countSuffix
+                    )
                 }.onFailure { err ->
                     showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
                 }
@@ -1635,10 +1916,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun applyCurrentDspToHardware() {
         PlaybackService.rubberBandProcessor?.let { dsp ->
+            dsp.setVinylLinked(isVinylLinked)
             dsp.setPitchSemiTones(pitchSemiTones)
             dsp.setFormantPreserved(isFormantPreserved)
             dsp.setTransientMode(transientMode)
-            dsp.updateReverb(0.65f, 0.25f, reverbWet)
+            dsp.updateReverbAdvanced(
+                roomSize = reverbRoomSize,
+                damp = 0.25f,
+                wet = reverbWet,
+                lowCutHz = reverbLowCutHz,
+                highCutHz = reverbHighCutHz,
+                preDelayMs = reverbPreDelayMs
+            )
+            dsp.updateSpatial3D(spatialMode, spatialIntensity)
         }
         syncPlaybackSpeedToAudioEngine(speed, immediateControllerSync = true)
         PlaybackService.preAmpProcessor?.setGain(preAmpGainDb)
@@ -1670,13 +1960,69 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateReverb(newReverb: Float) {
-        reverbWet = newReverb
-        PlaybackService.rubberBandProcessor?.updateReverb(0.65f, 0.25f, newReverb)
+        updateReverbAdvanced(
+            wet = newReverb,
+            roomSize = reverbRoomSize,
+            lowCutHz = reverbLowCutHz,
+            highCutHz = reverbHighCutHz,
+            preDelayMs = reverbPreDelayMs
+        )
+    }
+
+    fun updateReverbAdvanced(
+        wet: Float = reverbWet,
+        roomSize: Float = reverbRoomSize,
+        lowCutHz: Float = reverbLowCutHz,
+        highCutHz: Float = reverbHighCutHz,
+        preDelayMs: Float = reverbPreDelayMs
+    ) {
+        reverbWet = wet.coerceIn(0f, 1f)
+        reverbRoomSize = roomSize.coerceIn(0.15f, 0.92f)
+        reverbLowCutHz = lowCutHz.coerceIn(20f, 500f)
+        reverbHighCutHz = highCutHz.coerceIn(1500f, 16000f)
+        reverbPreDelayMs = preDelayMs.coerceIn(0f, 80f)
+        PlaybackService.rubberBandProcessor?.updateReverbAdvanced(
+            roomSize = reverbRoomSize,
+            damp = 0.25f,
+            wet = reverbWet,
+            lowCutHz = reverbLowCutHz,
+            highCutHz = reverbHighCutHz,
+            preDelayMs = reverbPreDelayMs
+        )
+        persistDspSettings()
+    }
+
+    fun applyReverbPreset(
+        roomSize: Float,
+        lowCutHz: Float,
+        highCutHz: Float,
+        preDelayMs: Float,
+        wet: Float = reverbWet.takeIf { it > 0.05f } ?: 0.35f
+    ) {
+        updateReverbAdvanced(
+            wet = wet,
+            roomSize = roomSize,
+            lowCutHz = lowCutHz,
+            highCutHz = highCutHz,
+            preDelayMs = preDelayMs
+        )
+    }
+
+    fun updateSpatialMode(mode: Int) {
+        spatialMode = mode.coerceIn(0, 4)
+        PlaybackService.rubberBandProcessor?.updateSpatial3D(spatialMode, spatialIntensity)
+        persistDspSettings()
+    }
+
+    fun updateSpatialIntensity(intensity: Float) {
+        spatialIntensity = intensity.coerceIn(0f, 1f)
+        PlaybackService.rubberBandProcessor?.updateSpatial3D(spatialMode, spatialIntensity)
         persistDspSettings()
     }
 
     fun toggleVinylLinked() {
         isVinylLinked = !isVinylLinked
+        PlaybackService.rubberBandProcessor?.setVinylLinked(isVinylLinked)
         persistDspSettings()
     }
 
@@ -1691,9 +2037,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         pitchSemiTones = newPitch
         reverbWet = newReverb
         isVinylLinked = false
+        PlaybackService.rubberBandProcessor?.setVinylLinked(false)
         syncPlaybackSpeedToAudioEngine(newSpeed, immediateControllerSync = true)
         PlaybackService.rubberBandProcessor?.setPitchSemiTones(newPitch)
-        PlaybackService.rubberBandProcessor?.updateReverb(0.65f, 0.25f, newReverb)
+        PlaybackService.rubberBandProcessor?.updateReverbAdvanced(
+            roomSize = reverbRoomSize,
+            damp = 0.25f,
+            wet = newReverb,
+            lowCutHz = reverbLowCutHz,
+            highCutHz = reverbHighCutHz,
+            preDelayMs = reverbPreDelayMs
+        )
         persistDspSettings()
     }
 
@@ -1706,16 +2060,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun setLoopB() {
         loopB = currentPosition
         isLoopActive = (loopA != null && currentPosition > loopA!!)
+        refreshTickerAndMetering()
     }
 
     fun toggleLoop() {
         isLoopActive = !isLoopActive
+        refreshTickerAndMetering()
     }
 
     fun clearLoop() {
         loopA = null
         loopB = null
         isLoopActive = false
+        refreshTickerAndMetering()
     }
 
     override fun onCleared() {
@@ -1949,12 +2306,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         Toast.makeText(context, "Playlist eliminada", Toast.LENGTH_SHORT).show()
     }
 
+    private fun trackDismissKey(song: Song): String? =
+        YouTubeHelper.extractVideoId(song.sourceUrl) ?: song.sourceUrl?.takeIf { it.isNotBlank() }
+
     fun addSongToPlaylist(playlistId: String, song: Song) {
         val idx = playlists.indexOfFirst { it.id == playlistId }
         if (idx != -1) {
             val current = playlists[idx]
             if (current.songs.none { it.isSameTrackAs(song) }) {
-                val updated = current.copy(songs = listOf(song) + current.songs)
+                val restoreKey = trackDismissKey(song)
+                val updatedDismissed = if (restoreKey != null && restoreKey in current.dismissedVideoIds) {
+                    current.dismissedVideoIds - restoreKey
+                } else {
+                    current.dismissedVideoIds
+                }
+                val updated = current.copy(
+                    songs = listOf(song) + current.songs,
+                    dismissedVideoIds = updatedDismissed
+                )
                 playlists[idx] = updated
                 persistPlaylistsSnapshot()
                 Toast.makeText(context, "Agregada a \"${current.name}\"", Toast.LENGTH_SHORT).show()
@@ -1981,7 +2350,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (idx != -1) {
             val current = playlists[idx]
             val removedSong = current.songs.firstOrNull { it.id == songId }
-            val updated = current.copy(songs = current.songs.filter { it.id != songId })
+            val dismissKey = removedSong?.let { trackDismissKey(it) }
+            val updatedDismissed = if (dismissKey != null) {
+                current.dismissedVideoIds + dismissKey
+            } else {
+                current.dismissedVideoIds
+            }
+            val updated = current.copy(
+                songs = current.songs.filter { it.id != songId },
+                dismissedVideoIds = updatedDismissed
+            )
             playlists[idx] = updated
             persistPlaylistsSnapshot()
             if (current.isDownloadedOffline && !removedSong?.sourceUrl.isNullOrBlank()) {
@@ -2204,9 +2582,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         .toHashSet()
                     val existingUrls = current.songs.mapNotNull { it.sourceUrl }.toHashSet()
                     val existingIds = current.songs.map { it.id }.toHashSet()
+                    val dismissed = current.dismissedVideoIds
 
                     val seenNewKeys = HashSet<String>()
-                    val newSongs = ytPlaylist.tracks.mapNotNull { track ->
+                    var firstExistingIdx = -1
+                    var firstNewIdx = -1
+                    val rawNewSongs = mutableListOf<Song>()
+                    ytPlaylist.tracks.forEachIndexed { trackIdx, track ->
                         val vid = YouTubeHelper.extractVideoId(track.url)
                         val dedupKey = vid ?: track.url
                         val songId = YouTubeHelper.buildStableSongId(track.url)
@@ -2215,15 +2597,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             track.url in existingUrls ||
                             songId in existingIds ||
                             legacyHashId in existingIds
-                        if (alreadyExists || !seenNewKeys.add(dedupKey)) {
-                            null
-                        } else {
-                            track.toSong()
+                        val isDismissed = (vid != null && vid in dismissed) || track.url in dismissed
+                        if (alreadyExists) {
+                            if (firstExistingIdx == -1) firstExistingIdx = trackIdx
+                        } else if (!isDismissed && seenNewKeys.add(dedupKey)) {
+                            if (firstNewIdx == -1) firstNewIdx = trackIdx
+                            rawNewSongs.add(track.toSong())
                         }
                     }
 
-                    val updatedSongs = if (newSongs.isNotEmpty()) {
-                        newSongs + current.songs
+                    // Si en YouTube las canciones nuevas se agregan al final, invertir el lote para dejar la más reciente en #1
+                    val orderedNewSongs = if (rawNewSongs.size > 1 && firstExistingIdx != -1 && firstNewIdx > firstExistingIdx) {
+                        rawNewSongs.asReversed()
+                    } else {
+                        rawNewSongs
+                    }
+
+                    val updatedSongs = if (orderedNewSongs.isNotEmpty()) {
+                        orderedNewSongs + current.songs
                     } else {
                         current.songs
                     }
@@ -2233,19 +2624,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         lastSyncedAt = System.currentTimeMillis()
                     )
                     playlists[curIdx] = updatedPlaylist
-                    settingsDataStore.savePlaylists(playlists.toList())
-                    if (updatedPlaylist.isDownloadedOffline && newSongs.any { !it.sourceUrl.isNullOrBlank() }) {
+                    persistPlaylistsSnapshot()
+                    if (updatedPlaylist.isDownloadedOffline && orderedNewSongs.any { !it.sourceUrl.isNullOrBlank() }) {
                         startPlaylistDownloadInternal(updatedPlaylist, autoSilent = true)
                     }
 
-                    val msg = if (newSongs.isEmpty()) {
+                    val msg = if (orderedNewSongs.isEmpty()) {
                         "\"${current.name}\" ya está al día"
                     } else {
-                        "🔄 +${newSongs.size} nuevas canciones en \"${current.name}\""
+                        "🔄 +${orderedNewSongs.size} nuevas canciones en \"${current.name}\""
                     }
                     if (onComplete != null) {
                         onComplete.invoke(true, msg)
-                    } else if (!silent || newSongs.isNotEmpty()) {
+                    } else if (!silent || orderedNewSongs.isNotEmpty()) {
                         showToast(msg)
                     }
                 }.onFailure { err ->

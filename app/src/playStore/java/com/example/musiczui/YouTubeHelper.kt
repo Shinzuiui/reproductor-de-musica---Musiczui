@@ -3,7 +3,9 @@ package com.example.musiczui
 import android.content.Context
 import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistDetails
+import com.example.musiczui.model.YouTubeBrowseEndpoint
 import com.example.musiczui.model.YouTubePlaylistResult
 import com.example.musiczui.model.YouTubeSearchResponse
 import com.example.musiczui.model.YouTubeSearchResult
@@ -18,6 +20,8 @@ object YouTubeHelper {
     fun isNetworkAvailable(context: Context): Boolean = NetworkClient.isNetworkAvailable(context)
 
     fun extractVideoId(url: String?): String? = NetworkClient.extractVideoId(url)
+
+    fun extractAlbumBrowseId(url: String?): String? = null
 
     fun buildCacheKey(sourceUrl: String?): String? = NetworkClient.buildCacheKey(sourceUrl)
 
@@ -51,5 +55,21 @@ object YouTubeHelper {
         Result.failure(UnsupportedOperationException("No disponible en esta edición"))
 
     suspend fun getArtistDetails(artistName: String, artistUrl: String): Result<YouTubeArtistDetails> =
+        Result.failure(UnsupportedOperationException("No disponible en esta edición"))
+
+    suspend fun getAllArtistSongs(
+        endpoint: YouTubeBrowseEndpoint,
+        fallbackArtist: String,
+        maxItems: Int = 500
+    ): Result<List<YouTubeSearchResult>> =
+        Result.failure(UnsupportedOperationException("No disponible en esta edición"))
+
+    suspend fun getAllArtistAlbums(
+        initialAlbums: List<YouTubeAlbumResult>,
+        initialSingles: List<YouTubeAlbumResult>,
+        albumsEndpoint: YouTubeBrowseEndpoint?,
+        singlesEndpoint: YouTubeBrowseEndpoint?,
+        fallbackArtist: String
+    ): Result<List<YouTubeAlbumResult>> =
         Result.failure(UnsupportedOperationException("No disponible en esta edición"))
 }

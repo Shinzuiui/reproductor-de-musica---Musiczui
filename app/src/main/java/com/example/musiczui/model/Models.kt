@@ -44,7 +44,8 @@ data class YouTubeSearchResult(
     val uploader: String,
     val url: String,
     val thumbnailUrl: String?,
-    val durationText: String
+    val durationText: String,
+    val unavailableReason: String? = null
 )
 
 data class YouTubeArtistResult(
@@ -72,7 +73,11 @@ data class YouTubeArtistDetails(
     val singles: List<YouTubeAlbumResult> = emptyList(),
     val songsEndpoint: YouTubeBrowseEndpoint? = null,
     val albumsEndpoint: YouTubeBrowseEndpoint? = null,
-    val singlesEndpoint: YouTubeBrowseEndpoint? = null
+    val singlesEndpoint: YouTubeBrowseEndpoint? = null,
+    val playlists: List<YouTubeAlbumResult> = emptyList(),
+    val reposts: List<YouTubeSearchResult> = emptyList(),
+    val repostedPlaylists: List<YouTubeAlbumResult> = emptyList(),
+    val relatedArtists: List<YouTubeArtistResult> = emptyList()
 )
 
 data class YouTubeSearchResponse(

@@ -64,12 +64,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.widget.Toast
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,6 +118,65 @@ private data class SoundCloudGenreShortcut(
 )
 
 @Composable
+private fun SoundCloudArtistCardRow(
+    artists: List<YouTubeArtistResult>,
+    keyPrefix: String,
+    onOpenArtist: (YouTubeArtistResult) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(artists, key = { "${keyPrefix}_${it.url}" }) { relArtist ->
+            SpatialGlassSurface(
+                modifier = Modifier.width(102.dp),
+                shape = RoundedCornerShape(18.dp),
+                containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.5f),
+                onClick = { onOpenArtist(relArtist) }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(66.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1C1F2B))
+                            .border(1.dp, SpatialBorderSubtle, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = SpatialTextMuted,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        AsyncImage(
+                            model = relArtist.thumbnailUrl,
+                            contentDescription = relArtist.name,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = relArtist.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SpatialTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SoundCloudTrackMenuItems(
     onPlayNextClick: () -> Unit,
     onAddToQueueClick: () -> Unit,
@@ -150,6 +212,10 @@ fun SoundCloudSearchTab(
     viewingArtist: YouTubeArtistResult?,
     artistTracks: List<YouTubeSearchResult>,
     artistAlbums: List<YouTubeAlbumResult>,
+    artistPlaylists: List<YouTubeAlbumResult> = emptyList(),
+    artistRepostTracks: List<YouTubeSearchResult> = emptyList(),
+    artistRepostPlaylists: List<YouTubeAlbumResult> = emptyList(),
+    artistRelatedArtists: List<YouTubeArtistResult> = emptyList(),
     isLoadingArtistDetails: Boolean,
     viewingAllArtistSongs: Boolean = false,
     allArtistSongs: List<YouTubeSearchResult> = emptyList(),
@@ -191,6 +257,7 @@ fun SoundCloudSearchTab(
     bottomContentPadding: Dp = 156.dp
 ) {
     val style = LocalSpatialStyle.current
+    val context = LocalContext.current
     var showHistoryDialog by remember { mutableStateOf(false) }
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
 
@@ -252,6 +319,14 @@ fun SoundCloudSearchTab(
     Column(modifier = Modifier.fillMaxSize()) {
         // --- MODO 1: VISTA DE SET / ÁLBUM ---
         if (viewingAlbum != null) {
+            val playableAlbumTracks = remember(albumTracks) {
+                albumTracks.filter { it.unavailableReason == null }
+            }
+            val unavailableCount = albumTracks.size - playableAlbumTracks.size
+            val drmCount = remember(albumTracks) { albumTracks.count { it.unavailableReason == "DRM" } }
+            val goPlusCount = remember(albumTracks) { albumTracks.count { it.unavailableReason == "Go+" } }
+            val regionCount = remember(albumTracks) { albumTracks.count { it.unavailableReason == "Región" } }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -329,21 +404,74 @@ fun SoundCloudSearchTab(
                         Spacer(modifier = Modifier.height(16.dp))
 
                         SpatialActionButton(
-                            text = "Reproducir set",
+                            text = if (playableAlbumTracks.isNotEmpty() || albumTracks.isEmpty()) {
+                                "Reproducir set"
+                            } else {
+                                "Solo en SoundCloud"
+                            },
                             icon = Icons.Rounded.PlayArrow,
                             primary = true,
-                            enabled = albumTracks.isNotEmpty() && !isExtractingStream,
+                            enabled = playableAlbumTracks.isNotEmpty() && !isExtractingStream,
                             modifier = Modifier.fillMaxWidth(0.75f),
                             onClick = {
-                                if (albumTracks.isNotEmpty()) {
-                                    val first = albumTracks.first()
-                                    val rest = albumTracks.drop(1)
+                                if (playableAlbumTracks.isNotEmpty()) {
+                                    val first = playableAlbumTracks.first()
+                                    val rest = playableAlbumTracks.drop(1)
                                     onExtractItem(first, false, "Reproduciendo set...") { song, _ ->
                                         onPlayWithQueue(song, rest)
                                     }
                                 }
                             }
                         )
+
+                        if (unavailableCount > 0 && !isLoadingAlbumTracks) {
+                            val note = when {
+                                playableAlbumTracks.isEmpty() && drmCount > 0 && goPlusCount == 0 && regionCount == 0 ->
+                                    "Estas pistas usan cifrado DRM (FairPlay/Widevine). Gratis en la app oficial de SoundCloud, pero no reproducibles en apps externas."
+                                playableAlbumTracks.isEmpty() && goPlusCount > 0 && drmCount == 0 && regionCount == 0 ->
+                                    "Todas las pistas de este álbum son exclusivas de SoundCloud Go+ (solo preview de 30 s)."
+                                playableAlbumTracks.isEmpty() && regionCount > 0 && drmCount == 0 && goPlusCount == 0 ->
+                                    "Estas pistas no están disponibles en tu región."
+                                else -> {
+                                    val reasons = buildList {
+                                        if (drmCount > 0) add("$drmCount DRM")
+                                        if (goPlusCount > 0) add("$goPlusCount Go+")
+                                        if (regionCount > 0) add("$regionCount región")
+                                    }.joinToString(", ")
+                                    if (playableAlbumTracks.isEmpty()) {
+                                        "Sin pistas reproducibles en apps externas ($reasons)."
+                                    } else {
+                                        "$unavailableCount pista(s) bloqueada(s) ($reasons); se saltarán automáticamente al reproducir."
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            SpatialGlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.72f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = style.accentColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SpatialTextSecondary
+                                    )
+                                }
+                            }
+                        }
 
                         if (isLoadingAlbumTracks) {
                             Spacer(modifier = Modifier.height(14.dp))
@@ -363,36 +491,52 @@ fun SoundCloudSearchTab(
                     items = albumTracks,
                     key = { idx, item -> "sc_alb_${item.url}_$idx" }
                 ) { index, item ->
+                    val blockedReason = item.unavailableReason
                     SpatialSongRowCard(
                         title = item.title,
                         subtitle = item.uploader.ifBlank { viewingAlbum.artist },
                         artworkUri = item.thumbnailUrl ?: viewingAlbum.thumbnailUrl,
                         isPlaying = false,
                         leadingIndex = index + 1,
-                        trailingBadge = item.durationText,
+                        trailingBadge = blockedReason ?: item.durationText,
+                        modifier = if (blockedReason != null) Modifier.alpha(0.46f) else Modifier,
                         onClick = {
-                            if (!isExtractingStream) {
-                                val remainingFromHere = albumTracks.drop(index + 1)
+                            if (blockedReason != null) {
+                                val reasonMsg = when (blockedReason) {
+                                    "DRM" -> "Protegida por DRM: solo reproducible en la app oficial de SoundCloud"
+                                    "Go+" -> "Solo para SoundCloud Go+ (preview de 30 s)"
+                                    "Región" -> "No disponible en tu región"
+                                    else -> "Pista no reproducible"
+                                }
+                                Toast.makeText(context, reasonMsg, Toast.LENGTH_SHORT).show()
+                            } else if (!isExtractingStream) {
+                                val remainingFromHere = albumTracks
+                                    .drop(index + 1)
+                                    .filter { it.unavailableReason == null }
                                 onExtractItem(item, false, "Cargando audio...") { song, _ ->
                                     onPlayWithQueue(song, remainingFromHere)
                                 }
                             }
                         },
-                        menuContent = { dismissMenu ->
-                            SoundCloudTrackMenuItems(
-                                onPlayNextClick = {
-                                    dismissMenu()
-                                    extractAndAction(item, onPlayNext)
-                                },
-                                onAddToQueueClick = {
-                                    dismissMenu()
-                                    extractAndAction(item, onAddToQueue)
-                                },
-                                onAddToPlaylistClick = {
-                                    dismissMenu()
-                                    extractAndAddToPlaylist(item)
-                                }
-                            )
+                        menuContent = if (blockedReason == null) {
+                            { dismissMenu ->
+                                SoundCloudTrackMenuItems(
+                                    onPlayNextClick = {
+                                        dismissMenu()
+                                        extractAndAction(item, onPlayNext)
+                                    },
+                                    onAddToQueueClick = {
+                                        dismissMenu()
+                                        extractAndAction(item, onAddToQueue)
+                                    },
+                                    onAddToPlaylistClick = {
+                                        dismissMenu()
+                                        extractAndAddToPlaylist(item)
+                                    }
+                                )
+                            }
+                        } else {
+                            null
                         }
                     )
                 }
@@ -783,7 +927,7 @@ fun SoundCloudSearchTab(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Sets y Álbumes",
+                                    text = "Álbumes y EPs",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = SpatialTextPrimary
                                 )
@@ -795,7 +939,7 @@ fun SoundCloudSearchTab(
                                     )
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = "Ver todos los sets",
+                                        contentDescription = "Ver todos los lanzamientos",
                                         tint = style.accentColor,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -886,6 +1030,134 @@ fun SoundCloudSearchTab(
                                     }
                                 )
                             }
+                        )
+                    }
+                }
+
+                if (artistPlaylists.isNotEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 18.dp, bottom = 4.dp)
+                        ) {
+                            Text(
+                                text = "Listas y sets",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = SpatialTextPrimary,
+                                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp)
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(artistPlaylists, key = { "sc_art_pl_${it.url}" }) { playlist ->
+                                    SpatialSquareMediaCard(
+                                        title = playlist.title,
+                                        subtitle = playlist.trackCountText,
+                                        artworkModel = playlist.thumbnailUrl,
+                                        fallbackIcon = Icons.Rounded.Album,
+                                        modifier = Modifier.width(142.dp),
+                                        onClick = { onOpenAlbum(playlist) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (artistRepostPlaylists.isNotEmpty() || artistRepostTracks.isNotEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = "Reposts",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = SpatialTextPrimary
+                            )
+                            Text(
+                                text = "Sets y pistas republicadas por ${viewingArtist.name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextMuted
+                            )
+                        }
+                    }
+
+                    if (artistRepostPlaylists.isNotEmpty()) {
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(artistRepostPlaylists, key = { "sc_rep_pl_${it.url}" }) { repPlaylist ->
+                                    SpatialSquareMediaCard(
+                                        title = repPlaylist.title,
+                                        subtitle = "${repPlaylist.artist} • ${repPlaylist.trackCountText}",
+                                        artworkModel = repPlaylist.thumbnailUrl,
+                                        fallbackIcon = Icons.Rounded.Album,
+                                        modifier = Modifier.width(142.dp),
+                                        onClick = { onOpenAlbum(repPlaylist) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    itemsIndexed(
+                        items = artistRepostTracks,
+                        key = { idx, item -> "sc_rep_tr_${item.url}_$idx" }
+                    ) { _, item ->
+                        SpatialSongRowCard(
+                            title = item.title,
+                            subtitle = item.uploader,
+                            artworkUri = item.thumbnailUrl,
+                            isPlaying = false,
+                            trailingBadge = item.durationText,
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            onClick = {
+                                if (!isExtractingStream) {
+                                    onExtractItem(item, true, "Cargando repost...") { song, related ->
+                                        onPlayWithQueue(song, related)
+                                    }
+                                }
+                            },
+                            menuContent = { dismissMenu ->
+                                SoundCloudTrackMenuItems(
+                                    onPlayNextClick = {
+                                        dismissMenu()
+                                        extractAndAction(item, onPlayNext)
+                                    },
+                                    onAddToQueueClick = {
+                                        dismissMenu()
+                                        extractAndAction(item, onAddToQueue)
+                                    },
+                                    onAddToPlaylistClick = {
+                                        dismissMenu()
+                                        extractAndAddToPlaylist(item)
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+
+                if (artistRelatedArtists.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "A los fans también les gusta",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = SpatialTextPrimary,
+                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 10.dp)
+                        )
+                    }
+                    item {
+                        SoundCloudArtistCardRow(
+                            artists = artistRelatedArtists,
+                            keyPrefix = "sc_art_rel",
+                            onOpenArtist = onOpenArtist
                         )
                     }
                 }
@@ -1329,57 +1601,11 @@ fun SoundCloudSearchTab(
                                 )
                             }
                             item {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(homeFeed.relatedArtists, key = { "sc_rel_${it.url}" }) { relArtist ->
-                                        SpatialGlassSurface(
-                                            modifier = Modifier.width(96.dp),
-                                            shape = RoundedCornerShape(18.dp),
-                                            containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.5f),
-                                            onClick = { onOpenArtist(relArtist) }
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(64.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color(0xFF1C1F2B))
-                                                        .border(1.dp, SpatialBorderSubtle, CircleShape),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Person,
-                                                        contentDescription = null,
-                                                        tint = SpatialTextMuted,
-                                                        modifier = Modifier.size(26.dp)
-                                                    )
-                                                    AsyncImage(
-                                                        model = relArtist.thumbnailUrl,
-                                                        contentDescription = relArtist.name,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                        contentScale = ContentScale.Crop
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                Text(
-                                                    text = relArtist.name,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = SpatialTextPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    textAlign = TextAlign.Center
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                SoundCloudArtistCardRow(
+                                    artists = homeFeed.relatedArtists,
+                                    keyPrefix = "sc_rel",
+                                    onOpenArtist = onOpenArtist
+                                )
                             }
                         }
                     }

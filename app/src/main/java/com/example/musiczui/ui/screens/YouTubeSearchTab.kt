@@ -82,6 +82,7 @@ import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
+import com.example.musiczui.model.YouTubeHomeFeed
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.components.SpatialActionButton
 import com.example.musiczui.ui.components.SpatialDialog
@@ -180,6 +181,10 @@ fun YouTubeSearchTab(
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     recentSongs: List<YouTubeSearchResult> = emptyList(),
+    homeFeed: YouTubeHomeFeed? = null,
+    isLoadingHomeFeed: Boolean = false,
+    homeFeedError: String? = null,
+    onLoadHomeFeed: (Boolean) -> Unit = {},
     cacheMaxMb: Int = 500,
     cacheUsedMb: Float = 0f,
     offlineUsedMb: Float = 0f,
@@ -220,6 +225,12 @@ fun YouTubeSearchTab(
     LaunchedEffect(searchResults, foundArtist) {
         if (searchResults.isNotEmpty() || foundArtist != null) {
             searchListState.scrollToItem(0)
+        }
+    }
+
+    LaunchedEffect(isTabVisible, favoriteSongs.size, recentSongs.size) {
+        if (isTabVisible) {
+            onLoadHomeFeed(false)
         }
     }
 
@@ -1184,6 +1195,354 @@ fun YouTubeSearchTab(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    // --- FEED PERSONALIZADO (NIVEL 1 + 2 + DESCUBRIMIENTO SIN ARTISTA SEMILLA) ---
+                    val hasFeedContent = homeFeed != null && !homeFeed.isEmpty
+                    if (hasFeedContent || isLoadingHomeFeed || homeFeedError != null) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = style.accentColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Para ti",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = SpatialTextPrimary
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isLoadingHomeFeed) {
+                                            "Actualizando recomendaciones según lo que escuchas..."
+                                        } else {
+                                            "Recomendaciones locales + YouTube Music"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SpatialTextMuted
+                                    )
+                                }
+                                SpatialGlassIconButton(
+                                    onClick = { onLoadHomeFeed(true) },
+                                    icon = Icons.Rounded.Refresh,
+                                    contentDescription = "Actualizar recomendaciones",
+                                    size = 38.dp,
+                                    iconSize = 18.dp,
+                                    enabled = !isLoadingHomeFeed,
+                                    tint = if (isLoadingHomeFeed) SpatialTextMuted else style.accentColor
+                                )
+                            }
+                        }
+
+                        if (isLoadingHomeFeed) {
+                            item {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                                        .clip(CircleShape),
+                                    color = style.accentColor,
+                                    trackColor = Color.White.copy(alpha = 0.14f)
+                                )
+                            }
+                        }
+
+                        if (!hasFeedContent && !isLoadingHomeFeed && homeFeedError != null) {
+                            item {
+                                SpatialGlassSurface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    containerColor = SpatialGlassSurfaceRaised
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = homeFeedError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SpatialTextSecondary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = { onLoadHomeFeed(true) }) {
+                                            Text("Reintentar", color = style.accentColor)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (homeFeed != null && homeFeed.quickPicks.isNotEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Selección rápida",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SpatialTextPrimary
+                                )
+                                Text(
+                                    text = "Basado en tus canciones con mayor afinidad",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SpatialTextMuted
+                                )
+                            }
+                        }
+                        item {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(homeFeed.quickPicks, key = { "qp_${it.url}" }) { songItem ->
+                                    SpatialSquareMediaCard(
+                                        title = songItem.title,
+                                        subtitle = songItem.uploader,
+                                        artworkModel = songItem.thumbnailUrl,
+                                        modifier = Modifier.width(138.dp),
+                                        onClick = {
+                                            if (!isExtractingStream) {
+                                                onExtractItem(songItem, true, "Iniciando radio...") { song, related ->
+                                                    onPlayYouTubeWithQueue(song, related)
+                                                }
+                                            }
+                                        },
+                                        overlayBadge = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(8.dp)
+                                                    .size(30.dp)
+                                                    .clip(CircleShape)
+                                                    .background(style.dockSurfaceColor)
+                                                    .border(1.dp, SpatialBorderSubtle, CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = SpatialFrostWhite,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (homeFeed != null &&
+                        !homeFeed.becauseArtistName.isNullOrBlank() &&
+                        (homeFeed.becauseArtistSongs.isNotEmpty() || homeFeed.relatedArtists.isNotEmpty())
+                    ) {
+                        val seedArtistLabel = homeFeed.becauseArtistName
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Porque escuchaste a $seedArtistLabel",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SpatialTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Nuevos artistas con estilo similar • sin $seedArtistLabel",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = style.accentColor.copy(alpha = 0.9f)
+                                )
+                            }
+                        }
+
+                        if (homeFeed.becauseArtistSongs.isNotEmpty()) {
+                            item {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(homeFeed.becauseArtistSongs, key = { "bc_${it.url}" }) { songItem ->
+                                        SpatialSquareMediaCard(
+                                            title = songItem.title,
+                                            subtitle = songItem.uploader,
+                                            artworkModel = songItem.thumbnailUrl,
+                                            modifier = Modifier.width(138.dp),
+                                            onClick = {
+                                                if (!isExtractingStream) {
+                                                    onExtractItem(songItem, true, "Cargando descubrimiento...") { song, related ->
+                                                        onPlayYouTubeWithQueue(song, related)
+                                                    }
+                                                }
+                                            },
+                                            overlayBadge = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(8.dp)
+                                                        .size(30.dp)
+                                                        .clip(CircleShape)
+                                                        .background(style.dockSurfaceColor)
+                                                        .border(1.dp, SpatialBorderSubtle, CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        contentDescription = null,
+                                                        tint = SpatialFrostWhite,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (homeFeed.relatedArtists.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Artistas similares para descubrir",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SpatialTextSecondary,
+                                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 6.dp)
+                                )
+                            }
+                            item {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(homeFeed.relatedArtists, key = { "rel_${it.url}" }) { relArtist ->
+                                        SpatialGlassSurface(
+                                            modifier = Modifier.width(96.dp),
+                                            shape = RoundedCornerShape(18.dp),
+                                            containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.5f),
+                                            onClick = { onOpenArtist(relArtist) }
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(64.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF1C1F2B))
+                                                        .border(1.dp, SpatialBorderSubtle, CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Person,
+                                                        contentDescription = null,
+                                                        tint = SpatialTextMuted,
+                                                        modifier = Modifier.size(26.dp)
+                                                    )
+                                                    AsyncImage(
+                                                        model = relArtist.thumbnailUrl,
+                                                        contentDescription = relArtist.name,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentScale = ContentScale.Crop
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                Text(
+                                                    text = relArtist.name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SpatialTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (homeFeed != null && homeFeed.moreForYou.isNotEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Basado en tus gustos",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SpatialTextPrimary
+                                )
+                                Text(
+                                    text = "Mezcla variada sin repetir canciones recientes",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SpatialTextMuted
+                                )
+                            }
+                        }
+                        itemsIndexed(
+                            items = homeFeed.moreForYou,
+                            key = { idx, item -> "mfy_${item.url}_$idx" }
+                        ) { _, songItem ->
+                            SpatialSongRowCard(
+                                title = songItem.title,
+                                subtitle = songItem.uploader,
+                                artworkUri = songItem.thumbnailUrl,
+                                isPlaying = false,
+                                trailingBadge = songItem.durationText,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                onClick = {
+                                    if (!isExtractingStream) {
+                                        onExtractItem(songItem, true, "Cargando audio...") { song, related ->
+                                            onPlayYouTubeWithQueue(song, related)
+                                        }
+                                    }
+                                },
+                                menuContent = { dismissMenu ->
+                                    YouTubeTrackMenuItems(
+                                        onPlayNextClick = {
+                                            dismissMenu()
+                                            extractAndAction(songItem, onPlayNext)
+                                        },
+                                        onAddToQueueClick = {
+                                            dismissMenu()
+                                            extractAndAction(songItem, onAddToQueue)
+                                        },
+                                        onAddToPlaylistClick = {
+                                            dismissMenu()
+                                            extractAndAddToPlaylist(songItem)
+                                        }
+                                    )
+                                }
+                            )
                         }
                     }
 

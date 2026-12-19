@@ -7,7 +7,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeArtistResult
+import com.example.musiczui.model.YouTubeHomeFeed
 import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.util.cleanArtistDisplayName
+import kotlin.math.pow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -131,6 +134,270 @@ class SettingsDataStore(private val context: Context) {
         }.apply()
     }
 
+    // --- RECOMENDACIONES PERSONALES (AFINIDAD LOCAL, ROTACIÓN Y CACHÉ DE FEED) ---
+
+    data class AffinityEntry(
+        val key: String,
+        val displayName: String,
+        val score: Double,
+        val plays: Int,
+        val skips: Int,
+        val lastUpdatedMs: Long,
+        val extra: String = ""
+    )
+
+    private fun normalizeAffinityArtist(raw: String): String? {
+        val cleaned = raw
+            .replace(Regex("(?i)\\s*-\\s*topic$"), "")
+            .replace(Regex("(?i)\\s*vevo$"), "")
+            .split(Regex("""\s*(?:,|&|\by\b|\band\b|\bfeat\.?\b|\bft\.?\b)\s*"""))
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (cleaned.length < 2) return null
+        val lower = cleaned.lowercase()
+        if (lower in setOf("varios", "desconocido", "unknown", "artista", "youtube music", "youtube", "audio de youtube")) {
+            return null
+        }
+        return cleaned
+    }
+
+    private fun decayedScore(score: Double, lastUpdatedMs: Long, nowMs: Long): Double {
+        val ageDays = ((nowMs - lastUpdatedMs).coerceAtLeast(0L)).toDouble() / (24.0 * 60.0 * 60.0 * 1000.0)
+        return score * 0.5.pow(ageDays / 14.0)
+    }
+
+    private fun parseAffinityArray(raw: String): MutableList<AffinityEntry> {
+        if (raw.isBlank()) return mutableListOf()
+        val out = mutableListOf<AffinityEntry>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val key = obj.optString("key", "")
+                val name = obj.optString("name", "")
+                if (key.isBlank() || name.isBlank()) continue
+                out.add(
+                    AffinityEntry(
+                        key = key,
+                        displayName = name,
+                        score = obj.optDouble("score", 0.0),
+                        plays = obj.optInt("plays", 0),
+                        skips = obj.optInt("skips", 0),
+                        lastUpdatedMs = obj.optLong("lastMs", 0L),
+                        extra = obj.optString("extra", "")
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    private fun affinityListToJson(list: List<AffinityEntry>): String {
+        val arr = JSONArray()
+        for (e in list) {
+            arr.put(
+                JSONObject().apply {
+                    put("key", e.key)
+                    put("name", e.displayName)
+                    put("score", e.score)
+                    put("plays", e.plays)
+                    put("skips", e.skips)
+                    put("lastMs", e.lastUpdatedMs)
+                    put("extra", e.extra)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    @Synchronized
+    fun recordAffinitySignal(
+        artistRaw: String,
+        videoId: String?,
+        trackTitle: String?,
+        deltaScore: Double,
+        isPlay: Boolean = false,
+        isSkip: Boolean = false
+    ) {
+        val now = System.currentTimeMillis()
+        val editor = uiPrefs.edit()
+
+        val cleanArtist = normalizeAffinityArtist(artistRaw)
+        if (cleanArtist != null) {
+            val aKey = cleanArtist.lowercase()
+            val artists = parseAffinityArray(uiPrefs.getString("yt_artist_affinity_json", "") ?: "")
+            val idx = artists.indexOfFirst { it.key == aKey }
+            if (idx >= 0) {
+                val prev = artists[idx]
+                val decayed = decayedScore(prev.score, prev.lastUpdatedMs, now)
+                artists[idx] = prev.copy(
+                    displayName = cleanArtist,
+                    score = (decayed + deltaScore).coerceIn(-10.0, 200.0),
+                    plays = prev.plays + if (isPlay) 1 else 0,
+                    skips = prev.skips + if (isSkip) 1 else 0,
+                    lastUpdatedMs = now
+                )
+            } else {
+                artists.add(
+                    AffinityEntry(
+                        key = aKey,
+                        displayName = cleanArtist,
+                        score = deltaScore.coerceIn(-10.0, 200.0),
+                        plays = if (isPlay) 1 else 0,
+                        skips = if (isSkip) 1 else 0,
+                        lastUpdatedMs = now
+                    )
+                )
+            }
+            val trimmedArtists = artists
+                .sortedByDescending { decayedScore(it.score, it.lastUpdatedMs, now) }
+                .take(60)
+            editor.putString("yt_artist_affinity_json", affinityListToJson(trimmedArtists))
+        }
+
+        if (!videoId.isNullOrBlank()) {
+            val tracks = parseAffinityArray(uiPrefs.getString("yt_track_affinity_json", "") ?: "")
+            val idx = tracks.indexOfFirst { it.key == videoId }
+            val safeTitle = trackTitle?.takeIf { it.isNotBlank() } ?: videoId
+            if (idx >= 0) {
+                val prev = tracks[idx]
+                val decayed = decayedScore(prev.score, prev.lastUpdatedMs, now)
+                tracks[idx] = prev.copy(
+                    displayName = safeTitle,
+                    score = (decayed + deltaScore).coerceIn(-10.0, 200.0),
+                    plays = prev.plays + if (isPlay) 1 else 0,
+                    skips = prev.skips + if (isSkip) 1 else 0,
+                    lastUpdatedMs = now,
+                    extra = cleanArtist ?: prev.extra
+                )
+            } else {
+                tracks.add(
+                    AffinityEntry(
+                        key = videoId,
+                        displayName = safeTitle,
+                        score = deltaScore.coerceIn(-10.0, 200.0),
+                        plays = if (isPlay) 1 else 0,
+                        skips = if (isSkip) 1 else 0,
+                        lastUpdatedMs = now,
+                        extra = cleanArtist ?: ""
+                    )
+                )
+            }
+            val trimmedTracks = tracks
+                .sortedByDescending { decayedScore(it.score, it.lastUpdatedMs, now) }
+                .take(120)
+            editor.putString("yt_track_affinity_json", affinityListToJson(trimmedTracks))
+        }
+
+        editor.apply()
+    }
+
+    fun getTopAffinityArtists(limit: Int = 15): List<String> {
+        val now = System.currentTimeMillis()
+        return parseAffinityArray(uiPrefs.getString("yt_artist_affinity_json", "") ?: "")
+            .filter { decayedScore(it.score, it.lastUpdatedMs, now) > 0.2 }
+            .sortedByDescending { decayedScore(it.score, it.lastUpdatedMs, now) }
+            .map { it.displayName }
+            .take(limit)
+    }
+
+    fun getTopAffinityVideoIds(limit: Int = 10): List<String> {
+        val now = System.currentTimeMillis()
+        return parseAffinityArray(uiPrefs.getString("yt_track_affinity_json", "") ?: "")
+            .filter { decayedScore(it.score, it.lastUpdatedMs, now) > 0.2 }
+            .sortedByDescending { decayedScore(it.score, it.lastUpdatedMs, now) }
+            .map { it.key }
+            .take(limit)
+    }
+
+    fun getRecentDiscoverySeeds(): List<String> {
+        val raw = uiPrefs.getString("yt_recent_discovery_seeds", "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun pushDiscoverySeed(artistName: String) {
+        val trimmed = artistName.trim()
+        if (trimmed.isBlank()) return
+        val updated = getRecentDiscoverySeeds().toMutableList()
+        updated.removeAll { it.equals(trimmed, ignoreCase = true) }
+        updated.add(0, trimmed)
+        val arr = JSONArray()
+        updated.take(6).forEach { arr.put(it) }
+        uiPrefs.edit().putString("yt_recent_discovery_seeds", arr.toString()).apply()
+    }
+
+    private fun artistsToJsonArray(artists: List<YouTubeArtistResult>): JSONArray = JSONArray().apply {
+        for (a in artists) {
+            put(
+                JSONObject().apply {
+                    put("name", a.name)
+                    put("url", a.url)
+                    put("thumbnailUrl", a.thumbnailUrl ?: "")
+                }
+            )
+        }
+    }
+
+    private fun parseArtistsJsonArray(arr: JSONArray?): List<YouTubeArtistResult> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<YouTubeArtistResult>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val name = obj.optString("name", "")
+            val url = obj.optString("url", "")
+            if (name.isBlank() || url.isBlank()) continue
+            out.add(
+                YouTubeArtistResult(
+                    name = name,
+                    url = url,
+                    thumbnailUrl = obj.optNullableString("thumbnailUrl")
+                )
+            )
+        }
+        return out
+    }
+
+    fun getCachedHomeFeedSync(): YouTubeHomeFeed? {
+        val raw = uiPrefs.getString("yt_home_feed_json", null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            val feed = YouTubeHomeFeed(
+                generatedAtMs = obj.optLong("generatedAtMs", 0L),
+                quickPicks = parseYouTubeResultsJson(obj.optJSONArray("quickPicks")?.toString() ?: ""),
+                becauseArtistName = obj.optNullableString("becauseArtistName"),
+                becauseArtistSongs = parseYouTubeResultsJson(obj.optJSONArray("becauseArtistSongs")?.toString() ?: ""),
+                relatedArtists = parseArtistsJsonArray(obj.optJSONArray("relatedArtists")),
+                moreForYou = parseYouTubeResultsJson(obj.optJSONArray("moreForYou")?.toString() ?: "")
+            )
+            if (feed.isEmpty) null else feed
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveCachedHomeFeedSync(feed: YouTubeHomeFeed) {
+        val obj = JSONObject().apply {
+            put("generatedAtMs", feed.generatedAtMs)
+            put("quickPicks", youTubeResultsToJsonArray(feed.quickPicks))
+            put("becauseArtistName", feed.becauseArtistName ?: "")
+            put("becauseArtistSongs", youTubeResultsToJsonArray(feed.becauseArtistSongs))
+            put("relatedArtists", artistsToJsonArray(feed.relatedArtists))
+            put("moreForYou", youTubeResultsToJsonArray(feed.moreForYou))
+        }
+        uiPrefs.edit().putString("yt_home_feed_json", obj.toString()).apply()
+    }
+
     companion object {
         // DSP Keys
         val KEY_SPEED = floatPreferencesKey("dsp_speed")
@@ -187,7 +454,7 @@ class SettingsDataStore(private val context: Context) {
     private fun JSONObject.toSong(): Song = Song(
         id = getLong("id"),
         title = getString("title"),
-        artist = getString("artist"),
+        artist = cleanArtistDisplayName(getString("artist")).ifBlank { getString("artist") },
         uri = Uri.parse(getString("uri")),
         albumArtUri = optNullableString("albumArtUri")?.let { Uri.parse(it) },
         sourceUrl = optNullableString("sourceUrl")
@@ -222,7 +489,7 @@ class SettingsDataStore(private val context: Context) {
 
     private fun JSONObject.toYouTubeSearchResult(): YouTubeSearchResult = YouTubeSearchResult(
         title = getString("title"),
-        uploader = getString("uploader"),
+        uploader = cleanArtistDisplayName(getString("uploader")).ifBlank { getString("uploader") },
         url = getString("url"),
         thumbnailUrl = optNullableString("thumbnailUrl"),
         durationText = optString("durationText", "")

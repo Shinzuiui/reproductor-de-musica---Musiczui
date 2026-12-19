@@ -8,6 +8,28 @@ import com.example.musiczui.YouTubeHelper
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
 
+private val TOPIC_SUFFIX_REGEX = Regex("""\s*[-–—]\s*topic\s*$""", RegexOption.IGNORE_CASE)
+private val INVALID_ARTIST_NAMES = setOf(
+    "desconocido", "varios", "unknown", "artista", "youtube music", "youtube", "audio de youtube"
+)
+
+fun cleanArtistDisplayName(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return TOPIC_SUFFIX_REGEX.replace(raw.trim(), "").trim()
+}
+
+fun extractPrimaryArtistName(raw: String?): String? {
+    val cleaned = cleanArtistDisplayName(raw)
+        .replace(Regex("(?i)\\s*vevo$"), "")
+        .split(Regex("""\s*(?:,|&|\by\b|\band\b|\bfeat\.?\b|\bft\.?\b)\s*"""))
+        .firstOrNull()
+        ?.trim()
+        .orEmpty()
+    if (cleaned.length < 2) return null
+    if (cleaned.lowercase() in INVALID_ARTIST_NAMES) return null
+    return cleaned
+}
+
 fun Song.toMediaItem(): MediaItem {
     val cacheKey = YouTubeHelper.buildCacheKey(sourceUrl)
     val extras = Bundle().apply {
@@ -15,9 +37,10 @@ fun Song.toMediaItem(): MediaItem {
         cacheKey?.let { putString("cacheKey", it) }
     }
 
+    val cleanArtist = cleanArtistDisplayName(artist).ifBlank { artist }
     val metadata = MediaMetadata.Builder()
         .setTitle(title)
-        .setArtist(artist)
+        .setArtist(cleanArtist)
         .setArtworkUri(albumArtUri)
         .setExtras(extras)
         .build()
@@ -43,7 +66,7 @@ fun Song.toMediaItem(): MediaItem {
 fun YouTubeSearchResult.toSong(): Song = Song(
     id = YouTubeHelper.buildStableSongId(url),
     title = title,
-    artist = uploader,
+    artist = cleanArtistDisplayName(uploader).ifBlank { uploader },
     uri = Uri.parse(url),
     albumArtUri = thumbnailUrl?.let { Uri.parse(it) },
     sourceUrl = url
@@ -69,7 +92,7 @@ fun MediaItem.toSong(): Song {
     return Song(
         id = resolvedId,
         title = mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: "Sin título",
-        artist = mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() } ?: "Desconocido",
+        artist = cleanArtistDisplayName(mediaMetadata.artist?.toString()).ifBlank { "Desconocido" },
         uri = resolvedUri,
         albumArtUri = mediaMetadata.artworkUri,
         sourceUrl = sourceUrl

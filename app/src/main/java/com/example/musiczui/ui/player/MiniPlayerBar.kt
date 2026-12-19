@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.example.musiczui.util.cleanArtistDisplayName
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -212,7 +213,7 @@ fun MiniPlayerBar(
                     )
                     Spacer(modifier = Modifier.height(1.dp))
                     Text(
-                        text = song.artist,
+                        text = cleanArtistDisplayName(song.artist).ifBlank { song.artist },
                         style = MaterialTheme.typography.bodySmall,
                         color = SpatialTextSecondary,
                         maxLines = 1,

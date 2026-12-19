@@ -87,6 +87,22 @@ data class Playlist(
 )
 
 @Immutable
+data class YouTubeHomeFeed(
+    val generatedAtMs: Long,
+    val quickPicks: List<YouTubeSearchResult> = emptyList(),
+    val becauseArtistName: String? = null,
+    val becauseArtistSongs: List<YouTubeSearchResult> = emptyList(),
+    val relatedArtists: List<YouTubeArtistResult> = emptyList(),
+    val moreForYou: List<YouTubeSearchResult> = emptyList()
+) {
+    val isEmpty: Boolean
+        get() = quickPicks.isEmpty() &&
+            becauseArtistSongs.isEmpty() &&
+            relatedArtists.isEmpty() &&
+            moreForYou.isEmpty()
+}
+
+@Immutable
 data class PlaylistDownloadState(
     val activePlaylistId: String? = null,
     val activePlaylistName: String = "",

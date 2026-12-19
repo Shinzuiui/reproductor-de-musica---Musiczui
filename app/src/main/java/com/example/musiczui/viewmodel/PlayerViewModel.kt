@@ -22,8 +22,12 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.common.PlaybackException
 import com.example.musiczui.PlaybackService
+import com.example.musiczui.SoundCloudClient
 import com.example.musiczui.YouTubeHelper
+import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.data.OfflineDownloadManager
+import com.example.musiczui.model.GlobalHistoryEntry
+import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.PlaylistDownloadState
 import com.example.musiczui.model.Song
@@ -34,6 +38,8 @@ import com.example.musiczui.model.YouTubeHomeFeed
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.theme.ArtworkEffect
 import com.example.musiczui.ui.theme.SpatialThemeMode
+import com.example.musiczui.util.LocalWaveformExtractor
+import com.example.musiczui.util.WAVEFORM_BAR_COUNT
 import com.example.musiczui.util.cleanArtistDisplayName
 import com.example.musiczui.util.extractPrimaryArtistName
 import com.example.musiczui.util.isSameTrackAs
@@ -266,6 +272,79 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var ytAllAlbumsLoadJob: Job? = null
     private var ytHomeFeedJob: Job? = null
 
+    // --- FORMA DE ONDA REAL (SOUNDCLOUD) ---
+    var currentWaveformBars by mutableStateOf<FloatArray?>(null)
+        private set
+    private var waveformLoadJob: Job? = null
+
+    // --- ESTADO PERSISTENTE DE LA PESTAÑA SOUNDCLOUD ---
+    var scQuery by mutableStateOf(settingsDataStore.getSavedScQuerySync())
+        private set
+    private var lastCompletedScQuery: String = scQuery
+    private val scSearchHistoryStack = mutableStateListOf<YtSearchSnapshot>()
+    val canGoBackInSoundCloudSearch: Boolean
+        get() = scSearchHistoryStack.isNotEmpty() ||
+            scSearchResults.isNotEmpty() ||
+            scFoundArtist != null ||
+            scSearchError != null ||
+            scQuery.isNotBlank()
+    var scIsSearching by mutableStateOf(false)
+        private set
+    var scIsExtractingStream by mutableStateOf(false)
+        private set
+    var scSearchError by mutableStateOf<String?>(null)
+        private set
+    var scSearchResults by mutableStateOf(settingsDataStore.getSavedScResultsSync())
+        private set
+    var scFoundArtist by mutableStateOf(settingsDataStore.getSavedScArtistSync())
+        private set
+    var scViewingArtist by mutableStateOf<YouTubeArtistResult?>(null)
+        private set
+    var scArtistTracks by mutableStateOf<List<YouTubeSearchResult>>(emptyList())
+        private set
+    var scArtistAlbums by mutableStateOf<List<YouTubeAlbumResult>>(emptyList())
+        private set
+    private var scArtistSongsEndpoint: YouTubeBrowseEndpoint? = null
+    private var scArtistAlbumsEndpoint: YouTubeBrowseEndpoint? = null
+    var scViewingAllArtistSongs by mutableStateOf(false)
+        private set
+    var scViewingAllArtistAlbums by mutableStateOf(false)
+        private set
+    var scAllArtistSongs by mutableStateOf<List<YouTubeSearchResult>>(emptyList())
+        private set
+    var scAllArtistAlbums by mutableStateOf<List<YouTubeAlbumResult>>(emptyList())
+        private set
+    var scIsLoadingAllArtistSongs by mutableStateOf(false)
+        private set
+    var scIsLoadingAllArtistAlbums by mutableStateOf(false)
+        private set
+    var scIsLoadingArtistDetails by mutableStateOf(false)
+        private set
+    var scViewingAlbum by mutableStateOf<YouTubeAlbumResult?>(null)
+        private set
+    var scAlbumTracks by mutableStateOf<List<YouTubeSearchResult>>(emptyList())
+        private set
+    var scIsLoadingAlbumTracks by mutableStateOf(false)
+        private set
+    var scHomeFeed by mutableStateOf<YouTubeHomeFeed?>(settingsDataStore.getCachedScHomeFeedSync())
+        private set
+    var scIsLoadingHomeFeed by mutableStateOf(false)
+        private set
+    var scHomeFeedError by mutableStateOf<String?>(null)
+        private set
+    val recentSoundCloudSongs = mutableStateListOf<YouTubeSearchResult>().apply {
+        addAll(settingsDataStore.getRecentSoundCloudSongsSync())
+    }
+    val globalHistory = mutableStateListOf<GlobalHistoryEntry>().apply {
+        addAll(settingsDataStore.getGlobalHistorySync())
+    }
+
+    private var scArtistLoadJob: Job? = null
+    private var scAlbumLoadJob: Job? = null
+    private var scAllSongsLoadJob: Job? = null
+    private var scAllAlbumsLoadJob: Job? = null
+    private var scHomeFeedJob: Job? = null
+
     // --- ESTADOS DEL ECUALIZADOR NATIVO ---
     var isEqEnabled by mutableStateOf(false)
         private set
@@ -331,22 +410,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             currentPosition = 0L
 
             if (prevSong != null) {
-                val prevVid = YouTubeHelper.extractVideoId(prevSong.sourceUrl)
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                    settingsDataStore.recordAffinitySignal(
-                        artistRaw = prevSong.artist,
-                        videoId = prevVid,
-                        trackTitle = prevSong.title,
-                        deltaScore = 2.5
-                    )
+                    recordAffinityForSong(prevSong, deltaScore = 2.5)
                 } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && prevPositionMs in 1_000L..25_000L) {
-                    settingsDataStore.recordAffinitySignal(
-                        artistRaw = prevSong.artist,
-                        videoId = prevVid,
-                        trackTitle = prevSong.title,
-                        deltaScore = -1.5,
-                        isSkip = true
-                    )
+                    recordAffinityForSong(prevSong, deltaScore = -1.5, isSkip = true)
                 }
             }
 
@@ -385,20 +452,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (resolvedSong != null) {
                 currentSong = resolvedSong
+                loadWaveformForSong(resolvedSong)
                 settingsDataStore.updateLastPosition(resolvedSong.id, 0L)
                 isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(resolvedSong) }
                 clearLoop()
                 if (!stopForSleepTimer) {
-                    val resolvedVid = YouTubeHelper.extractVideoId(resolvedSong.sourceUrl)
-                    settingsDataStore.recordAffinitySignal(
-                        artistRaw = resolvedSong.artist,
-                        videoId = resolvedVid,
-                        trackTitle = resolvedSong.title,
-                        deltaScore = 1.0,
-                        isPlay = true
-                    )
+                    recordAffinityForSong(resolvedSong, deltaScore = 1.0, isPlay = true)
+                    recordGlobalHistory(resolvedSong)
                     resolvedSong.sourceUrl?.let { url ->
-                        recordRecentYouTubeSong(
+                        recordRecentRemoteSong(
                             YouTubeSearchResult(
                                 title = resolvedSong.title,
                                 uploader = resolvedSong.artist,
@@ -752,6 +814,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             // Precarga en ExoPlayer si el MediaController ya conectó
+            loadWaveformForSong(currentSong)
             prepareRestoredTrackInPlayer()
         }
     }
@@ -974,6 +1037,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         currentSong = selectedSong
+        loadWaveformForSong(selectedSong)
         currentPosition = 0L
         clearLoop()
 
@@ -1018,9 +1082,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(selectedSong) }
+        recordGlobalHistory(selectedSong)
 
         selectedSong.sourceUrl?.let { url ->
-            recordRecentYouTubeSong(
+            recordRecentRemoteSong(
                 YouTubeSearchResult(
                     title = selectedSong.title,
                     uploader = selectedSong.artist,
@@ -1743,6 +1808,645 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun loadWaveformForSong(song: Song?) {
+        waveformLoadJob?.cancel()
+        if (song == null) {
+            currentWaveformBars = null
+            return
+        }
+        val url = song.sourceUrl
+        val uriScheme = song.uri.scheme?.lowercase() ?: ""
+        val isSoundCloud = NetworkClient.isSoundCloudUrl(url)
+        val isLocal = url.isNullOrBlank() && (uriScheme == "content" || uriScheme == "file")
+
+        if (!isSoundCloud && !isLocal) {
+            currentWaveformBars = null
+            return
+        }
+
+        // Si ya está en memoria, aplica al instante para hacer morphing directo sin pasar por estado de carga
+        val cachedNow = if (isSoundCloud) {
+            SoundCloudClient.getCachedWaveformInMemory(url, WAVEFORM_BAR_COUNT)
+        } else {
+            LocalWaveformExtractor.getCachedInMemory(song.id, WAVEFORM_BAR_COUNT)
+        }
+        if (cachedNow != null) {
+            currentWaveformBars = cachedNow
+            preWarmNextTrackWaveform()
+            return
+        }
+
+        currentWaveformBars = null
+        val targetId = song.id
+        waveformLoadJob = viewModelScope.launch {
+            val peaks = if (isSoundCloud) {
+                SoundCloudClient.getOrFetchWaveformPeaks(url, barCount = WAVEFORM_BAR_COUNT)
+            } else {
+                LocalWaveformExtractor.extractWaveform(context, targetId, song.uri, WAVEFORM_BAR_COUNT)
+            }
+            if (currentSong?.id == targetId && peaks != null) {
+                currentWaveformBars = peaks
+            }
+            preWarmNextTrackWaveform()
+        }
+    }
+
+    private fun preWarmNextTrackWaveform() {
+        val nextSong = queueList.getOrNull(currentQueueIndex + 1) ?: return
+        val nextUrl = nextSong.sourceUrl
+        val nextScheme = nextSong.uri.scheme?.lowercase() ?: ""
+        val nextIsSc = NetworkClient.isSoundCloudUrl(nextUrl)
+        val nextIsLocal = nextUrl.isNullOrBlank() && (nextScheme == "content" || nextScheme == "file")
+        if (!nextIsSc && !nextIsLocal) return
+        if (nextIsSc && SoundCloudClient.getCachedWaveformInMemory(nextUrl, WAVEFORM_BAR_COUNT) != null) return
+        if (nextIsLocal && LocalWaveformExtractor.getCachedInMemory(nextSong.id, WAVEFORM_BAR_COUNT) != null) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (nextIsSc) {
+                    SoundCloudClient.getOrFetchWaveformPeaks(nextUrl, WAVEFORM_BAR_COUNT)
+                } else {
+                    LocalWaveformExtractor.extractWaveform(context, nextSong.id, nextSong.uri, WAVEFORM_BAR_COUNT)
+                }
+            }
+        }
+    }
+
+    private fun resolveSongSource(song: Song): MusicSource = when {
+        NetworkClient.isSoundCloudUrl(song.sourceUrl) -> MusicSource.SOUNDCLOUD
+        !song.sourceUrl.isNullOrBlank() -> MusicSource.YOUTUBE
+        else -> MusicSource.LOCAL
+    }
+
+    fun recordGlobalHistory(song: Song) {
+        val source = resolveSongSource(song)
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = settingsDataStore.addGlobalHistoryEntrySync(song, source)
+            withContext(Dispatchers.Main) {
+                globalHistory.clear()
+                globalHistory.addAll(updated)
+            }
+        }
+    }
+
+    fun clearGlobalHistory() {
+        settingsDataStore.clearGlobalHistorySync()
+        globalHistory.clear()
+    }
+
+    fun resetYouTubeToHome() {
+        ytArtistLoadJob?.cancel()
+        ytAlbumLoadJob?.cancel()
+        resetArtistSubViews()
+        ytIsLoadingArtistDetails = false
+        ytIsLoadingAlbumTracks = false
+        ytViewingArtist = null
+        ytViewingAlbum = null
+        ytSearchError = null
+        ytAllArtistSongs = emptyList()
+        ytAllArtistAlbums = emptyList()
+        ytArtistSingles = emptyList()
+        ytArtistSongsEndpoint = null
+        ytArtistAlbumsEndpoint = null
+        ytArtistSinglesEndpoint = null
+        ytSearchHistoryStack.clear()
+        ytQuery = ""
+        lastCompletedYtQuery = ""
+        ytFoundArtist = null
+        ytSearchResults = emptyList()
+        settingsDataStore.saveYouTubeSearchStateSync("", null, emptyList())
+    }
+
+    fun resetSoundCloudToHome() {
+        scArtistLoadJob?.cancel()
+        scAlbumLoadJob?.cancel()
+        resetScArtistSubViews()
+        scIsLoadingArtistDetails = false
+        scIsLoadingAlbumTracks = false
+        scViewingArtist = null
+        scViewingAlbum = null
+        scSearchError = null
+        scAllArtistSongs = emptyList()
+        scAllArtistAlbums = emptyList()
+        scArtistSongsEndpoint = null
+        scArtistAlbumsEndpoint = null
+        scSearchHistoryStack.clear()
+        scQuery = ""
+        lastCompletedScQuery = ""
+        scFoundArtist = null
+        scSearchResults = emptyList()
+        settingsDataStore.saveSoundCloudSearchStateSync("", null, emptyList())
+    }
+
+    private fun recordAffinityForSong(
+        song: Song,
+        deltaScore: Double,
+        isPlay: Boolean = false,
+        isSkip: Boolean = false
+    ) {
+        if (NetworkClient.isSoundCloudUrl(song.sourceUrl)) {
+            settingsDataStore.recordSoundCloudAffinitySignal(
+                artistRaw = song.artist,
+                trackUrl = song.sourceUrl,
+                trackTitle = song.title,
+                deltaScore = deltaScore,
+                isPlay = isPlay,
+                isSkip = isSkip
+            )
+        } else {
+            settingsDataStore.recordAffinitySignal(
+                artistRaw = song.artist,
+                videoId = YouTubeHelper.extractVideoId(song.sourceUrl),
+                trackTitle = song.title,
+                deltaScore = deltaScore,
+                isPlay = isPlay,
+                isSkip = isSkip
+            )
+        }
+    }
+
+    private fun recordRecentRemoteSong(item: YouTubeSearchResult) {
+        if (NetworkClient.isSoundCloudUrl(item.url)) {
+            recordRecentSoundCloudSong(item)
+        } else {
+            recordRecentYouTubeSong(item)
+        }
+    }
+
+    fun recordRecentSoundCloudSong(item: YouTubeSearchResult) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = settingsDataStore.addRecentSoundCloudSongSync(item)
+            withContext(Dispatchers.Main) {
+                recentSoundCloudSongs.clear()
+                recentSoundCloudSongs.addAll(updated)
+            }
+        }
+    }
+
+    fun clearRecentSoundCloudSongs() {
+        settingsDataStore.clearRecentSoundCloudSongsSync()
+        recentSoundCloudSongs.clear()
+    }
+
+    fun updateScQuery(query: String) {
+        scQuery = query
+        settingsDataStore.saveScQueryOnlySync(query)
+    }
+
+    fun dismissScSearchError() {
+        scSearchError = null
+    }
+
+    private fun resetScArtistSubViews() {
+        scAllSongsLoadJob?.cancel()
+        scAllAlbumsLoadJob?.cancel()
+        scIsLoadingAllArtistSongs = false
+        scIsLoadingAllArtistAlbums = false
+        scViewingAllArtistSongs = false
+        scViewingAllArtistAlbums = false
+    }
+
+    fun launchSoundCloudItemExtraction(
+        item: YouTubeSearchResult,
+        fetchRelated: Boolean,
+        loadingMessage: String = "Cargando audio...",
+        onResolved: (Song, List<YouTubeSearchResult>) -> Unit
+    ) {
+        if (scIsExtractingStream) return
+        scIsExtractingStream = true
+        showToast(loadingMessage)
+        viewModelScope.launch {
+            try {
+                val res = SoundCloudClient.extractSongFromUrl(item.url, fetchRelated = fetchRelated)
+                res.onSuccess { (song, related) ->
+                    onResolved(song, related)
+                }.onFailure { err ->
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+            } finally {
+                scIsExtractingStream = false
+            }
+        }
+    }
+
+    fun submitSoundCloudSearchOrUrl(onPlayTrackWithQueue: (Song, List<YouTubeSearchResult>) -> Unit) {
+        val cleanInput = scQuery.trim()
+        if (cleanInput.isEmpty() || scIsSearching || scIsExtractingStream) return
+
+        scArtistLoadJob?.cancel()
+        scAlbumLoadJob?.cancel()
+        resetScArtistSubViews()
+        scIsLoadingArtistDetails = false
+        scIsLoadingAlbumTracks = false
+        scViewingArtist = null
+        scViewingAlbum = null
+        scSearchError = null
+
+        val isUrl = cleanInput.startsWith("http://") ||
+            cleanInput.startsWith("https://") ||
+            NetworkClient.isSoundCloudUrl(cleanInput)
+
+        if (isUrl) {
+            if (!NetworkClient.isSoundCloudUrl(cleanInput)) {
+                showToast("Pega un enlace válido de SoundCloud")
+                return
+            }
+            scIsSearching = true
+            viewModelScope.launch {
+                try {
+                    val isSet = SoundCloudClient.isPlaylistOrSetUrl(cleanInput)
+                    if (isSet) {
+                        scIsSearching = false
+                        openSoundCloudAlbumFromUrl(cleanInput)
+                    } else {
+                        scIsSearching = false
+                        scIsExtractingStream = true
+                        val res = SoundCloudClient.extractSongFromUrl(cleanInput, fetchRelated = true)
+                        res.onSuccess { (song, related) ->
+                            onPlayTrackWithQueue(song, related)
+                        }.onFailure { err ->
+                            showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+                } finally {
+                    scIsSearching = false
+                    scIsExtractingStream = false
+                }
+            }
+        } else {
+            val prevArtist = scFoundArtist
+            val prevResults = scSearchResults
+            if ((prevArtist != null || prevResults.isNotEmpty()) && !cleanInput.equals(lastCompletedScQuery, ignoreCase = true)) {
+                if (scSearchHistoryStack.size >= 15) {
+                    scSearchHistoryStack.removeAt(0)
+                }
+                scSearchHistoryStack.add(
+                    YtSearchSnapshot(
+                        query = lastCompletedScQuery,
+                        artist = prevArtist,
+                        results = prevResults
+                    )
+                )
+            }
+            scIsSearching = true
+            scFoundArtist = null
+            scSearchResults = emptyList()
+            viewModelScope.launch {
+                try {
+                    val res = SoundCloudClient.search(cleanInput)
+                    res.onSuccess { response ->
+                        lastCompletedScQuery = cleanInput
+                        scFoundArtist = response.artist
+                        scSearchResults = response.songs
+                        scSearchError = null
+                        settingsDataStore.saveSoundCloudSearchStateSync(cleanInput, response.artist, response.songs)
+                        if (response.songs.isEmpty()) {
+                            showToast("No se encontraron pistas gratuitas reproducibles")
+                        }
+                    }.onFailure { err ->
+                        val msg = YouTubeHelper.getFriendlyErrorMessage(err, context)
+                        scSearchError = msg
+                        showToast(msg)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    val msg = YouTubeHelper.getFriendlyErrorMessage(t, context)
+                    scSearchError = msg
+                    showToast(msg)
+                } finally {
+                    scIsSearching = false
+                }
+            }
+        }
+    }
+
+    fun goBackInSoundCloudSearch() {
+        if (scIsSearching) return
+        scSearchError = null
+        if (scSearchHistoryStack.isNotEmpty()) {
+            val prev = scSearchHistoryStack.removeAt(scSearchHistoryStack.lastIndex)
+            scQuery = prev.query
+            lastCompletedScQuery = prev.query
+            scFoundArtist = prev.artist
+            scSearchResults = prev.results
+            settingsDataStore.saveSoundCloudSearchStateSync(prev.query, prev.artist, prev.results)
+        } else {
+            scQuery = ""
+            lastCompletedScQuery = ""
+            scFoundArtist = null
+            scSearchResults = emptyList()
+            settingsDataStore.saveSoundCloudSearchStateSync("", null, emptyList())
+        }
+    }
+
+    fun openSoundCloudArtist(artist: YouTubeArtistResult) {
+        scArtistLoadJob?.cancel()
+        scAlbumLoadJob?.cancel()
+        resetScArtistSubViews()
+        scViewingArtist = artist
+        scViewingAlbum = null
+        scIsLoadingArtistDetails = true
+        scIsLoadingAlbumTracks = false
+        scArtistTracks = emptyList()
+        scArtistAlbums = emptyList()
+        scAllArtistSongs = emptyList()
+        scAllArtistAlbums = emptyList()
+        scArtistSongsEndpoint = null
+        scArtistAlbumsEndpoint = null
+        scArtistLoadJob = viewModelScope.launch {
+            try {
+                val res = SoundCloudClient.getArtistDetails(artist.name, artist.url)
+                res.onSuccess { details ->
+                    scArtistTracks = details.songs
+                    scArtistAlbums = details.albums
+                    scArtistSongsEndpoint = details.songsEndpoint
+                    scArtistAlbumsEndpoint = details.albumsEndpoint
+                }.onFailure { err ->
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+            } finally {
+                scIsLoadingArtistDetails = false
+            }
+        }
+    }
+
+    fun closeSoundCloudArtist() {
+        scArtistLoadJob?.cancel()
+        scAlbumLoadJob?.cancel()
+        resetScArtistSubViews()
+        scIsLoadingArtistDetails = false
+        scIsLoadingAlbumTracks = false
+        scViewingArtist = null
+        scAllArtistSongs = emptyList()
+        scAllArtistAlbums = emptyList()
+        scArtistSongsEndpoint = null
+        scArtistAlbumsEndpoint = null
+    }
+
+    fun openAllScArtistSongs() {
+        val artist = scViewingArtist ?: return
+        scAllAlbumsLoadJob?.cancel()
+        scIsLoadingAllArtistAlbums = false
+        scViewingAllArtistAlbums = false
+        scViewingAllArtistSongs = true
+        if (scAllArtistSongs.isNotEmpty()) return
+
+        val endpoint = scArtistSongsEndpoint
+        if (endpoint == null) {
+            scAllArtistSongs = scArtistTracks
+            return
+        }
+        scAllSongsLoadJob?.cancel()
+        scIsLoadingAllArtistSongs = true
+        scAllSongsLoadJob = viewModelScope.launch {
+            try {
+                val res = SoundCloudClient.getAllArtistSongs(endpoint, fallbackArtist = artist.name)
+                res.onSuccess { list ->
+                    scAllArtistSongs = if (list.isNotEmpty()) list else scArtistTracks
+                }.onFailure { err ->
+                    if (scAllArtistSongs.isEmpty()) scAllArtistSongs = scArtistTracks
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (scAllArtistSongs.isEmpty()) scAllArtistSongs = scArtistTracks
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+            } finally {
+                scIsLoadingAllArtistSongs = false
+            }
+        }
+    }
+
+    fun closeAllScArtistSongs() {
+        scAllSongsLoadJob?.cancel()
+        scIsLoadingAllArtistSongs = false
+        scViewingAllArtistSongs = false
+    }
+
+    fun openAllScArtistAlbums() {
+        val artist = scViewingArtist ?: return
+        scAllSongsLoadJob?.cancel()
+        scIsLoadingAllArtistSongs = false
+        scViewingAllArtistSongs = false
+        scViewingAllArtistAlbums = true
+        if (scAllArtistAlbums.isNotEmpty()) return
+
+        val endpoint = scArtistAlbumsEndpoint
+        if (endpoint == null) {
+            scAllArtistAlbums = scArtistAlbums
+            return
+        }
+        scAllAlbumsLoadJob?.cancel()
+        scIsLoadingAllArtistAlbums = true
+        scAllAlbumsLoadJob = viewModelScope.launch {
+            try {
+                val res = SoundCloudClient.getAllArtistAlbums(endpoint, scArtistAlbums, fallbackArtist = artist.name)
+                res.onSuccess { list ->
+                    scAllArtistAlbums = list
+                }.onFailure { err ->
+                    scAllArtistAlbums = scArtistAlbums
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                scAllArtistAlbums = scArtistAlbums
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+            } finally {
+                scIsLoadingAllArtistAlbums = false
+            }
+        }
+    }
+
+    fun closeAllScArtistAlbums() {
+        scAllAlbumsLoadJob?.cancel()
+        scIsLoadingAllArtistAlbums = false
+        scViewingAllArtistAlbums = false
+    }
+
+    private fun openSoundCloudAlbumFromUrl(url: String) {
+        scAlbumLoadJob?.cancel()
+        val placeholder = YouTubeAlbumResult(
+            title = "Cargando set...",
+            artist = "SoundCloud",
+            url = url,
+            thumbnailUrl = null,
+            trackCountText = "Cargando pistas..."
+        )
+        scViewingAlbum = placeholder
+        scIsLoadingAlbumTracks = true
+        scAlbumTracks = emptyList()
+        scAlbumLoadJob = viewModelScope.launch {
+            try {
+                val res = SoundCloudClient.extractPlaylist(url, fallbackArtist = "SoundCloud")
+                res.onSuccess { playlist ->
+                    scViewingAlbum = placeholder.copy(
+                        title = playlist.title,
+                        artist = playlist.uploader,
+                        thumbnailUrl = playlist.bannerUrl,
+                        trackCountText = "${playlist.tracks.size} canciones"
+                    )
+                    scAlbumTracks = playlist.tracks
+                }.onFailure { err ->
+                    scViewingAlbum = null
+                    val msg = YouTubeHelper.getFriendlyErrorMessage(err, context)
+                    scSearchError = msg
+                    showToast(msg)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                scViewingAlbum = null
+                val msg = YouTubeHelper.getFriendlyErrorMessage(t, context)
+                scSearchError = msg
+                showToast(msg)
+            } finally {
+                scIsLoadingAlbumTracks = false
+            }
+        }
+    }
+
+    fun openSoundCloudAlbum(album: YouTubeAlbumResult) {
+        scAlbumLoadJob?.cancel()
+        scViewingAlbum = album
+        scIsLoadingAlbumTracks = true
+        scAlbumTracks = emptyList()
+        scAlbumLoadJob = viewModelScope.launch {
+            try {
+                val res = SoundCloudClient.extractPlaylist(album.url, fallbackArtist = album.artist)
+                res.onSuccess { playlist ->
+                    scAlbumTracks = playlist.tracks
+                    scViewingAlbum = album.copy(
+                        title = playlist.title.ifBlank { album.title },
+                        artist = playlist.uploader.ifBlank { album.artist },
+                        thumbnailUrl = album.thumbnailUrl ?: playlist.bannerUrl,
+                        trackCountText = "${playlist.tracks.size} canciones"
+                    )
+                }.onFailure { err ->
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+            } finally {
+                scIsLoadingAlbumTracks = false
+            }
+        }
+    }
+
+    fun closeSoundCloudAlbum() {
+        scAlbumLoadJob?.cancel()
+        scIsLoadingAlbumTracks = false
+        scViewingAlbum = null
+    }
+
+    fun loadSoundCloudHomeFeedIfNeeded(forceRefresh: Boolean = false) {
+        if (scIsLoadingHomeFeed && !forceRefresh) return
+
+        val cacheTtlMs = 4L * 60L * 60L * 1000L
+        val cached = scHomeFeed
+        if (!forceRefresh && cached != null && !cached.isEmpty) {
+            val ageMs = System.currentTimeMillis() - cached.generatedAtMs
+            if (ageMs in 0L..cacheTtlMs) return
+        }
+
+        val recentUrls = recentSoundCloudSongs.map { it.url }
+        val favScSongs = favoriteSongs.filter { NetworkClient.isSoundCloudUrl(it.sourceUrl) }
+        val favUrls = favScSongs.mapNotNull { it.sourceUrl }
+        val plScSongs = playlists.flatMap { it.songs }.filter { NetworkClient.isSoundCloudUrl(it.sourceUrl) }
+        val plUrls = plScSongs.mapNotNull { it.sourceUrl }
+
+        val seedPool = buildList {
+            addAll(settingsDataStore.getTopScAffinityTrackUrls(10))
+            addAll(recentUrls.take(10))
+            addAll(favUrls.take(10))
+            addAll(plUrls.take(10))
+        }.distinct()
+
+        val candidateArtistPool = buildList {
+            addAll(settingsDataStore.getTopScAffinityArtists(15))
+            favScSongs.forEach { extractCleanSeedArtist(it.artist)?.let(::add) }
+            recentSoundCloudSongs.forEach { extractCleanSeedArtist(it.uploader)?.let(::add) }
+            plScSongs.take(20).forEach { extractCleanSeedArtist(it.artist)?.let(::add) }
+        }.distinctBy { it.lowercase() }
+
+        if (seedPool.isEmpty() && candidateArtistPool.isEmpty()) return
+
+        if (!YouTubeHelper.isNetworkAvailable(context)) {
+            if (forceRefresh) showToast("No hay conexión a internet")
+            return
+        }
+
+        val seedUrls = if (forceRefresh && seedPool.size > 3) {
+            seedPool.shuffled().take(3)
+        } else {
+            seedPool.take(3)
+        }
+
+        val recentSeeds = settingsDataStore.getRecentScDiscoverySeeds().map { it.lowercase() }.toMutableSet()
+        val currentFeatured = scHomeFeed?.becauseArtistName?.lowercase()
+        if (forceRefresh && currentFeatured != null) {
+            recentSeeds.add(currentFeatured)
+        }
+
+        val notRecentlyFeatured = candidateArtistPool.filterNot { it.lowercase() in recentSeeds }
+        val alreadyFeatured = candidateArtistPool.filter { it.lowercase() in recentSeeds }
+        val discoveryCandidates = buildList {
+            addAll(notRecentlyFeatured.take(8).shuffled())
+            addAll(alreadyFeatured.filterNot { forceRefresh && it.lowercase() == currentFeatured }.reversed())
+            if (currentFeatured != null) {
+                candidateArtistPool.firstOrNull { it.lowercase() == currentFeatured }?.let(::add)
+            }
+        }.distinctBy { it.lowercase() }
+
+        scHomeFeedJob?.cancel()
+        scIsLoadingHomeFeed = true
+        scHomeFeedError = null
+        scHomeFeedJob = viewModelScope.launch {
+            try {
+                val res = SoundCloudClient.buildPersonalizedHomeFeed(
+                    seedTrackUrls = seedUrls,
+                    discoveryArtistCandidates = discoveryCandidates,
+                    recentlyExcludedUrls = recentUrls.toSet(),
+                    favoriteUrls = favUrls.toSet()
+                )
+                res.onSuccess { feed ->
+                    scHomeFeed = feed
+                    scHomeFeedError = null
+                    settingsDataStore.saveCachedScHomeFeedSync(feed)
+                    feed.becauseArtistName?.let { settingsDataStore.pushScDiscoverySeed(it) }
+                }.onFailure { err ->
+                    val msg = YouTubeHelper.getFriendlyErrorMessage(err, context)
+                    if (scHomeFeed == null) scHomeFeedError = msg
+                    if (forceRefresh) showToast(msg)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val msg = YouTubeHelper.getFriendlyErrorMessage(t, context)
+                if (scHomeFeed == null) scHomeFeedError = msg
+                if (forceRefresh) showToast(msg)
+            } finally {
+                scIsLoadingHomeFeed = false
+            }
+        }
+    }
+
     fun openArtistFromPlayer(rawArtistName: String) {
         val primaryArtist = extractPrimaryArtistName(rawArtistName)
         if (primaryArtist == null) {
@@ -1751,6 +2455,49 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!YouTubeHelper.isNetworkAvailable(context)) {
             showToast("No hay conexión a internet")
+            return
+        }
+
+        val isFromSoundCloud = NetworkClient.isSoundCloudUrl(currentSong?.sourceUrl)
+        if (isFromSoundCloud) {
+            scArtistLoadJob?.cancel()
+            scAlbumLoadJob?.cancel()
+            resetScArtistSubViews()
+            scViewingAlbum = null
+            scArtistTracks = emptyList()
+            scArtistAlbums = emptyList()
+            scAllArtistSongs = emptyList()
+            scAllArtistAlbums = emptyList()
+            scArtistSongsEndpoint = null
+            scArtistAlbumsEndpoint = null
+            scViewingArtist = YouTubeArtistResult(
+                name = cleanArtistDisplayName(rawArtistName).ifBlank { primaryArtist },
+                url = "",
+                thumbnailUrl = null
+            )
+            scIsLoadingArtistDetails = true
+
+            updatePlayerSheetOpen(false)
+            updateSelectedTab(2)
+
+            scArtistLoadJob = viewModelScope.launch {
+                try {
+                    val resolved = SoundCloudClient.findArtistByName(primaryArtist)
+                    if (resolved != null) {
+                        openSoundCloudArtist(resolved)
+                    } else {
+                        scViewingArtist = null
+                        scIsLoadingArtistDetails = false
+                        showToast("No se encontró el perfil de $primaryArtist en SoundCloud")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    scViewingArtist = null
+                    scIsLoadingArtistDetails = false
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+                }
+            }
             return
         }
 
@@ -2350,12 +3097,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 favoriteSongs + song
             }
             settingsDataStore.saveFavorites(updatedList)
-            settingsDataStore.recordAffinitySignal(
-                artistRaw = song.artist,
-                videoId = YouTubeHelper.extractVideoId(song.sourceUrl),
-                trackTitle = song.title,
-                deltaScore = if (!exists) 4.0 else -2.0
-            )
+            recordAffinityForSong(song, deltaScore = if (!exists) 4.0 else -2.0)
             if (currentSong?.let { it.isSameTrackAs(song) } == true) {
                 isCurrentSongFavorite = !exists
             }
@@ -2720,6 +3462,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun normalizePlaylistUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
+        if (NetworkClient.isSoundCloudUrl(trimmed)) {
+            return trimmed.substringBefore('#').trimEnd('/')
+        }
         val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return trimmed
         val listId = parsed.getQueryParameter("list")?.takeIf { it.isNotBlank() }
         return if (listId != null && !trimmed.contains("/playlist", ignoreCase = true)) {
@@ -2735,16 +3480,32 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             onComplete?.invoke(false, "El enlace está vacío")
             return
         }
+        val isSoundCloud = NetworkClient.isSoundCloudUrl(cleanUrl)
         viewModelScope.launch {
-            Toast.makeText(context, "Extrayendo playlist de YouTube...", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                if (isSoundCloud) "Extrayendo desde SoundCloud..." else "Extrayendo playlist de YouTube...",
+                Toast.LENGTH_SHORT
+            ).show()
             try {
-                val res = YouTubeHelper.extractPlaylist(cleanUrl)
-                res.onSuccess { ytPlaylist ->
-                    val playlistSongs = ytPlaylist.tracks
-                        .distinctBy { YouTubeHelper.extractVideoId(it.url) ?: it.url }
+                val res = if (isSoundCloud) {
+                    SoundCloudClient.extractPlaylistOrLikes(cleanUrl)
+                } else {
+                    YouTubeHelper.extractPlaylist(cleanUrl)
+                }
+                res.onSuccess { remotePlaylist ->
+                    val playlistSongs = remotePlaylist.tracks
+                        .distinctBy {
+                            if (isSoundCloud) {
+                                NetworkClient.buildCacheKey(it.url) ?: it.url
+                            } else {
+                                YouTubeHelper.extractVideoId(it.url) ?: it.url
+                            }
+                        }
                         .map { it.toSong() }
                     val newPlaylist = Playlist(
-                        name = ytPlaylist.title.takeIf { it.isNotBlank() } ?: "YouTube Playlist",
+                        name = remotePlaylist.title.takeIf { it.isNotBlank() }
+                            ?: if (isSoundCloud) "SoundCloud Playlist" else "YouTube Playlist",
                         songs = playlistSongs,
                         sourceUrl = cleanUrl,
                         lastSyncedAt = System.currentTimeMillis()
@@ -2775,12 +3536,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         val rawTarget = overrideSourceUrl ?: existing.sourceUrl
         if (rawTarget.isNullOrBlank()) {
-            onComplete?.invoke(false, "Esta playlist no tiene un enlace de YouTube vinculado")
+            onComplete?.invoke(false, "Esta playlist no tiene un enlace vinculado")
             return
         }
         val targetUrl = normalizePlaylistUrl(rawTarget)
-        if (!targetUrl.contains("list=")) {
-            onComplete?.invoke(false, "El enlace no corresponde a una playlist de YouTube")
+        val isSoundCloud = NetworkClient.isSoundCloudUrl(targetUrl)
+        if (!isSoundCloud && !targetUrl.contains("list=")) {
+            onComplete?.invoke(false, "Pega una playlist de YouTube o un perfil/set de SoundCloud")
             return
         }
         if (syncingPlaylistIds.contains(playlistId)) return
@@ -2788,8 +3550,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         syncingPlaylistIds = syncingPlaylistIds + playlistId
         viewModelScope.launch {
             try {
-                val res = YouTubeHelper.extractPlaylist(targetUrl)
-                res.onSuccess { ytPlaylist ->
+                val res = if (isSoundCloud) {
+                    SoundCloudClient.extractPlaylistOrLikes(targetUrl)
+                } else {
+                    YouTubeHelper.extractPlaylist(targetUrl)
+                }
+                res.onSuccess { remotePlaylist ->
                     val curIdx = playlists.indexOfFirst { it.id == playlistId }
                     if (curIdx == -1) return@onSuccess
 
@@ -2797,24 +3563,35 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     val existingVideoIds = current.songs
                         .mapNotNull { YouTubeHelper.extractVideoId(it.sourceUrl) }
                         .toHashSet()
+                    val existingCacheKeys = current.songs
+                        .mapNotNull { NetworkClient.buildCacheKey(it.sourceUrl) }
+                        .toHashSet()
                     val existingUrls = current.songs.mapNotNull { it.sourceUrl }.toHashSet()
                     val existingIds = current.songs.map { it.id }.toHashSet()
                     val dismissed = current.dismissedVideoIds
+                    val dismissedCanonical = dismissed
+                        .filter { NetworkClient.isSoundCloudUrl(it) }
+                        .map { NetworkClient.canonicalizeSoundCloudUrl(it) }
+                        .toHashSet()
 
                     val seenNewKeys = HashSet<String>()
                     var firstExistingIdx = -1
                     var firstNewIdx = -1
                     val rawNewSongs = mutableListOf<Song>()
-                    ytPlaylist.tracks.forEachIndexed { trackIdx, track ->
-                        val vid = YouTubeHelper.extractVideoId(track.url)
-                        val dedupKey = vid ?: track.url
+                    remotePlaylist.tracks.forEachIndexed { trackIdx, track ->
+                        val vid = if (isSoundCloud) null else YouTubeHelper.extractVideoId(track.url)
+                        val cKey = NetworkClient.buildCacheKey(track.url)
+                        val dedupKey = if (isSoundCloud) (cKey ?: track.url) else (vid ?: track.url)
                         val songId = YouTubeHelper.buildStableSongId(track.url)
                         val legacyHashId = track.url.hashCode().toLong()
                         val alreadyExists = (vid != null && vid in existingVideoIds) ||
+                            (cKey != null && cKey in existingCacheKeys) ||
                             track.url in existingUrls ||
                             songId in existingIds ||
                             legacyHashId in existingIds
-                        val isDismissed = (vid != null && vid in dismissed) || track.url in dismissed
+                        val isDismissed = (vid != null && vid in dismissed) ||
+                            track.url in dismissed ||
+                            (isSoundCloud && NetworkClient.canonicalizeSoundCloudUrl(track.url) in dismissedCanonical)
                         if (alreadyExists) {
                             if (firstExistingIdx == -1) firstExistingIdx = trackIdx
                         } else if (!isDismissed && seenNewKeys.add(dedupKey)) {
@@ -2823,7 +3600,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
 
-                    // Si en YouTube las canciones nuevas se agregan al final, invertir el lote para dejar la más reciente en #1
+                    // Si las canciones nuevas se agregan al final (YouTube / sets), invertir para dejar la más reciente en #1
                     val orderedNewSongs = if (rawNewSongs.size > 1 && firstExistingIdx != -1 && firstNewIdx > firstExistingIdx) {
                         rawNewSongs.asReversed()
                     } else {
@@ -2842,7 +3619,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     playlists[curIdx] = updatedPlaylist
                     persistPlaylistsSnapshot()
-                    if (updatedPlaylist.isDownloadedOffline && orderedNewSongs.any { !it.sourceUrl.isNullOrBlank() }) {
+                    if (updatedPlaylist.isDownloadedOffline &&
+                        orderedNewSongs.any { !it.sourceUrl.isNullOrBlank() && !NetworkClient.isSoundCloudUrl(it.sourceUrl) }
+                    ) {
                         startPlaylistDownloadInternal(updatedPlaylist, autoSilent = true)
                     }
 

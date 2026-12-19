@@ -1,5 +1,7 @@
 package com.example.musiczui.ui.player.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -67,6 +69,7 @@ import com.example.musiczui.ui.theme.SpatialObsidian
 import com.example.musiczui.ui.theme.SpatialTextMuted
 import com.example.musiczui.ui.theme.SpatialTextPrimary
 import com.example.musiczui.ui.theme.SpatialTextSecondary
+import com.example.musiczui.util.WAVEFORM_BAR_COUNT
 import com.example.musiczui.util.formatTimeMs
 import kotlin.math.PI
 import kotlinx.coroutines.delay
@@ -117,9 +120,17 @@ private fun computeWaveformViewport(progressFraction: Float, zoomLevel: Float): 
     )
 }
 
+private fun generateCalmLoadingEnvelope(barCount: Int): FloatArray = FloatArray(barCount) { idx ->
+    val norm = idx / (barCount - 1).coerceAtLeast(1).toFloat()
+    val gentleWave = 0.5f + 0.5f * sin(norm * 10f * PI.toFloat())
+    (0.11f + 0.08f * gentleWave).coerceIn(0.08f, 0.22f)
+}
+
 @Composable
 private fun SoundCloudWaveformSeekBar(
     songId: Long,
+    realWaveformBars: FloatArray? = null,
+    preferRealWaveformStyle: Boolean = false,
     progressProvider: () -> Float,
     isPlaying: Boolean,
     audioLevel: Float,
@@ -134,9 +145,70 @@ private fun SoundCloudWaveformSeekBar(
     onTapSeek: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // 216 = 54 * 4 barras para subdivisión progresiva continua al hacer pinch-to-zoom sin saltos
-    val barCount = 216
-    val waveformBars = remember(songId) { generateWaveformEnvelope(songId, barCount) }
+    // Alta resolución (600 barras reales) con morphing fluido entre YouTube, SoundCloud y Local
+    val barCount = WAVEFORM_BAR_COUNT
+    val isRealWaveform = realWaveformBars != null && realWaveformBars.size == barCount
+    val useSoundCloudStyle = isRealWaveform || preferRealWaveformStyle
+    val loadingEnvelope = remember { generateCalmLoadingEnvelope(barCount) }
+
+    val targetBars = remember(songId, realWaveformBars, preferRealWaveformStyle) {
+        when {
+            realWaveformBars != null && realWaveformBars.size == barCount -> realWaveformBars
+            preferRealWaveformStyle -> loadingEnvelope
+            else -> generateWaveformEnvelope(songId, barCount)
+        }
+    }
+
+    // Mipmap de picos para que en vista general (zoom=0) ningún drop ni golpe se pierda
+    val targetGroupMaxBars = remember(targetBars) {
+        FloatArray(barCount) { i ->
+            val groupStart = (i / 5) * 5
+            val groupEnd = (groupStart + 5).coerceAtMost(barCount)
+            var peak = targetBars[i]
+            for (k in groupStart until groupEnd) {
+                if (targetBars[k] > peak) peak = targetBars[k]
+            }
+            peak
+        }
+    }
+
+    // Transición suave de densidad, ancho y amplitudes al cambiar de fuente/canción o llegar ondas reales
+    val styleBlend by animateFloatAsState(
+        targetValue = if (useSoundCloudStyle) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "waveformStyleBlend"
+    )
+
+    val morphFromBars = remember { targetBars.copyOf() }
+    val morphFromGroupMax = remember { targetGroupMaxBars.copyOf() }
+    val lastTargetRef = remember { arrayOf(targetBars) }
+    val morphProgress = remember { Animatable(1f) }
+
+    LaunchedEffect(targetBars) {
+        if (lastTargetRef[0] === targetBars) return@LaunchedEffect
+        val curP = morphProgress.value.coerceIn(0f, 1f)
+        val prevTarget = lastTargetRef[0]
+        for (i in 0 until barCount) {
+            morphFromBars[i] = morphFromBars[i] + (prevTarget[i] - morphFromBars[i]) * curP
+            val groupStart = (i / 5) * 5
+            val groupEnd = (groupStart + 5).coerceAtMost(barCount)
+            var gMax = morphFromBars[i]
+            for (k in groupStart until groupEnd) {
+                val curVal = morphFromBars[k]
+                if (curVal > gMax) gMax = curVal
+            }
+            morphFromGroupMax[i] = gMax
+        }
+        lastTargetRef[0] = targetBars
+        morphProgress.snapTo(0f)
+        morphProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+        )
+    }
+
+    val morphP = morphProgress.value.coerceIn(0f, 1f)
+    val sb = styleBlend.coerceIn(0f, 1f)
     val haptic = LocalHapticFeedback.current
     val smoothedAudioLevel by animateFloatAsState(
         targetValue = if (isPlaying) audioLevel.coerceIn(0f, 1f) else 0f,
@@ -330,21 +402,35 @@ private fun SoundCloudWaveformSeekBar(
         val fineStepPx = totalW / (viewport.windowSpan * totalIndices)
         val fineStepDp = fineStepPx / density
 
-        val halfLodAlpha = ((fineStepDp - 2.3f) / 1.9f).coerceIn(0f, 1f)
-        val quarterLodAlpha = ((fineStepDp - 5.2f) / 2.6f).coerceIn(0f, 1f)
+        // Transición suave entre 60 barras gruesas (YouTube) y 120 finas / 600 con zoom (SoundCloud y Local)
+        val detailLodAlphaDefault = ((fineStepDp - 1.4f) / 1.8f).coerceIn(0f, 1f)
+        val detailLodAlphaSc = ((fineStepDp - 0.9f) / 1.4f).coerceIn(0f, 1f)
+        val detailLodAlpha = detailLodAlphaDefault * (1f - sb) + detailLodAlphaSc * sb
+        val midLodAlpha = ((fineStepDp - 0.7f) / 0.9f).coerceIn(0f, 1f)
+        val secondaryBaseAlpha = (sb + midLodAlpha * (1f - sb)).coerceIn(0f, 1f)
 
-        val barW = (3.5f + 1.9f * z).dp.toPx()
+        val defaultBarWDp = 2.8f + 1.4f * z
+        val scBarWDp = 1.7f + 0.95f * z
+        val barW = (defaultBarWDp * (1f - sb) + scBarWDp * sb).dp.toPx()
         val corner = CornerRadius(barW / 2f, barW / 2f)
 
         val minIdx = floor(viewport.viewStart * totalIndices).toInt().coerceAtLeast(0)
         val maxIdx = ceil(viewport.viewEnd * totalIndices).toInt().coerceAtMost(barCount - 1)
         val cursorFloat = currentFrac * totalIndices
 
+        val minAmp = 0.16f * (1f - sb) + 0.06f * sb
+        val minUpperPx = (4.0f * (1f - sb) + 2.0f * sb).dp.toPx()
+        val minLowerPx = (2.2f * (1f - sb) + 1.5f * sb).dp.toPx()
+        val pulseScale = 0.30f * (1f - sb) + 0.16f * sb
+
         for (i in minIdx..maxIdx) {
+            val isMajorBase = i % 10 == 0
+            val isSecondaryBase = i % 5 == 0 && !isMajorBase
             val lodAlpha = when {
-                i % 4 == 0 -> 1f
-                i % 4 == 2 -> halfLodAlpha
-                else -> quarterLodAlpha
+                isMajorBase -> 1f
+                isSecondaryBase -> secondaryBaseAlpha
+                (i % 5 == 2 || i % 5 == 3) -> midLodAlpha * sb + detailLodAlpha * (1f - sb)
+                else -> detailLodAlpha
             }
             if (lodAlpha <= 0.02f) continue
 
@@ -366,18 +452,27 @@ private fun SoundCloudWaveformSeekBar(
             val pulseRadiusPx = (3.8f + 1.8f * z) * barW
             val windowFactor = (1f - (distPx / pulseRadiusPx)).coerceIn(0f, 1f)
             val livePulse = if (isPlaying && !isScrubbing) {
-                smoothedAudioLevel * windowFactor * 0.34f
+                smoothedAudioLevel * windowFactor * pulseScale
             } else if (isScrubbing) {
-                windowFactor * 0.20f
+                windowFactor * 0.16f
             } else {
                 0f
             }
 
-            val amp = (waveformBars[i] + livePulse).coerceIn(0.16f, 1.0f) * (0.45f + 0.55f * lodAlpha)
-            val upperH = (maxUpperH * amp).coerceAtLeast(5.dp.toPx())
-            val lowerH = (maxLowerH * amp * 0.78f).coerceAtLeast(2.5.dp.toPx())
+            // Altura interpolada entre el estado previo y el nuevo (cero cortes visuales)
+            val exactSample = morphFromBars[i] + (targetBars[i] - morphFromBars[i]) * morphP
+            val groupPeakSample = morphFromGroupMax[i] + (targetGroupMaxBars[i] - morphFromGroupMax[i]) * morphP
+            val baseSample = if ((isMajorBase || isSecondaryBase) && sb > 0.05f && detailLodAlpha < 0.7f) {
+                val mipBlend = sb * (1f - detailLodAlpha)
+                exactSample * (1f - mipBlend) + groupPeakSample * mipBlend
+            } else {
+                exactSample
+            }
+            val amp = (baseSample + livePulse).coerceIn(minAmp, 1.0f) * (0.45f + 0.55f * lodAlpha)
+            val upperH = (maxUpperH * amp).coerceAtLeast(minUpperPx)
+            val lowerH = (maxLowerH * amp * 0.74f).coerceAtLeast(minLowerPx)
 
-            val cursorTolerance = if (quarterLodAlpha > 0.4f) 0.75f else if (halfLodAlpha > 0.4f) 1.5f else 2.6f
+            val cursorTolerance = if (detailLodAlpha > 0.4f) 1.0f else (5.2f * (1f - sb) + 2.6f * sb)
             val isPlayed = barFrac <= currentFrac + 0.002f
             val isCursorBar = abs(i - cursorFloat) < cursorTolerance
 
@@ -515,6 +610,8 @@ private fun SpatialSlimProgressSlider(
 @Composable
 fun PlayerTransportBar(
     songId: Long = 0L,
+    realWaveformBars: FloatArray? = null,
+    preferRealWaveformStyle: Boolean = false,
     isPlaying: Boolean,
     positionProvider: () -> Long,
     durationProvider: () -> Long,
@@ -603,6 +700,8 @@ fun PlayerTransportBar(
         if (showWaveform) {
             SoundCloudWaveformSeekBar(
                 songId = songId,
+                realWaveformBars = realWaveformBars,
+                preferRealWaveformStyle = preferRealWaveformStyle,
                 progressProvider = {
                     when {
                         isScrubbing -> scrubFraction

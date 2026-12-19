@@ -192,6 +192,7 @@ fun YouTubeSearchTab(
     onClearCache: () -> Unit = {},
     onClearOfflineDownloads: () -> Unit = {},
     onClearRecentSongs: () -> Unit = {},
+    onOpenGlobalHistory: () -> Unit = {},
     favoriteSongs: List<Song> = emptyList(),
     playlists: List<Playlist> = emptyList(),
     onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
@@ -996,9 +997,9 @@ fun YouTubeSearchTab(
                 subtitle = "Busca música, artistas o pega enlaces",
                 actions = {
                     SpatialGlassIconButton(
-                        onClick = { showHistoryDialog = true },
+                        onClick = onOpenGlobalHistory,
                         icon = Icons.Rounded.History,
-                        contentDescription = "Historial de YouTube",
+                        contentDescription = "Historial global",
                         size = 40.dp,
                         iconSize = 19.dp
                     )

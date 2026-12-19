@@ -83,11 +83,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -1326,6 +1328,110 @@ fun SpatialDropdownItem(
     )
 }
 
+val YouTubeBrandIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "YouTubeBrandIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.White),
+            pathFillType = PathFillType.EvenOdd
+        ) {
+            // Contorno redondeado oficial de YouTube
+            moveTo(21.58f, 7.19f)
+            curveTo(21.35f, 6.32f, 20.68f, 5.65f, 19.81f, 5.42f)
+            curveTo(18.25f, 5.0f, 12.0f, 5.0f, 12.0f, 5.0f)
+            curveTo(12.0f, 5.0f, 5.75f, 5.0f, 4.19f, 5.42f)
+            curveTo(3.32f, 5.65f, 2.65f, 6.32f, 2.42f, 7.19f)
+            curveTo(2.0f, 8.75f, 2.0f, 12.0f, 2.0f, 12.0f)
+            curveTo(2.0f, 12.0f, 2.0f, 15.25f, 2.42f, 16.81f)
+            curveTo(2.65f, 17.68f, 3.32f, 18.35f, 4.19f, 18.58f)
+            curveTo(5.75f, 19.0f, 12.0f, 19.0f, 12.0f, 19.0f)
+            curveTo(12.0f, 19.0f, 18.25f, 19.0f, 19.81f, 18.58f)
+            curveTo(20.68f, 18.35f, 21.35f, 17.68f, 21.58f, 16.81f)
+            curveTo(22.0f, 15.25f, 22.0f, 12.0f, 22.0f, 12.0f)
+            curveTo(22.0f, 12.0f, 22.0f, 8.75f, 21.58f, 7.19f)
+            close()
+            // Recorte del triángulo de reproducción central
+            moveTo(10.0f, 15.0f)
+            lineTo(15.2f, 12.0f)
+            lineTo(10.0f, 9.0f)
+            close()
+        }
+    }.build()
+}
+
+val SoundCloudBrandIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SoundCloudBrandIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.White)) {
+            // Nube derecha característica de SoundCloud
+            moveTo(11.6f, 17.2f)
+            lineTo(18.8f, 17.2f)
+            curveTo(20.85f, 17.2f, 22.5f, 15.55f, 22.5f, 13.5f)
+            curveTo(22.5f, 11.65f, 21.12f, 10.12f, 19.32f, 9.86f)
+            curveTo(18.82f, 7.32f, 16.58f, 5.4f, 13.9f, 5.4f)
+            curveTo(13.02f, 5.4f, 12.18f, 5.61f, 11.44f, 5.99f)
+            curveTo(11.12f, 6.15f, 10.92f, 6.48f, 10.92f, 6.84f)
+            lineTo(10.92f, 16.52f)
+            curveTo(10.92f, 16.9f, 11.22f, 17.2f, 11.6f, 17.2f)
+            close()
+            // Barra 4 (más cercana a la nube)
+            moveTo(8.55f, 7.9f)
+            lineTo(9.35f, 7.9f)
+            curveTo(9.65f, 7.9f, 9.9f, 8.15f, 9.9f, 8.45f)
+            lineTo(9.9f, 16.65f)
+            curveTo(9.9f, 16.95f, 9.65f, 17.2f, 9.35f, 17.2f)
+            lineTo(8.55f, 17.2f)
+            curveTo(8.25f, 17.2f, 8.0f, 16.95f, 8.0f, 16.65f)
+            lineTo(8.0f, 8.45f)
+            curveTo(8.0f, 8.15f, 8.25f, 7.9f, 8.55f, 7.9f)
+            close()
+            // Barra 3
+            moveTo(5.95f, 9.9f)
+            lineTo(6.75f, 9.9f)
+            curveTo(7.05f, 9.9f, 7.3f, 10.15f, 7.3f, 10.45f)
+            lineTo(7.3f, 16.65f)
+            curveTo(7.3f, 16.95f, 7.05f, 17.2f, 6.75f, 17.2f)
+            lineTo(5.95f, 17.2f)
+            curveTo(5.65f, 17.2f, 5.4f, 16.95f, 5.4f, 16.65f)
+            lineTo(5.4f, 10.45f)
+            curveTo(5.4f, 10.15f, 5.65f, 9.9f, 5.95f, 9.9f)
+            close()
+            // Barra 2
+            moveTo(3.45f, 11.4f)
+            lineTo(4.15f, 11.4f)
+            curveTo(4.45f, 11.4f, 4.7f, 11.65f, 4.7f, 11.95f)
+            lineTo(4.7f, 16.65f)
+            curveTo(4.7f, 16.95f, 4.45f, 17.2f, 4.15f, 17.2f)
+            lineTo(3.45f, 17.2f)
+            curveTo(3.15f, 17.2f, 2.9f, 16.95f, 2.9f, 16.65f)
+            lineTo(2.9f, 11.95f)
+            curveTo(2.9f, 11.65f, 3.15f, 11.4f, 3.45f, 11.4f)
+            close()
+            // Barra 1 (izquierda)
+            moveTo(1.55f, 13.0f)
+            lineTo(2.15f, 13.0f)
+            curveTo(2.4f, 13.0f, 2.6f, 13.2f, 2.6f, 13.45f)
+            lineTo(2.6f, 16.65f)
+            curveTo(2.6f, 16.95f, 2.38f, 17.2f, 2.08f, 17.2f)
+            lineTo(1.55f, 17.2f)
+            curveTo(1.25f, 17.2f, 1.0f, 16.95f, 1.0f, 16.65f)
+            lineTo(1.0f, 13.55f)
+            curveTo(1.0f, 13.25f, 1.25f, 13.0f, 1.55f, 13.0f)
+            close()
+        }
+    }.build()
+}
+
 data class SpatialNavItem(
     val index: Int,
     val label: String,
@@ -1333,7 +1439,7 @@ data class SpatialNavItem(
 )
 
 /**
- * Cápsula flotante inferior de navegación (adaptación móvil de la barra lateral flotante de Original 1X).
+ * Cápsula flotante inferior de navegación minimalista (solo íconos).
  */
 @Composable
 fun SpatialBottomNavDock(
@@ -1346,7 +1452,7 @@ fun SpatialBottomNavDock(
     SpatialGlassSurface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 22.dp),
         shape = CircleShape,
         containerColor = style.dockSurfaceColor,
         elevationShadow = 20.dp
@@ -1355,13 +1461,13 @@ fun SpatialBottomNavDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEach { item ->
                 val isSelected = item.index == selectedIndex
                 val fgColor by animateColorAsState(
-                    targetValue = if (isSelected) SpatialFrostWhite else Color(0xCCF8FAFC),
+                    targetValue = if (isSelected) SpatialFrostWhite else Color(0xB8F8FAFC),
                     animationSpec = tween(220),
                     label = "navFg"
                 )
@@ -1371,7 +1477,7 @@ fun SpatialBottomNavDock(
                     label = "navBg"
                 )
 
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(CircleShape)
@@ -1390,25 +1496,14 @@ fun SpatialBottomNavDock(
                             }
                         )
                         .clickable { onSelect(item.index) }
-                        .padding(vertical = 7.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = item.icon,
                         contentDescription = item.label,
                         tint = fgColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = fgColor,
-                        letterSpacing = 0.2.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }

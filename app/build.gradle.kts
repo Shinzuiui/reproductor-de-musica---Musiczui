@@ -97,7 +97,8 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     "playStoreImplementation"("com.google.android.gms:play-services-ads:23.0.0")
 
-    // --- SOLO PARA VERSIÓN GITHUB (Extractor de YouTube) ---
+    // --- SOLO PARA VERSIÓN GITHUB (Extractor de YouTube + HLS SoundCloud) ---
     "githubImplementation"("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    "githubImplementation"("androidx.media3:media3-exoplayer-hls:1.2.1")
 
 }

@@ -13,6 +13,19 @@ data class Song(
     val sourceUrl: String? = null
 )
 
+enum class MusicSource(val label: String) {
+    LOCAL("Local"),
+    YOUTUBE("YouTube"),
+    SOUNDCLOUD("SoundCloud")
+}
+
+@Immutable
+data class GlobalHistoryEntry(
+    val song: Song,
+    val source: MusicSource,
+    val playedAtMs: Long
+)
+
 enum class SortOrder(val label: String) {
     TITLE_ASC("🔤 A-Z"),
     TITLE_DESC("🔤 Z-A"),

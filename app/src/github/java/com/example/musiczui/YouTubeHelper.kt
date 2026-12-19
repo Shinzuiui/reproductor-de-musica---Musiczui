@@ -305,6 +305,9 @@ object YouTubeHelper {
 
     @Throws(IOException::class)
     fun extractAudioStreamUrlSync(youtubeUrl: String): String {
+        if (NetworkClient.isSoundCloudUrl(youtubeUrl)) {
+            return SoundCloudClient.resolveAudioStreamUrlSync(youtubeUrl)
+        }
         try {
             ensureInit()
             val service = ServiceList.YouTube
@@ -326,6 +329,9 @@ object YouTubeHelper {
         youtubeUrl: String,
         fetchRelated: Boolean = true
     ): Result<Pair<Song, List<YouTubeSearchResult>>> {
+        if (NetworkClient.isSoundCloudUrl(youtubeUrl)) {
+            return SoundCloudClient.extractSongFromUrl(youtubeUrl, fetchRelated = fetchRelated)
+        }
         return withContext(Dispatchers.IO) {
             try {
                 withTimeout(22_000L) {

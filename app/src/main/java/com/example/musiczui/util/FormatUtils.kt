@@ -4,7 +4,9 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import com.example.musiczui.YouTubeHelper
+import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
 
@@ -49,6 +51,10 @@ fun Song.toMediaItem(): MediaItem {
         .setMediaUri(uri)
         .build()
 
+    val isSoundCloud = NetworkClient.isSoundCloudUrl(sourceUrl) ||
+        NetworkClient.isSoundCloudUrl(uri.toString())
+    val isSoundCloudHls = isSoundCloud && !uri.toString().contains(".mp3", ignoreCase = true)
+
     val builder = MediaItem.Builder()
         .setMediaId(id.toString())
         .setUri(uri)
@@ -56,7 +62,9 @@ fun Song.toMediaItem(): MediaItem {
         .setRequestMetadata(requestMetadata)
         .setMediaMetadata(metadata)
 
-    if (cacheKey != null) {
+    if (isSoundCloudHls) {
+        builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+    } else if (cacheKey != null) {
         builder.setCustomCacheKey(cacheKey)
     }
 

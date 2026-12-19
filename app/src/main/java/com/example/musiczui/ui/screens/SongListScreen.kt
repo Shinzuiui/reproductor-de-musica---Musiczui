@@ -111,6 +111,7 @@ fun SongListScreen(
     playlists: List<Playlist> = emptyList(),
     selectedThemeMode: SpatialThemeMode = SpatialThemeMode.DYNAMIC_ARTWORK,
     onSelectThemeMode: (SpatialThemeMode) -> Unit = {},
+    onOpenGlobalHistory: () -> Unit = {},
     onNavigateToLocal: () -> Unit = {},
     bottomContentPadding: Dp = 156.dp,
     onSongSelected: (Song, List<Song>) -> Unit,
@@ -210,6 +211,13 @@ fun SongListScreen(
                 "${sourceSongs.size} canciones disponibles"
             },
             actions = {
+                SpatialGlassIconButton(
+                    onClick = onOpenGlobalHistory,
+                    icon = Icons.Rounded.History,
+                    contentDescription = "Historial global",
+                    size = 40.dp,
+                    iconSize = 19.dp
+                )
                 if (filteredSongs.isNotEmpty()) {
                     SpatialGlassIconButton(
                         onClick = { onShufflePlayAll(filteredSongs) },

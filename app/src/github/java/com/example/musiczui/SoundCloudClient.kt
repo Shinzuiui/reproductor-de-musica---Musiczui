@@ -1,0 +1,1176 @@
+package com.example.musiczui
+
+import android.net.Uri
+import com.example.musiczui.data.NetworkClient
+import com.example.musiczui.model.Song
+import com.example.musiczui.model.YouTubeAlbumResult
+import com.example.musiczui.model.YouTubeArtistDetails
+import com.example.musiczui.model.YouTubeArtistResult
+import com.example.musiczui.model.YouTubeBrowseEndpoint
+import com.example.musiczui.model.YouTubeHomeFeed
+import com.example.musiczui.model.YouTubePlaylistResult
+import com.example.musiczui.model.YouTubeSearchResponse
+import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.util.WAVEFORM_BAR_COUNT
+import com.example.musiczui.util.cleanArtistDisplayName
+import com.example.musiczui.util.formatDurationSec
+import com.example.musiczui.util.shapeWaveformPeaks
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.sqrt
+
+/**
+ * Cliente ligero de SoundCloud (api-v2.soundcloud.com) sobre OkHttp + org.json.
+ * Extrae client_id público automáticamente, filtra pistas Go+/DRM no reproducibles,
+ * resuelve streams HLS 160 kbps AAC / progresivos, discografías, sets, recomendaciones
+ * y formas de onda reales (waveform_url).
+ */
+object SoundCloudClient {
+    private const val API_BASE = "https://api-v2.soundcloud.com"
+    private const val WEB_HOME = "https://soundcloud.com"
+    private const val USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private val JS_BUNDLE_REGEX = Regex("""https://a-v2\.sndcdn\.com/assets/[^"]+\.js""")
+    private val CLIENT_ID_REGEX_1 = Regex("""client_id:"([a-zA-Z0-9]{20,40})"""")
+    private val CLIENT_ID_REGEX_2 = Regex("""client_id=([a-zA-Z0-9]{20,40})""")
+
+    private val clientIdLock = Any()
+    @Volatile
+    private var cachedClientId: String? = null
+
+    private data class CachedStream(val url: String, val expiresAtMs: Long)
+
+    private val trackIdByUrl = ConcurrentHashMap<String, Long>()
+    private val userIdByUrl = ConcurrentHashMap<String, Long>()
+    private val waveformUrlByKey = ConcurrentHashMap<String, String>()
+    private val waveformPeaksByKey = ConcurrentHashMap<String, FloatArray>()
+    private val streamCacheByKey = ConcurrentHashMap<String, CachedStream>()
+
+    private fun httpGetText(url: String): Pair<Int, String> {
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Origin", WEB_HOME)
+            .header("Referer", "$WEB_HOME/")
+            .build()
+        NetworkClient.sharedHttpClient.newCall(req).execute().use { resp ->
+            return resp.code to (resp.body?.string() ?: "")
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun getClientId(forceRefresh: Boolean = false): String {
+        if (!forceRefresh) {
+            cachedClientId?.let { return it }
+        }
+        synchronized(clientIdLock) {
+            if (!forceRefresh) {
+                cachedClientId?.let { return it }
+            }
+            val (code, html) = httpGetText(WEB_HOME)
+            if (code !in 200..299 || html.isBlank()) {
+                throw IOException("No se pudo conectar con SoundCloud (HTTP $code)")
+            }
+            val bundles = JS_BUNDLE_REGEX.findAll(html).map { it.value }.toList()
+            for (bundleUrl in bundles.takeLast(12).asReversed()) {
+                val (bCode, js) = runCatching { httpGetText(bundleUrl) }.getOrNull() ?: continue
+                if (bCode !in 200..299 || js.isBlank()) continue
+                val match = CLIENT_ID_REGEX_1.find(js) ?: CLIENT_ID_REGEX_2.find(js)
+                val found = match?.groupValues?.getOrNull(1)
+                if (!found.isNullOrBlank()) {
+                    cachedClientId = found
+                    return found
+                }
+            }
+            throw IOException("No se pudo obtener el identificador de SoundCloud")
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun apiGetJson(urlOrPath: String, params: Map<String, String> = emptyMap()): JSONObject {
+        fun executeWithClientId(cid: String): Pair<Int, String> {
+            val base = if (urlOrPath.startsWith("http")) urlOrPath else "$API_BASE$urlOrPath"
+            val builder = base.toHttpUrlOrNull()?.newBuilder()
+                ?: throw IOException("URL de SoundCloud inválida: $base")
+            params.forEach { (k, v) -> builder.setQueryParameter(k, v) }
+            builder.setQueryParameter("client_id", cid)
+            return httpGetText(builder.build().toString())
+        }
+
+        var cid = getClientId(forceRefresh = false)
+        var (code, body) = executeWithClientId(cid)
+        if (code == 401 || code == 403) {
+            cid = getClientId(forceRefresh = true)
+            val retry = executeWithClientId(cid)
+            code = retry.first
+            body = retry.second
+        }
+        if (code !in 200..299) {
+            throw IOException("SoundCloud HTTP $code")
+        }
+        if (body.isBlank()) {
+            throw IOException("Respuesta vacía de SoundCloud")
+        }
+        return JSONObject(body)
+    }
+
+    @Throws(IOException::class)
+    private fun apiGetJsonArray(urlOrPath: String, params: Map<String, String> = emptyMap()): JSONArray {
+        fun executeWithClientId(cid: String): Pair<Int, String> {
+            val base = if (urlOrPath.startsWith("http")) urlOrPath else "$API_BASE$urlOrPath"
+            val builder = base.toHttpUrlOrNull()?.newBuilder()
+                ?: throw IOException("URL de SoundCloud inválida: $base")
+            params.forEach { (k, v) -> builder.setQueryParameter(k, v) }
+            builder.setQueryParameter("client_id", cid)
+            return httpGetText(builder.build().toString())
+        }
+
+        var cid = getClientId(forceRefresh = false)
+        var (code, body) = executeWithClientId(cid)
+        if (code == 401 || code == 403) {
+            cid = getClientId(forceRefresh = true)
+            val retry = executeWithClientId(cid)
+            code = retry.first
+            body = retry.second
+        }
+        if (code !in 200..299 || body.isBlank()) {
+            throw IOException("SoundCloud HTTP $code")
+        }
+        return JSONArray(body)
+    }
+
+    private fun upgradeArtworkUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return raw
+            .replace("-large.", "-t500x500.")
+            .replace("-t50x50.", "-t500x500.")
+            .replace("-badge.", "-t500x500.")
+            .replace("-small.", "-t500x500.")
+    }
+
+    private fun pickBestTranscoding(track: JSONObject): JSONObject? {
+        val policy = track.optString("policy", "ALLOW").uppercase()
+        if (policy == "BLOCK" || policy == "SNIP") return null
+
+        val transcodings = track.optJSONObject("media")?.optJSONArray("transcodings") ?: return null
+        var bestHlsAac: JSONObject? = null
+        var bestHlsMp3: JSONObject? = null
+        var bestProgressive: JSONObject? = null
+
+        for (i in 0 until transcodings.length()) {
+            val tr = transcodings.optJSONObject(i) ?: continue
+            if (tr.optBoolean("snipped", false)) continue
+            val fmt = tr.optJSONObject("format") ?: continue
+            val proto = fmt.optString("protocol", "").lowercase()
+            val mime = fmt.optString("mime_type", "").lowercase()
+            val url = tr.optString("url", "")
+            if (url.isBlank()) continue
+
+            when (proto) {
+                "hls" -> {
+                    if (mime.contains("mp4") || mime.contains("mp4a") || mime.contains("aac")) {
+                        if (bestHlsAac == null) bestHlsAac = tr
+                    } else if (bestHlsMp3 == null) {
+                        bestHlsMp3 = tr
+                    }
+                }
+                "progressive" -> {
+                    if (bestProgressive == null) bestProgressive = tr
+                }
+            }
+        }
+
+        // Priorizar HLS AAC 160k (máxima calidad), luego HLS MP3 y por último progresivo
+        return bestHlsAac ?: bestHlsMp3 ?: bestProgressive
+    }
+
+    private fun isTrackPlayable(track: JSONObject): Boolean = pickBestTranscoding(track) != null
+
+    private fun rememberTrackMetadata(track: JSONObject) {
+        val id = track.optLong("id", 0L)
+        val permalink = track.optString("permalink_url", "").takeIf { it.isNotBlank() }
+        if (id > 0L && permalink != null) {
+            trackIdByUrl[permalink] = id
+            val key = NetworkClient.buildCacheKey(permalink)
+            val wfUrl = track.optString("waveform_url", "").takeIf { it.isNotBlank() }
+            if (key != null && wfUrl != null) {
+                waveformUrlByKey[key] = wfUrl
+            }
+        }
+        val user = track.optJSONObject("user")
+        val uid = user?.optLong("id", 0L) ?: 0L
+        val uPermalink = user?.optString("permalink_url", "")?.takeIf { it.isNotBlank() }
+        if (uid > 0L && uPermalink != null) {
+            userIdByUrl[uPermalink] = uid
+        }
+    }
+
+    private fun parseTrackToSearchResult(
+        track: JSONObject,
+        fallbackArtist: String = "SoundCloud",
+        requirePlayable: Boolean = true
+    ): YouTubeSearchResult? {
+        if (requirePlayable && !isTrackPlayable(track)) return null
+        val title = track.optString("title", "").trim().ifBlank { return null }
+        val permalink = track.optString("permalink_url", "").trim().ifBlank { return null }
+        rememberTrackMetadata(track)
+
+        val user = track.optJSONObject("user")
+        val rawArtist = user?.optString("username", "")?.trim().orEmpty()
+        val uploader = cleanArtistDisplayName(rawArtist).ifBlank { fallbackArtist }
+
+        val rawArt = track.optString("artwork_url", "").takeIf { it.isNotBlank() }
+            ?: user?.optString("avatar_url", "")?.takeIf { it.isNotBlank() }
+        val durationSec = (track.optLong("duration", 0L) / 1000L).coerceAtLeast(0L)
+
+        return YouTubeSearchResult(
+            title = title,
+            uploader = uploader,
+            url = permalink,
+            thumbnailUrl = upgradeArtworkUrl(rawArt),
+            durationText = formatDurationSec(durationSec)
+        )
+    }
+
+    private fun parseUserToArtistResult(user: JSONObject): YouTubeArtistResult? {
+        val uid = user.optLong("id", 0L)
+        val name = user.optString("username", "").trim().ifBlank { return null }
+        val permalink = user.optString("permalink_url", "").trim().ifBlank { return null }
+        if (uid > 0L) {
+            userIdByUrl[permalink] = uid
+        }
+        val avatar = upgradeArtworkUrl(user.optString("avatar_url", "").takeIf { it.isNotBlank() })
+        return YouTubeArtistResult(
+            name = cleanArtistDisplayName(name).ifBlank { name },
+            url = permalink,
+            thumbnailUrl = avatar
+        )
+    }
+
+    private fun parsePlaylistToAlbumResult(
+        playlist: JSONObject,
+        fallbackArtist: String = "SoundCloud"
+    ): YouTubeAlbumResult? {
+        val title = playlist.optString("title", "").trim().ifBlank { return null }
+        val permalink = playlist.optString("permalink_url", "").trim().ifBlank { return null }
+        val user = playlist.optJSONObject("user")
+        val artist = cleanArtistDisplayName(user?.optString("username", "")).ifBlank { fallbackArtist }
+        val trackCount = playlist.optInt("track_count", 0)
+        val isAlbum = playlist.optBoolean("is_album", false)
+        val setType = playlist.optString("set_type", "").lowercase()
+        val kindLabel = when {
+            setType == "ep" -> "EP"
+            isAlbum || setType == "album" -> "Álbum"
+            else -> "Playlist"
+        }
+        val meta = if (trackCount > 0) "$kindLabel • $trackCount canciones" else kindLabel
+
+        val firstTrackArt = playlist.optJSONArray("tracks")
+            ?.optJSONObject(0)
+            ?.optString("artwork_url", "")
+            ?.takeIf { it.isNotBlank() }
+        val rawArt = playlist.optString("artwork_url", "").takeIf { it.isNotBlank() }
+            ?: firstTrackArt
+            ?: user?.optString("avatar_url", "")?.takeIf { it.isNotBlank() }
+
+        return YouTubeAlbumResult(
+            title = title,
+            artist = artist,
+            url = permalink,
+            thumbnailUrl = upgradeArtworkUrl(rawArt),
+            trackCountText = meta
+        )
+    }
+
+    @Throws(IOException::class)
+    private fun resolveTrackObjectByUrl(trackUrl: String): JSONObject {
+        val knownId = trackIdByUrl[trackUrl]
+        val obj = if (knownId != null && knownId > 0L) {
+            apiGetJson("/tracks/$knownId")
+        } else {
+            apiGetJson("/resolve", mapOf("url" to trackUrl))
+        }
+        rememberTrackMetadata(obj)
+        return obj
+    }
+
+    @Throws(IOException::class)
+    private fun resolveUserId(artistName: String, artistUrl: String?): Pair<Long, String>? {
+        if (!artistUrl.isNullOrBlank()) {
+            userIdByUrl[artistUrl]?.let { return it to artistName }
+            runCatching {
+                val resolved = apiGetJson("/resolve", mapOf("url" to artistUrl))
+                val uid = resolved.optLong("id", 0L)
+                if (uid > 0L) {
+                    val uname = resolved.optString("username", artistName).ifBlank { artistName }
+                    userIdByUrl[artistUrl] = uid
+                    return uid to uname
+                }
+            }
+        }
+        val searchObj = apiGetJson("/search/users", mapOf("q" to artistName, "limit" to "5"))
+        val coll = searchObj.optJSONArray("collection") ?: return null
+        for (i in 0 until coll.length()) {
+            val u = coll.optJSONObject(i) ?: continue
+            val uid = u.optLong("id", 0L)
+            if (uid > 0L) {
+                val uname = u.optString("username", artistName).ifBlank { artistName }
+                u.optString("permalink_url", "").takeIf { it.isNotBlank() }?.let {
+                    userIdByUrl[it] = uid
+                }
+                return uid to uname
+            }
+        }
+        return null
+    }
+
+    @Throws(IOException::class)
+    private fun resolveTranscodingUrl(track: JSONObject): String {
+        val policy = track.optString("policy", "ALLOW").uppercase()
+        if (policy == "SNIP") {
+            throw IOException("Solo para SoundCloud Go+ (preview de 30 s)")
+        }
+        if (policy == "BLOCK") {
+            throw IOException("No disponible en tu región")
+        }
+        val best = pickBestTranscoding(track)
+            ?: throw IOException("Audio protegido por DRM o solo SoundCloud Go+")
+        val trUrl = best.optString("url", "")
+        val auth = track.optString("track_authorization", "")
+        val params = if (auth.isNotBlank()) mapOf("track_authorization" to auth) else emptyMap()
+        val resp = apiGetJson(trUrl, params)
+        val mediaUrl = resp.optString("url", "")
+        if (mediaUrl.isBlank()) {
+            throw IOException("No se encontró stream de audio en SoundCloud")
+        }
+        return mediaUrl
+    }
+
+    @Throws(IOException::class)
+    fun resolveAudioStreamUrlSync(trackUrl: String): String {
+        val key = NetworkClient.buildCacheKey(trackUrl)
+        val now = System.currentTimeMillis()
+        if (key != null) {
+            val cached = streamCacheByKey[key]
+            if (cached != null && cached.expiresAtMs > now + 60_000L) {
+                return cached.url
+            }
+        }
+        val trackObj = resolveTrackObjectByUrl(trackUrl)
+        val mediaUrl = resolveTranscodingUrl(trackObj)
+        if (key != null) {
+            streamCacheByKey[key] = CachedStream(mediaUrl, now + 10L * 60L * 1000L)
+        }
+        return mediaUrl
+    }
+
+    fun invalidateCachedStream(cacheKey: String?) {
+        if (!cacheKey.isNullOrBlank()) {
+            streamCacheByKey.remove(cacheKey)
+        }
+    }
+
+    fun getCachedWaveformInMemory(
+        sourceUrl: String?,
+        barCount: Int = WAVEFORM_BAR_COUNT
+    ): FloatArray? {
+        if (!NetworkClient.isSoundCloudUrl(sourceUrl) || sourceUrl.isNullOrBlank()) return null
+        val key = NetworkClient.buildCacheKey(sourceUrl) ?: return null
+        return waveformPeaksByKey[key]?.takeIf { it.size == barCount }
+    }
+
+    suspend fun getOrFetchWaveformPeaks(
+        sourceUrl: String?,
+        barCount: Int = WAVEFORM_BAR_COUNT
+    ): FloatArray? = withContext(Dispatchers.IO) {
+        if (!NetworkClient.isSoundCloudUrl(sourceUrl) || sourceUrl.isNullOrBlank()) return@withContext null
+        val key = NetworkClient.buildCacheKey(sourceUrl) ?: return@withContext null
+        waveformPeaksByKey[key]?.takeIf { it.size == barCount }?.let { return@withContext it }
+
+        try {
+            withTimeout(8_000L) {
+                var wfUrl = waveformUrlByKey[key]
+                if (wfUrl.isNullOrBlank()) {
+                    val trackObj = runCatching { resolveTrackObjectByUrl(sourceUrl) }.getOrNull()
+                    wfUrl = trackObj?.optString("waveform_url", "")?.takeIf { it.isNotBlank() }
+                }
+                if (wfUrl.isNullOrBlank()) return@withTimeout null
+
+                val (code, body) = httpGetText(wfUrl)
+                if (code !in 200..299 || body.isBlank()) return@withTimeout null
+                val wfObj = JSONObject(body)
+                val samples = wfObj.optJSONArray("samples") ?: return@withTimeout null
+                val total = samples.length()
+                if (total < 16) return@withTimeout null
+
+                val rawBuckets = FloatArray(barCount)
+                for (b in 0 until barCount) {
+                    val start = (b * total) / barCount
+                    val end = (((b + 1) * total) / barCount).coerceAtLeast(start + 1).coerceAtMost(total)
+                    var peak = 0f
+                    var sumSq = 0.0
+                    val count = end - start
+                    for (idx in start until end) {
+                        val v = samples.optDouble(idx, 0.0).toFloat().coerceAtLeast(0f)
+                        if (v > peak) peak = v
+                        sumSq += (v * v).toDouble()
+                    }
+                    val rms = sqrt(sumSq / count.coerceAtLeast(1)).toFloat()
+                    // Prioriza el pico real para que los drops y golpes resalten con claridad
+                    rawBuckets[b] = peak * 0.88f + rms * 0.12f
+                }
+
+                val normalized = shapeWaveformPeaks(rawBuckets)
+                waveformPeaksByKey[key] = normalized
+                normalized
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    suspend fun extractSongFromUrl(
+        trackUrl: String,
+        fetchRelated: Boolean = true
+    ): Result<Pair<Song, List<YouTubeSearchResult>>> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(22_000L) {
+                val trackObj = resolveTrackObjectByUrl(trackUrl)
+                val mediaUrl = resolveTranscodingUrl(trackObj)
+                val permalink = trackObj.optString("permalink_url", trackUrl).ifBlank { trackUrl }
+                val key = NetworkClient.buildCacheKey(permalink)
+                if (key != null) {
+                    streamCacheByKey[key] = CachedStream(mediaUrl, System.currentTimeMillis() + 10L * 60L * 1000L)
+                }
+
+                val title = trackObj.optString("title", "Audio de SoundCloud").ifBlank { "Audio de SoundCloud" }
+                val user = trackObj.optJSONObject("user")
+                val artist = cleanArtistDisplayName(user?.optString("username", "")).ifBlank { "SoundCloud" }
+                val art = upgradeArtworkUrl(
+                    trackObj.optString("artwork_url", "").takeIf { it.isNotBlank() }
+                        ?: user?.optString("avatar_url", "")?.takeIf { it.isNotBlank() }
+                )
+
+                val song = Song(
+                    id = NetworkClient.buildStableOnlineSongId(permalink),
+                    title = title,
+                    artist = artist,
+                    uri = Uri.parse(mediaUrl),
+                    albumArtUri = art?.let { Uri.parse(it) },
+                    sourceUrl = permalink
+                )
+
+                val trackId = trackObj.optLong("id", 0L)
+                val related = if (fetchRelated && trackId > 0L) {
+                    withTimeoutOrNull(7_000L) {
+                        runCatching {
+                            val relObj = apiGetJson("/tracks/$trackId/related", mapOf("limit" to "25"))
+                            val arr = relObj.optJSONArray("collection") ?: JSONArray()
+                            buildList {
+                                val seen = HashSet<String>()
+                                seen.add(permalink)
+                                for (i in 0 until arr.length()) {
+                                    val t = arr.optJSONObject(i) ?: continue
+                                    val parsed = parseTrackToSearchResult(t, requirePlayable = true) ?: continue
+                                    if (seen.add(parsed.url)) {
+                                        add(parsed)
+                                        if (size >= 20) break
+                                    }
+                                }
+                            }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                } else {
+                    emptyList()
+                }
+
+                Result.success(song to related)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun search(query: String): Result<YouTubeSearchResponse> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(22_000L) {
+                supervisorScope {
+                    val artistDeferred = async {
+                        runCatching {
+                            val obj = apiGetJson("/search/users", mapOf("q" to query, "limit" to "5"))
+                            val coll = obj.optJSONArray("collection") ?: return@runCatching null
+                            for (i in 0 until coll.length()) {
+                                val u = coll.optJSONObject(i) ?: continue
+                                parseUserToArtistResult(u)?.let { return@runCatching it }
+                            }
+                            null
+                        }.getOrNull()
+                    }
+
+                    val tracksDeferred = async {
+                        try {
+                            val obj = apiGetJson("/search/tracks", mapOf("q" to query, "limit" to "40"))
+                            val coll = obj.optJSONArray("collection") ?: JSONArray()
+                            val songs = mutableListOf<YouTubeSearchResult>()
+                            val seen = HashSet<String>()
+                            for (i in 0 until coll.length()) {
+                                val t = coll.optJSONObject(i) ?: continue
+                                val parsed = parseTrackToSearchResult(t, requirePlayable = true) ?: continue
+                                if (seen.add(parsed.url)) {
+                                    songs.add(parsed)
+                                    if (songs.size >= 25) break
+                                }
+                            }
+                            Result.success(songs)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            Result.failure(t)
+                        }
+                    }
+
+                    val artist = artistDeferred.await()
+                    val tracksRes = tracksDeferred.await()
+                    if (tracksRes.isFailure) {
+                        return@supervisorScope Result.failure(
+                            tracksRes.exceptionOrNull() ?: IOException("Error buscando en SoundCloud")
+                        )
+                    }
+
+                    Result.success(
+                        YouTubeSearchResponse(
+                            artist = artist,
+                            songs = tracksRes.getOrDefault(emptyList())
+                        )
+                    )
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun findArtistByName(artistName: String): YouTubeArtistResult? = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(12_000L) {
+            runCatching {
+                val obj = apiGetJson("/search/users", mapOf("q" to artistName, "limit" to "5"))
+                val coll = obj.optJSONArray("collection") ?: return@runCatching null
+                for (i in 0 until coll.length()) {
+                    val u = coll.optJSONObject(i) ?: continue
+                    parseUserToArtistResult(u)?.let { return@runCatching it }
+                }
+                null
+            }.getOrNull()
+        }
+    }
+
+    suspend fun getArtistDetails(artistName: String, artistUrl: String): Result<YouTubeArtistDetails> =
+        withContext(Dispatchers.IO) {
+            try {
+                withTimeout(25_000L) {
+                    val (uid, officialName) = resolveUserId(artistName, artistUrl)
+                        ?: return@withTimeout Result.failure(IOException("No se encontró el perfil en SoundCloud"))
+
+                    supervisorScope {
+                        val tracksDeferred = async {
+                            runCatching {
+                                val obj = apiGetJson("/users/$uid/tracks", mapOf("limit" to "20"))
+                                val coll = obj.optJSONArray("collection") ?: JSONArray()
+                                buildList {
+                                    val seen = HashSet<String>()
+                                    for (i in 0 until coll.length()) {
+                                        val t = coll.optJSONObject(i) ?: continue
+                                        val parsed = parseTrackToSearchResult(t, fallbackArtist = officialName, requirePlayable = true)
+                                            ?: continue
+                                        if (seen.add(parsed.url)) {
+                                            add(parsed)
+                                            if (size >= 8) break
+                                        }
+                                    }
+                                }
+                            }.getOrDefault(emptyList())
+                        }
+
+                        val playlistsDeferred = async {
+                            runCatching {
+                                val obj = apiGetJson("/users/$uid/playlists", mapOf("limit" to "20"))
+                                val coll = obj.optJSONArray("collection") ?: JSONArray()
+                                buildList {
+                                    val seen = HashSet<String>()
+                                    for (i in 0 until coll.length()) {
+                                        val pl = coll.optJSONObject(i) ?: continue
+                                        val parsed = parsePlaylistToAlbumResult(pl, fallbackArtist = officialName)
+                                            ?: continue
+                                        if (seen.add(parsed.url)) {
+                                            add(parsed)
+                                        }
+                                    }
+                                }
+                            }.getOrDefault(emptyList())
+                        }
+
+                        val songs = tracksDeferred.await()
+                        val albums = playlistsDeferred.await()
+                        Result.success(
+                            YouTubeArtistDetails(
+                                songs = songs,
+                                albums = albums,
+                                singles = emptyList(),
+                                songsEndpoint = YouTubeBrowseEndpoint(browseId = "sc_user_tracks:$uid"),
+                                albumsEndpoint = YouTubeBrowseEndpoint(browseId = "sc_user_playlists:$uid"),
+                                singlesEndpoint = null
+                            )
+                        )
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+
+    suspend fun getAllArtistSongs(
+        endpoint: YouTubeBrowseEndpoint,
+        fallbackArtist: String,
+        maxItems: Int = 200
+    ): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(28_000L) {
+                val uid = endpoint.browseId.removePrefix("sc_user_tracks:").toLongOrNull()
+                    ?: return@withTimeout Result.failure(IOException("Artista inválido"))
+
+                val collected = mutableListOf<YouTubeSearchResult>()
+                val seen = HashSet<String>()
+                var nextUrl: String? = "$API_BASE/users/$uid/tracks?limit=50"
+                var pages = 0
+
+                while (nextUrl != null && collected.size < maxItems && pages < 5) {
+                    val obj = apiGetJson(nextUrl)
+                    val coll = obj.optJSONArray("collection") ?: JSONArray()
+                    var added = 0
+                    for (i in 0 until coll.length()) {
+                        val t = coll.optJSONObject(i) ?: continue
+                        val parsed = parseTrackToSearchResult(t, fallbackArtist = fallbackArtist, requirePlayable = true)
+                            ?: continue
+                        if (seen.add(parsed.url)) {
+                            collected.add(parsed)
+                            added++
+                            if (collected.size >= maxItems) break
+                        }
+                    }
+                    if (added == 0) break
+                    nextUrl = obj.optString("next_href", "").takeIf { it.isNotBlank() }
+                    pages++
+                }
+                Result.success(collected)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun getAllArtistAlbums(
+        endpoint: YouTubeBrowseEndpoint?,
+        initialAlbums: List<YouTubeAlbumResult>,
+        fallbackArtist: String
+    ): Result<List<YouTubeAlbumResult>> = withContext(Dispatchers.IO) {
+        try {
+            val uid = endpoint?.browseId?.removePrefix("sc_user_playlists:")?.toLongOrNull()
+                ?: return@withContext Result.success(initialAlbums)
+
+            withTimeout(25_000L) {
+                val collected = mutableListOf<YouTubeAlbumResult>()
+                val seen = HashSet<String>()
+                var nextUrl: String? = "$API_BASE/users/$uid/playlists?limit=50"
+                var pages = 0
+
+                while (nextUrl != null && collected.size < 100 && pages < 4) {
+                    val obj = apiGetJson(nextUrl)
+                    val coll = obj.optJSONArray("collection") ?: JSONArray()
+                    var added = 0
+                    for (i in 0 until coll.length()) {
+                        val pl = coll.optJSONObject(i) ?: continue
+                        val parsed = parsePlaylistToAlbumResult(pl, fallbackArtist = fallbackArtist) ?: continue
+                        if (seen.add(parsed.url)) {
+                            collected.add(parsed)
+                            added++
+                        }
+                    }
+                    if (added == 0) break
+                    nextUrl = obj.optString("next_href", "").takeIf { it.isNotBlank() }
+                    pages++
+                }
+                Result.success(if (collected.isNotEmpty()) collected else initialAlbums)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private fun parsePlaylistObject(
+        obj: JSONObject,
+        fallbackArtist: String = "SoundCloud"
+    ): Result<YouTubePlaylistResult> {
+        val title = obj.optString("title", "Set de SoundCloud").ifBlank { "Set de SoundCloud" }
+        val user = obj.optJSONObject("user")
+        val uploader = cleanArtistDisplayName(user?.optString("username", "")).ifBlank { fallbackArtist }
+        val rawBanner = obj.optString("artwork_url", "").takeIf { it.isNotBlank() }
+            ?: user?.optString("avatar_url", "")?.takeIf { it.isNotBlank() }
+        val bannerUrl = upgradeArtworkUrl(rawBanner)
+
+        val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
+        val fullById = HashMap<Long, JSONObject>()
+        val orderedIds = mutableListOf<Long>()
+        val missingIds = mutableListOf<Long>()
+
+        for (i in 0 until tracksArr.length()) {
+            val t = tracksArr.optJSONObject(i) ?: continue
+            val id = t.optLong("id", 0L)
+            if (id <= 0L) continue
+            orderedIds.add(id)
+            if (t.has("title") && t.has("media")) {
+                fullById[id] = t
+            } else {
+                missingIds.add(id)
+            }
+        }
+
+        // SoundCloud devuelve solo stubs {id} tras las primeras 5 pistas: hidratar en lotes de 50
+        for (chunk in missingIds.chunked(50)) {
+            runCatching {
+                val hydrated = apiGetJsonArray(
+                    "/tracks",
+                    mapOf("ids" to chunk.joinToString(","))
+                )
+                for (i in 0 until hydrated.length()) {
+                    val t = hydrated.optJSONObject(i) ?: continue
+                    val id = t.optLong("id", 0L)
+                    if (id > 0L) fullById[id] = t
+                }
+            }
+        }
+
+        val parsedTracks = mutableListOf<YouTubeSearchResult>()
+        val seen = HashSet<String>()
+        for (id in orderedIds) {
+            val t = fullById[id] ?: continue
+            val parsed = parseTrackToSearchResult(t, fallbackArtist = uploader, requirePlayable = true)
+                ?: continue
+            if (seen.add(parsed.url)) {
+                parsedTracks.add(
+                    if (parsed.thumbnailUrl == null && bannerUrl != null) {
+                        parsed.copy(thumbnailUrl = bannerUrl)
+                    } else {
+                        parsed
+                    }
+                )
+            }
+        }
+
+        if (parsedTracks.isEmpty()) {
+            return Result.failure(IOException("Este set no tiene pistas gratuitas reproducibles"))
+        }
+
+        return Result.success(
+            YouTubePlaylistResult(
+                title = title,
+                uploader = uploader,
+                bannerUrl = bannerUrl ?: parsedTracks.firstOrNull()?.thumbnailUrl,
+                tracks = parsedTracks
+            )
+        )
+    }
+
+    private fun parseUserLikes(
+        userObj: JSONObject,
+        maxItems: Int = 500
+    ): Result<YouTubePlaylistResult> {
+        val uid = userObj.optLong("id", 0L)
+        if (uid <= 0L) {
+            return Result.failure(IOException("Perfil de SoundCloud inválido"))
+        }
+        val username = cleanArtistDisplayName(userObj.optString("username", ""))
+            .ifBlank { "SoundCloud" }
+        val avatarUrl = upgradeArtworkUrl(
+            userObj.optString("avatar_url", "").takeIf { it.isNotBlank() }
+        )
+
+        val collected = mutableListOf<YouTubeSearchResult>()
+        val seen = HashSet<String>()
+        var nextUrl: String? = "$API_BASE/users/$uid/track_likes?limit=50"
+        var pages = 0
+
+        while (nextUrl != null && collected.size < maxItems && pages < 10) {
+            val obj = apiGetJson(nextUrl)
+            val coll = obj.optJSONArray("collection") ?: JSONArray()
+            var added = 0
+            for (i in 0 until coll.length()) {
+                val item = coll.optJSONObject(i) ?: continue
+                val trackObj = item.optJSONObject("track") ?: item
+                val parsed = parseTrackToSearchResult(
+                    trackObj,
+                    fallbackArtist = username,
+                    requirePlayable = true
+                ) ?: continue
+                if (seen.add(parsed.url)) {
+                    collected.add(parsed)
+                    added++
+                    if (collected.size >= maxItems) break
+                }
+            }
+            if (added == 0 && coll.length() == 0) break
+            nextUrl = obj.optString("next_href", "").takeIf { it.isNotBlank() }
+            pages++
+        }
+
+        if (collected.isEmpty()) {
+            return Result.failure(IOException("No se encontraron Me gusta públicos reproducibles en SoundCloud"))
+        }
+
+        return Result.success(
+            YouTubePlaylistResult(
+                title = "Me gusta de $username",
+                uploader = username,
+                bannerUrl = collected.firstOrNull()?.thumbnailUrl ?: avatarUrl,
+                tracks = collected
+            )
+        )
+    }
+
+    suspend fun extractPlaylist(
+        playlistUrl: String,
+        fallbackArtist: String = "SoundCloud"
+    ): Result<YouTubePlaylistResult> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(30_000L) {
+                val obj = apiGetJson("/resolve", mapOf("url" to playlistUrl))
+                if (obj.optString("kind", "") != "playlist") {
+                    return@withTimeout Result.failure(IOException("El enlace no corresponde a un álbum o set"))
+                }
+                parsePlaylistObject(obj, fallbackArtist)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * Importa un set/álbum de SoundCloud (/sets/...) o los "Me gusta" públicos
+     * a partir de la URL de perfil (https://soundcloud.com/usuario) o /likes.
+     */
+    suspend fun extractPlaylistOrLikes(
+        url: String,
+        fallbackArtist: String = "SoundCloud"
+    ): Result<YouTubePlaylistResult> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(45_000L) {
+                val cleanBase = url.trim()
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .trimEnd('/')
+                    .replace(Regex("/likes$", RegexOption.IGNORE_CASE), "")
+                if (Regex("^https?://(?:m\\.)?soundcloud\\.com/you(?:/.*)?$", RegexOption.IGNORE_CASE).matches(cleanBase)) {
+                    return@withTimeout Result.failure(
+                        IOException("Usa el enlace real de tu perfil (soundcloud.com/tu-usuario), no /you/likes")
+                    )
+                }
+                val obj = apiGetJson("/resolve", mapOf("url" to cleanBase))
+                when (obj.optString("kind", "")) {
+                    "playlist" -> parsePlaylistObject(obj, fallbackArtist)
+                    "user" -> parseUserLikes(obj)
+                    else -> Result.failure(
+                        IOException("Pega un enlace de perfil, /likes o set (/sets/...) de SoundCloud")
+                    )
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun isPlaylistOrSetUrl(url: String): Boolean = withContext(Dispatchers.IO) {
+        if (!NetworkClient.isSoundCloudUrl(url)) return@withContext false
+        if (url.contains("/sets/", ignoreCase = true)) return@withContext true
+        if (url.contains("on.soundcloud.com", ignoreCase = true)) {
+            val resolved = withTimeoutOrNull(8_000L) {
+                runCatching { apiGetJson("/resolve", mapOf("url" to url)).optString("kind", "") }.getOrNull()
+            }
+            return@withContext resolved == "playlist"
+        }
+        false
+    }
+
+    private fun normalizeArtistText(raw: String): String =
+        cleanArtistDisplayName(raw)
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase()
+
+    private fun matchesExcludedArtist(text: String, excludedNorm: String): Boolean {
+        if (excludedNorm.length < 2) return false
+        val norm = normalizeArtistText(text)
+        if (norm.isBlank()) return false
+        if (norm == excludedNorm) return true
+        val regex = Regex("""(?:^|[^\p{L}\p{N}])${Regex.escape(excludedNorm)}(?:$|[^\p{L}\p{N}])""")
+        return regex.containsMatchIn(norm)
+    }
+
+    private fun primaryArtistKey(uploader: String): String =
+        normalizeArtistText(uploader)
+            .split(Regex("""\s*(?:,|&|\by\b|\band\b|\bfeat\.?\b|\bft\.?\b|\bx\b)\s*"""))
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
+            .ifBlank { normalizeArtistText(uploader) }
+
+    private fun appendWithVariety(
+        source: List<YouTubeSearchResult>,
+        target: MutableList<YouTubeSearchResult>,
+        seenKeys: MutableSet<String>,
+        artistCounts: MutableMap<String, Int>,
+        maxTotal: Int,
+        maxPerArtist: Int,
+        excludedArtistNorm: String? = null
+    ) {
+        for (song in source) {
+            if (target.size >= maxTotal) break
+            val key = NetworkClient.buildCacheKey(song.url) ?: song.url
+            if (key in seenKeys) continue
+            if (excludedArtistNorm != null &&
+                (matchesExcludedArtist(song.uploader, excludedArtistNorm) ||
+                    matchesExcludedArtist(song.title, excludedArtistNorm))
+            ) {
+                continue
+            }
+            val aKey = primaryArtistKey(song.uploader)
+            val count = artistCounts[aKey] ?: 0
+            if (count >= maxPerArtist) continue
+
+            if (seenKeys.add(key)) {
+                artistCounts[aKey] = count + 1
+                target.add(song)
+            }
+        }
+    }
+
+    suspend fun buildPersonalizedHomeFeed(
+        seedTrackUrls: List<String>,
+        discoveryArtistCandidates: List<String>,
+        recentlyExcludedUrls: Set<String>,
+        favoriteUrls: Set<String>
+    ): Result<YouTubeHomeFeed> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(28_000L) {
+                supervisorScope {
+                    val globalExcluded = HashSet<String>()
+                    (recentlyExcludedUrls + favoriteUrls + seedTrackUrls).forEach { u ->
+                        NetworkClient.buildCacheKey(u)?.let { globalExcluded.add(it) }
+                        globalExcluded.add(u)
+                    }
+
+                    // 1. Pistas relacionadas desde semillas
+                    val distinctSeeds = seedTrackUrls.distinct().take(3)
+                    val relatedDeferreds = distinctSeeds.map { seedUrl ->
+                        async {
+                            runCatching {
+                                val trackObj = resolveTrackObjectByUrl(seedUrl)
+                                val tid = trackObj.optLong("id", 0L)
+                                if (tid <= 0L) return@runCatching emptyList<YouTubeSearchResult>()
+                                val relObj = apiGetJson("/tracks/$tid/related", mapOf("limit" to "25"))
+                                val coll = relObj.optJSONArray("collection") ?: JSONArray()
+                                buildList {
+                                    for (i in 0 until coll.length()) {
+                                        val t = coll.optJSONObject(i) ?: continue
+                                        parseTrackToSearchResult(t, requirePlayable = true)?.let(::add)
+                                    }
+                                }
+                            }.getOrDefault(emptyList())
+                        }
+                    }
+
+                    // 2. Descubrimiento "Porque escuchaste a <artista>" sin incluir al artista semilla
+                    val discoveryDeferred = async {
+                        for (candidateName in discoveryArtistCandidates.take(3)) {
+                            val cleanCandidate = cleanArtistDisplayName(candidateName).trim()
+                            if (cleanCandidate.length < 2) continue
+                            val resolved = runCatching { resolveUserId(cleanCandidate, null) }.getOrNull() ?: continue
+                            val (uid, officialName) = resolved
+                            val excludedNorm = normalizeArtistText(officialName)
+
+                            val relArtists = runCatching {
+                                val relObj = apiGetJson("/users/$uid/relatedartists", mapOf("limit" to "12"))
+                                val coll = relObj.optJSONArray("collection") ?: JSONArray()
+                                buildList {
+                                    val seenU = HashSet<Long>()
+                                    seenU.add(uid)
+                                    for (i in 0 until coll.length()) {
+                                        val u = coll.optJSONObject(i) ?: continue
+                                        val relId = u.optLong("id", 0L)
+                                        if (relId <= 0L || !seenU.add(relId)) continue
+                                        val artistRes = parseUserToArtistResult(u) ?: continue
+                                        if (!matchesExcludedArtist(artistRes.name, excludedNorm)) {
+                                            add(relId to artistRes)
+                                        }
+                                    }
+                                }
+                            }.getOrDefault(emptyList())
+
+                            if (relArtists.isEmpty()) continue
+
+                            val sampled = relArtists.shuffled().take(6)
+                            val topTracksPerArtist = sampled.map { (relId, relArtist) ->
+                                async {
+                                    runCatching {
+                                        val obj = apiGetJson("/users/$relId/tracks", mapOf("limit" to "8"))
+                                        val coll = obj.optJSONArray("collection") ?: JSONArray()
+                                        buildList {
+                                            for (i in 0 until coll.length()) {
+                                                val t = coll.optJSONObject(i) ?: continue
+                                                val parsed = parseTrackToSearchResult(
+                                                    t,
+                                                    fallbackArtist = relArtist.name,
+                                                    requirePlayable = true
+                                                ) ?: continue
+                                                add(parsed)
+                                                if (size >= 3) break
+                                            }
+                                        }
+                                    }.getOrDefault(emptyList())
+                                }
+                            }.map { it.await() }
+
+                            val interleaved = mutableListOf<YouTubeSearchResult>()
+                            val maxLen = topTracksPerArtist.maxOfOrNull { it.size } ?: 0
+                            for (round in 0 until maxLen) {
+                                for (list in topTracksPerArtist) {
+                                    if (round < list.size) interleaved.add(list[round])
+                                }
+                            }
+
+                            val discoverySongs = mutableListOf<YouTubeSearchResult>()
+                            val discSeen = globalExcluded.toMutableSet()
+                            val discArtistCounts = mutableMapOf<String, Int>()
+                            appendWithVariety(
+                                source = interleaved,
+                                target = discoverySongs,
+                                seenKeys = discSeen,
+                                artistCounts = discArtistCounts,
+                                maxTotal = 12,
+                                maxPerArtist = 2,
+                                excludedArtistNorm = excludedNorm
+                            )
+
+                            if (discoverySongs.isNotEmpty() || relArtists.isNotEmpty()) {
+                                return@async Triple(
+                                    officialName,
+                                    discoverySongs,
+                                    relArtists.map { it.second }.take(8)
+                                )
+                            }
+                        }
+                        null
+                    }
+
+                    val relatedPools = relatedDeferreds.map { it.await() }
+                    val discovery = discoveryDeferred.await()
+
+                    val feedSeen = globalExcluded.toMutableSet()
+                    val becauseArtist = discovery?.first
+                    val becauseSongs = discovery?.second.orEmpty()
+                    val relatedArtists = discovery?.third.orEmpty()
+                    becauseSongs.forEach { s ->
+                        NetworkClient.buildCacheKey(s.url)?.let { feedSeen.add(it) }
+                        feedSeen.add(s.url)
+                    }
+
+                    val quickPicks = mutableListOf<YouTubeSearchResult>()
+                    val quickCounts = mutableMapOf<String, Int>()
+                    val primaryPool = relatedPools.firstOrNull().orEmpty()
+                    appendWithVariety(primaryPool, quickPicks, feedSeen, quickCounts, 12, 2)
+                    if (quickPicks.size < 8 && relatedPools.size > 1) {
+                        appendWithVariety(relatedPools[1], quickPicks, feedSeen, quickCounts, 12, 2)
+                    }
+
+                    val morePool = mutableListOf<YouTubeSearchResult>()
+                    val restPools = relatedPools.drop(1)
+                    val maxLen = restPools.maxOfOrNull { it.size } ?: 0
+                    for (i in 0 until maxLen) {
+                        for (list in restPools) {
+                            if (i < list.size) morePool.add(list[i])
+                        }
+                    }
+                    morePool.addAll(primaryPool)
+
+                    val moreForYou = mutableListOf<YouTubeSearchResult>()
+                    val moreCounts = mutableMapOf<String, Int>()
+                    appendWithVariety(morePool, moreForYou, feedSeen, moreCounts, 14, 2)
+
+                    if (quickPicks.isEmpty() && becauseSongs.isEmpty() && moreForYou.isEmpty()) {
+                        return@supervisorScope Result.failure(IOException("Sin recomendaciones disponibles en SoundCloud"))
+                    }
+
+                    Result.success(
+                        YouTubeHomeFeed(
+                            generatedAtMs = System.currentTimeMillis(),
+                            quickPicks = quickPicks,
+                            becauseArtistName = becauseArtist,
+                            becauseArtistSongs = becauseSongs,
+                            relatedArtists = relatedArtists,
+                            moreForYou = moreForYou
+                        )
+                    )
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+}

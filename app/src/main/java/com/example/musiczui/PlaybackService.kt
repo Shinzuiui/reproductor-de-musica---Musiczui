@@ -23,6 +23,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.model.AudioOutputRoute
+import com.example.musiczui.widget.MusicWidgetProvider
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -260,6 +261,42 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         private var activeServiceInstance: PlaybackService? = null
+
+        fun isCurrentlyPlaying(): Boolean =
+            activeServiceInstance?.activePlayerRef?.isPlaying == true
+
+        fun handleWidgetAction(action: String?): Boolean {
+            val svc = activeServiceInstance ?: return false
+            val player = svc.activePlayerRef ?: return false
+            svc.mainHandler.post {
+                when (action) {
+                    MusicWidgetProvider.ACTION_PREV -> {
+                        if (player.currentPosition > 3000L || !player.hasPreviousMediaItem()) {
+                            player.seekTo(0L)
+                        } else {
+                            player.seekToPreviousMediaItem()
+                        }
+                    }
+                    MusicWidgetProvider.ACTION_PLAY_PAUSE -> {
+                        if (player.isPlaying) {
+                            player.pause()
+                        } else {
+                            if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+                                player.prepare()
+                            }
+                            player.play()
+                        }
+                    }
+                    MusicWidgetProvider.ACTION_NEXT -> {
+                        if (player.hasNextMediaItem()) {
+                            player.seekToNextMediaItem()
+                            player.play()
+                        }
+                    }
+                }
+            }
+            return true
+        }
 
         fun setCrossfadeSeconds(seconds: Int) {
             val clamped = seconds.coerceIn(0, 8)
@@ -867,6 +904,7 @@ class PlaybackService : MediaSessionService() {
                     mainHandler.removeCallbacks(crossfadeTickRunnable)
                     mainHandler.post(crossfadeTickRunnable)
                 }
+                pushWidgetUpdate(player)
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -901,6 +939,7 @@ class PlaybackService : MediaSessionService() {
                 }
                 preWarmNextTrack(player)
                 updateWakeModeForPlayback(player)
+                pushWidgetUpdate(player)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1136,6 +1175,20 @@ class PlaybackService : MediaSessionService() {
                 .build()
         }
         requestAppAudioFocus()
+    }
+
+    private fun pushWidgetUpdate(player: ExoPlayer) {
+        val item = player.currentMediaItem
+        val title = item?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: "Musiczui"
+        val artist = item?.mediaMetadata?.artist?.toString()?.takeIf { it.isNotBlank() } ?: "Toca para reproducir"
+        val artUri = item?.mediaMetadata?.artworkUri
+        MusicWidgetProvider.updateAllWidgets(
+            context = applicationContext,
+            title = title,
+            artist = artist,
+            isPlaying = player.isPlaying,
+            artworkUri = artUri
+        )
     }
 
     private fun setupAudioRouteObserver() {

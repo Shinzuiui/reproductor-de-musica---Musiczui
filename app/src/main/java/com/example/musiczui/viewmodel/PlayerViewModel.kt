@@ -24,14 +24,18 @@ import androidx.media3.common.PlaybackException
 import com.example.musiczui.PlaybackService
 import com.example.musiczui.SoundCloudClient
 import com.example.musiczui.YouTubeHelper
+import com.example.musiczui.data.BackupManager
 import com.example.musiczui.data.CustomDspPreset
 import com.example.musiczui.data.DspSettings
+import com.example.musiczui.data.GitHubReleaseInfo
+import com.example.musiczui.data.GitHubUpdater
 import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.data.OfflineDownloadManager
 import com.example.musiczui.data.RouteDspProfile
 import com.example.musiczui.model.ArtistNewRelease
 import com.example.musiczui.model.AudioOutputRoute
 import com.example.musiczui.model.GlobalHistoryEntry
+import com.example.musiczui.model.ListeningStats
 import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.PlaybackOrigin
 import com.example.musiczui.model.PlaybackOriginKind
@@ -385,6 +389,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val globalHistory = mutableStateListOf<GlobalHistoryEntry>().apply {
         addAll(settingsDataStore.getGlobalHistorySync())
     }
+    var listeningStats by mutableStateOf(settingsDataStore.getListeningStatsSync())
+        private set
+    var isCheckingUpdate by mutableStateOf(false)
+        private set
+    var updateError by mutableStateOf<String?>(null)
+        private set
+    var latestRelease by mutableStateOf<GitHubReleaseInfo?>(null)
+        private set
+    var isDownloadingUpdate by mutableStateOf(false)
+        private set
+    var updateDownloadProgress by mutableFloatStateOf(0f)
+        private set
 
     private var scArtistLoadJob: Job? = null
     private var scAlbumLoadJob: Job? = null
@@ -891,9 +907,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
                     val currentSec = pos / 5000L
                     if (currentSec != lastSavedTickerSec) {
+                        val prevSec = lastSavedTickerSec
                         lastSavedTickerSec = currentSec
-                        currentSong?.id?.let { songId ->
+                        val activeSong = currentSong
+                        activeSong?.id?.let { songId ->
                             settingsDataStore.updateLastPosition(songId, pos)
+                        }
+                        if (activeSong != null && currentSec == prevSec + 1L) {
+                            val src = resolveSongSource(activeSong)
+                            viewModelScope.launch(Dispatchers.IO) {
+                                settingsDataStore.recordListeningDeltaSync(
+                                    song = activeSong,
+                                    source = src,
+                                    deltaMs = 5_000L,
+                                    incrementPlayCount = false
+                                )
+                            }
                         }
                     }
 
@@ -2112,6 +2141,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val source = resolveSongSource(song)
         viewModelScope.launch(Dispatchers.IO) {
             val updated = settingsDataStore.addGlobalHistoryEntrySync(song, source)
+            settingsDataStore.recordListeningDeltaSync(
+                song = song,
+                source = source,
+                deltaMs = 0L,
+                incrementPlayCount = true
+            )
             withContext(Dispatchers.Main) {
                 globalHistory.clear()
                 globalHistory.addAll(updated)
@@ -2122,6 +2157,193 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun clearGlobalHistory() {
         settingsDataStore.clearGlobalHistorySync()
         globalHistory.clear()
+    }
+
+    fun refreshListeningStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = settingsDataStore.getListeningStatsSync()
+            withContext(Dispatchers.Main) {
+                listeningStats = loaded
+            }
+        }
+    }
+
+    fun resetListeningStats() {
+        settingsDataStore.clearListeningStatsSync()
+        listeningStats = ListeningStats()
+        showToast("Estadísticas reiniciadas")
+    }
+
+    fun exportBackupToUri(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val json = BackupManager.exportJson(
+                    settingsDataStore = settingsDataStore,
+                    playlists = playlists.toList(),
+                    favorites = favoriteSongs.toList(),
+                    dspSettings = buildCurrentDspSettings(),
+                    preAmpGainDb = preAmpGainDb,
+                    crossfadeSeconds = crossfadeSeconds,
+                    autoRouteProfilesEnabled = autoRouteProfilesEnabled,
+                    eqEnabled = isEqEnabled,
+                    eqBands = eqBandLevels.toList(),
+                    bassBoost = bassBoostStrength
+                )
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                } ?: throw IllegalStateException("No se pudo abrir el archivo de destino")
+            }
+            withContext(Dispatchers.Main) {
+                res.onSuccess {
+                    showToast("Backup JSON exportado correctamente")
+                }.onFailure { err ->
+                    showToast("Error exportando backup: ${err.message ?: "desconocido"}")
+                }
+            }
+        }
+    }
+
+    fun importBackupFromUri(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val raw = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: throw IllegalStateException("No se pudo leer el archivo")
+            }.getOrElse { err ->
+                withContext(Dispatchers.Main) {
+                    showToast("Error leyendo backup: ${err.message ?: "desconocido"}")
+                }
+                return@launch
+            }
+            val parsed = BackupManager.parseBackup(raw).getOrElse {
+                withContext(Dispatchers.Main) {
+                    showToast("El archivo no es un backup válido de Musiczui")
+                }
+                return@launch
+            }
+
+            parsed.rawHistoryJson?.let { settingsDataStore.saveRawGlobalHistoryJsonSync(it) }
+            parsed.rawStatsJson?.let { settingsDataStore.saveListeningStatsRawJsonSync(it) }
+            parsed.themeId?.let { settingsDataStore.saveThemeIdSync(it) }
+            parsed.artworkEffectId?.let { settingsDataStore.saveArtworkEffectIdSync(it) }
+            parsed.waveformZoomLevel?.let { settingsDataStore.saveWaveformZoomLevelSync(it) }
+            parsed.routeProfiles.forEach { (route, profile) ->
+                settingsDataStore.saveRouteProfileSync(route, profile)
+            }
+
+            val updatedHistory = settingsDataStore.getGlobalHistorySync()
+            val updatedStats = settingsDataStore.getListeningStatsSync()
+
+            withContext(Dispatchers.Main) {
+                // Fusionar playlists sin perder las existentes
+                val existingIds = playlists.map { it.id }.toHashSet()
+                var mergedPlaylists = 0
+                for (bp in parsed.playlists) {
+                    if (bp.id !in existingIds) {
+                        playlists.add(bp)
+                        existingIds.add(bp.id)
+                        mergedPlaylists++
+                    }
+                }
+                if (mergedPlaylists > 0) persistPlaylistsSnapshot()
+
+                // Fusionar favoritos sin duplicar
+                val favKeys = favoriteSongs.map { "${it.id}|${it.sourceUrl.orEmpty()}" }.toHashSet()
+                var mergedFavs = 0
+                for (fs in parsed.favorites) {
+                    if (favKeys.add("${fs.id}|${fs.sourceUrl.orEmpty()}")) {
+                        favoriteSongs.add(fs)
+                        mergedFavs++
+                    }
+                }
+                if (mergedFavs > 0) {
+                    val snapshot = favoriteSongs.toList()
+                    viewModelScope.launch { settingsDataStore.saveFavorites(snapshot) }
+                }
+
+                // Fusionar presets personalizados
+                val presetIds = customDspPresets.map { it.id }.toHashSet()
+                var mergedPresets = 0
+                for (cp in parsed.customPresets) {
+                    if (cp.id !in presetIds) {
+                        customDspPresets.add(cp)
+                        presetIds.add(cp.id)
+                        mergedPresets++
+                    }
+                }
+                if (mergedPresets > 0) {
+                    settingsDataStore.saveCustomDspPresetsSync(customDspPresets.toList())
+                }
+
+                parsed.dsp?.let { dsp ->
+                    applyDspSnapshot(dsp, parsed.preAmpGainDb ?: preAmpGainDb)
+                    persistDspSettings()
+                }
+                parsed.crossfadeSeconds?.let { updateCrossfadeSeconds(it) }
+                parsed.autoRouteProfilesEnabled?.let { enabled ->
+                    autoRouteProfilesEnabled = enabled
+                    viewModelScope.launch { settingsDataStore.saveAutoRouteProfiles(enabled) }
+                }
+                if (parsed.eqEnabled != null && parsed.eqBands != null && parsed.bassBoost != null) {
+                    isEqEnabled = parsed.eqEnabled
+                    bassBoostStrength = parsed.bassBoost
+                    if (parsed.eqBands.size == eqBandLevels.size && parsed.eqBands.isNotEmpty()) {
+                        eqBandLevels.clear()
+                        eqBandLevels.addAll(parsed.eqBands)
+                    }
+                    persistEqSettings()
+                }
+
+                globalHistory.clear()
+                globalHistory.addAll(updatedHistory)
+                listeningStats = updatedStats
+
+                showToast("Backup restaurado: +$mergedPlaylists playlists, +$mergedFavs favoritos, +$mergedPresets presets")
+            }
+        }
+    }
+
+    fun checkForGitHubUpdate() {
+        if (!YouTubeHelper.isYouTubeSupported) return
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        updateError = null
+        latestRelease = null
+        viewModelScope.launch {
+            val res = GitHubUpdater.checkLatestRelease(context)
+            res.onSuccess { info ->
+                latestRelease = info
+            }.onFailure { err ->
+                updateError = err.message ?: "No se pudo consultar GitHub Releases"
+            }
+            isCheckingUpdate = false
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: GitHubReleaseInfo) {
+        val dlUrl = release.apkDownloadUrl ?: return
+        if (isDownloadingUpdate) return
+        isDownloadingUpdate = true
+        updateDownloadProgress = 0f
+        viewModelScope.launch {
+            val res = GitHubUpdater.downloadApk(context, dlUrl) { progress ->
+                updateDownloadProgress = progress
+            }
+            isDownloadingUpdate = false
+            res.onSuccess { file ->
+                val launched = runCatching { GitHubUpdater.launchApkInstall(context, file) }.getOrNull()
+                when (launched) {
+                    true -> showToast("Abriendo instalador de actualización...")
+                    false -> showToast("Activa 'Instalar apps desconocidas' para completar la actualización")
+                    null -> showToast("Descargado en caché, pero no se pudo abrir el instalador")
+                }
+            }.onFailure { err ->
+                showToast("Error descargando actualización: ${err.message ?: "desconocido"}")
+            }
+        }
+    }
+
+    fun openReleasePage(url: String) {
+        runCatching { GitHubUpdater.openReleasePage(context, url) }
     }
 
     fun resetYouTubeToHome() {

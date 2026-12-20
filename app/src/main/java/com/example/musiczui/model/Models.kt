@@ -32,6 +32,39 @@ data class GlobalHistoryEntry(
     val playedAtMs: Long
 )
 
+@Immutable
+data class ArtistListeningStat(
+    val name: String,
+    val plays: Int,
+    val listeningMs: Long
+)
+
+@Immutable
+data class TrackListeningStat(
+    val key: String,
+    val title: String,
+    val artist: String,
+    val source: MusicSource,
+    val plays: Int,
+    val listeningMs: Long,
+    val thumbnailUrl: String? = null
+)
+
+@Immutable
+data class ListeningStats(
+    val totalListeningMs: Long = 0L,
+    val localListeningMs: Long = 0L,
+    val youtubeListeningMs: Long = 0L,
+    val soundcloudListeningMs: Long = 0L,
+    val localPlays: Int = 0,
+    val youtubePlays: Int = 0,
+    val soundcloudPlays: Int = 0,
+    val topArtists: List<ArtistListeningStat> = emptyList(),
+    val topTracks: List<TrackListeningStat> = emptyList()
+) {
+    val totalPlays: Int get() = localPlays + youtubePlays + soundcloudPlays
+}
+
 enum class SortOrder(val label: String) {
     TITLE_ASC("🔤 A-Z"),
     TITLE_DESC("🔤 Z-A"),

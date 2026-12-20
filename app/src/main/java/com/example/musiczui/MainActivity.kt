@@ -83,6 +83,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.Player
+import com.example.musiczui.data.GitHubUpdater
 import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.PlaybackOrigin
 import com.example.musiczui.model.PlaybackOriginKind
@@ -100,11 +101,14 @@ import com.example.musiczui.ui.player.MiniPlayerBar
 import com.example.musiczui.ui.player.SleepTimerSheet
 import com.example.musiczui.ui.screens.AddToPlaylistDialog
 import com.example.musiczui.ui.screens.AudioPermissionScreen
+import com.example.musiczui.ui.screens.BackupDialog
 import com.example.musiczui.ui.screens.FAVORITES_PLAYLIST_ID
 import com.example.musiczui.ui.screens.GlobalHistoryDialog
+import com.example.musiczui.ui.screens.ListeningStatsDialog
 import com.example.musiczui.ui.screens.PlaylistTabScreen
 import com.example.musiczui.ui.screens.SongListScreen
 import com.example.musiczui.ui.screens.SoundCloudSearchTab
+import com.example.musiczui.ui.screens.UpdateCheckerDialog
 import com.example.musiczui.ui.screens.YouTubeSearchTab
 import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.LocalSpatialArtworkEffectConfig
@@ -221,7 +225,25 @@ fun MusicPlayerContainer(
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var showGlobalHistoryDialog by remember { mutableStateOf(false) }
+    var showStatsDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by remember { mutableStateOf(false) }
+    var showUpdaterDialog by remember { mutableStateOf(false) }
     var historySongPendingPlaylist by remember { mutableStateOf<Song?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(uri)
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBackupFromUri(uri)
+        }
+    }
 
     val rawTab = viewModel.selectedTab
     val selectedTab = if (!YouTubeHelper.isYouTubeSupported && rawTab == 1) 0 else rawTab
@@ -465,7 +487,64 @@ fun MusicPlayerContainer(
                             }
                         }
                     },
-                    onClearHistory = viewModel::clearGlobalHistory
+                    onClearHistory = viewModel::clearGlobalHistory,
+                    onOpenStats = {
+                        showGlobalHistoryDialog = false
+                        viewModel.refreshListeningStats()
+                        showStatsDialog = true
+                    },
+                    onOpenBackup = {
+                        showGlobalHistoryDialog = false
+                        showBackupDialog = true
+                    },
+                    onOpenUpdater = if (YouTubeHelper.isYouTubeSupported) {
+                        {
+                            showGlobalHistoryDialog = false
+                            showUpdaterDialog = true
+                            viewModel.checkForGitHubUpdate()
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
+
+            if (showStatsDialog) {
+                ListeningStatsDialog(
+                    stats = viewModel.listeningStats,
+                    onDismiss = { showStatsDialog = false },
+                    onResetStats = viewModel::resetListeningStats
+                )
+            }
+
+            if (showBackupDialog) {
+                BackupDialog(
+                    onDismiss = { showBackupDialog = false },
+                    onExportClick = {
+                        val stamp = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+                            .format(java.util.Date())
+                        exportBackupLauncher.launch("musiczui-backup-$stamp.json")
+                    },
+                    onImportClick = {
+                        importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    }
+                )
+            }
+
+            if (showUpdaterDialog && YouTubeHelper.isYouTubeSupported) {
+                val context = LocalContext.current
+                val currentVer = remember(context) { GitHubUpdater.getCurrentVersionName(context) }
+                UpdateCheckerDialog(
+                    currentVersion = currentVer,
+                    isChecking = viewModel.isCheckingUpdate,
+                    errorMessage = viewModel.updateError,
+                    releaseInfo = viewModel.latestRelease,
+                    isDownloading = viewModel.isDownloadingUpdate,
+                    downloadProgress = viewModel.updateDownloadProgress,
+                    onDismiss = { showUpdaterDialog = false },
+                    onCheckAgain = viewModel::checkForGitHubUpdate,
+                    onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+                    onOpenReleasePage = viewModel::openReleasePage
                 )
             }
 

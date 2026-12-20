@@ -475,9 +475,9 @@ object YouTubeHelper {
                     }
 
                     val songsDeferred = async {
-                        val innerTubeSongs = YouTubeMusicInnerTube.searchSongs(query)
-                        if (innerTubeSongs.isSuccess && !innerTubeSongs.getOrNull().isNullOrEmpty()) {
-                            innerTubeSongs
+                        val innerTubePage = YouTubeMusicInnerTube.searchSongsPage(query)
+                        if (innerTubePage.isSuccess && !innerTubePage.getOrNull()?.songs.isNullOrEmpty()) {
+                            innerTubePage
                         } else {
                             try {
                                 ensureInit()
@@ -491,11 +491,11 @@ object YouTubeHelper {
                                 val list = extractor.initialPage.items
                                     .filterIsInstance<StreamInfoItem>()
                                     .map { it.toSearchResult() }
-                                Result.success(list)
+                                Result.success(YouTubeMusicInnerTube.YouTubeSearchSongsPage(list, null))
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (t: Throwable) {
-                                innerTubeSongs.takeIf { it.isFailure } ?: Result.failure(t)
+                                innerTubePage.takeIf { it.isFailure } ?: Result.failure(t)
                             }
                         }
                     }
@@ -506,11 +506,13 @@ object YouTubeHelper {
                         val err = songsResult.exceptionOrNull() ?: IOException("Error buscando canciones")
                         return@supervisorScope Result.failure(err)
                     }
+                    val page = songsResult.getOrNull()
 
                     Result.success(
                         YouTubeSearchResponse(
                             artist = foundArtist,
-                            songs = songsResult.getOrDefault(emptyList())
+                            songs = page?.songs.orEmpty(),
+                            nextContinuation = page?.continuationToken
                         )
                     )
                 }
@@ -523,6 +525,25 @@ object YouTubeHelper {
             Result.failure(t)
         }
     }
+
+    suspend fun searchMoreSongs(continuationToken: String): Result<Pair<List<YouTubeSearchResult>, String?>> =
+        withContext(Dispatchers.IO) {
+            try {
+                withTimeout(18_000L) {
+                    YouTubeMusicInnerTube.searchSongsPage(
+                        query = null,
+                        continuationToken = continuationToken,
+                        limit = 30
+                    ).map { it.songs to it.continuationToken }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
 
     suspend fun findArtistByName(artistName: String): YouTubeArtistResult? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(12_000L) {

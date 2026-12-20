@@ -342,12 +342,25 @@ object YouTubeMusicInnerTube {
         }
     }
 
-    suspend fun searchSongs(query: String, limit: Int = 25): Result<List<YouTubeSearchResult>> =
+    data class YouTubeSearchSongsPage(
+        val songs: List<YouTubeSearchResult>,
+        val continuationToken: String?
+    )
+
+    suspend fun searchSongsPage(
+        query: String? = null,
+        continuationToken: String? = null,
+        limit: Int = 25
+    ): Result<YouTubeSearchSongsPage> =
         withContext(Dispatchers.IO) {
             try {
-                val payload = JSONObject()
-                    .put("query", query)
-                    .put("params", PARAMS_SEARCH_SONGS)
+                val payload = if (!continuationToken.isNullOrBlank()) {
+                    JSONObject().put("continuation", continuationToken)
+                } else {
+                    JSONObject()
+                        .put("query", query.orEmpty())
+                        .put("params", PARAMS_SEARCH_SONGS)
+                }
                 val root = post("search", payload)
                 val items = mutableListOf<JSONObject>()
                 collectObjectsByKey(root, "musicResponsiveListItemRenderer", items)
@@ -361,13 +374,18 @@ object YouTubeMusicInnerTube {
                         if (results.size >= limit) break
                     }
                 }
-                Result.success(results)
+                val nextToken = extractContinuationToken(root)
+                    ?.takeIf { it != continuationToken }
+                Result.success(YouTubeSearchSongsPage(results, nextToken))
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 Result.failure(t)
             }
         }
+
+    suspend fun searchSongs(query: String, limit: Int = 25): Result<List<YouTubeSearchResult>> =
+        searchSongsPage(query = query, continuationToken = null, limit = limit).map { it.songs }
 
     suspend fun resolveArtistChannelId(artistName: String, artistUrl: String?): String? {
         extractChannelId(artistUrl)?.let { return it }

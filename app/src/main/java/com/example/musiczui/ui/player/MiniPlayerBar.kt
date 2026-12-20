@@ -1,9 +1,15 @@
 package com.example.musiczui.ui.player
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -45,8 +51,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,6 +82,7 @@ import kotlinx.coroutines.launch
 fun MiniPlayerBar(
     song: Song,
     isPlaying: Boolean,
+    isLoading: Boolean = false,
     positionProvider: () -> Long,
     durationProvider: () -> Long,
     isCovered: Boolean = false,
@@ -227,20 +237,60 @@ fun MiniPlayerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    IconButton(
-                        onClick = onTogglePlay,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(SpatialGlassSurfaceRaised)
-                            .border(1.dp, SpatialBorderSubtle, CircleShape)
+                    Box(
+                        modifier = Modifier.size(44.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pausa" else "Play",
-                            tint = SpatialFrostWhite,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        if (isLoading) {
+                            val infiniteTransition = rememberInfiniteTransition(label = "miniLoadingRing")
+                            val rotation by infiniteTransition.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 360f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 850, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "miniLoadingAngle"
+                            )
+                            val ringColor = style.accentColor
+                            Canvas(modifier = Modifier.size(44.dp)) {
+                                val strokePx = 2.2.dp.toPx()
+                                val inset = strokePx / 2f
+                                drawArc(
+                                    color = ringColor.copy(alpha = 0.24f),
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = Size(size.width - strokePx, size.height - strokePx),
+                                    style = Stroke(width = strokePx)
+                                )
+                                drawArc(
+                                    color = ringColor,
+                                    startAngle = rotation,
+                                    sweepAngle = 110f,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = Size(size.width - strokePx, size.height - strokePx),
+                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onTogglePlay,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(SpatialGlassSurfaceRaised)
+                                .border(1.dp, SpatialBorderSubtle, CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pausa" else "Play",
+                                tint = SpatialFrostWhite,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
 
                     IconButton(

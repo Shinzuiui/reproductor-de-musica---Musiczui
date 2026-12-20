@@ -23,6 +23,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.model.AudioOutputRoute
+import com.example.musiczui.util.SpatialToastManager
 import com.example.musiczui.widget.MusicWidgetProvider
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -1313,9 +1314,7 @@ class PlaybackService : MediaSessionService() {
     private fun showPlaybackErrorToast(message: String) {
         mainHandler.post {
             activeErrorToast?.cancel()
-            activeErrorToast = Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).apply {
-                show()
-            }
+            SpatialToastManager.show(message)
         }
     }
 

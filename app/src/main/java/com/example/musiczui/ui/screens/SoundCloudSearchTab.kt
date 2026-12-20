@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Whatshot
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -58,10 +59,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import android.widget.Toast
@@ -80,6 +84,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.musiczui.model.ArtistNewRelease
+import com.example.musiczui.model.PlaybackOrigin
+import com.example.musiczui.model.PlaybackOriginKind
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
@@ -94,11 +100,14 @@ import com.example.musiczui.ui.components.SpatialDropdownMenu
 import com.example.musiczui.ui.components.SpatialGlassIconButton
 import com.example.musiczui.ui.components.SpatialGlassSurface
 import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.components.SpatialRightScrollbar
+import com.example.musiczui.ui.components.SpatialScrollToTopButton
 import com.example.musiczui.ui.components.SpatialSearchBar
 import com.example.musiczui.ui.components.SpatialSectionHeader
 import com.example.musiczui.ui.components.SpatialSongRowCard
 import com.example.musiczui.ui.components.SpatialSquareMediaCard
 import com.example.musiczui.ui.components.SpatialThemePickerButton
+import com.example.musiczui.ui.components.spatialOuterGlow
 import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.SpatialBorderLight
 import com.example.musiczui.ui.theme.SpatialBorderSubtle
@@ -125,6 +134,7 @@ private fun SoundCloudArtistCardRow(
     keyPrefix: String,
     onOpenArtist: (YouTubeArtistResult) -> Unit
 ) {
+    val style = LocalSpatialStyle.current
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -133,7 +143,7 @@ private fun SoundCloudArtistCardRow(
             SpatialGlassSurface(
                 modifier = Modifier.width(102.dp),
                 shape = RoundedCornerShape(18.dp),
-                containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.5f),
+                containerColor = style.menuSurfaceColor.copy(alpha = 0.68f),
                 onClick = { onOpenArtist(relArtist) }
             ) {
                 Column(
@@ -248,6 +258,14 @@ fun SoundCloudSearchTab(
     selectedThemeMode: SpatialThemeMode,
     onSelectThemeMode: (SpatialThemeMode) -> Unit,
     onPlayWithQueue: (Song, List<YouTubeSearchResult>) -> Unit,
+    onPlayAlbumTrackWithQueue: (Song, List<YouTubeSearchResult>, List<YouTubeSearchResult>) -> Unit = { song, next, _ ->
+        onPlayWithQueue(song, next)
+    },
+    isLoadingMoreSearch: Boolean = false,
+    searchReachedEnd: Boolean = false,
+    onLoadMoreSearchResults: () -> Unit = {},
+    currentPlayingSongUrl: String? = null,
+    activePlaybackOrigin: PlaybackOrigin? = null,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     recentSongs: List<YouTubeSearchResult> = emptyList(),
@@ -270,6 +288,9 @@ fun SoundCloudSearchTab(
     var allArtistSongsFilter by remember(viewingArtist?.url, viewingAllArtistSongs) { mutableStateOf("") }
 
     val searchListState = rememberLazyListState()
+    val allArtistAlbumsListState = remember(viewingArtist?.url) { LazyListState() }
+    val allArtistSongsListState = remember(viewingArtist?.url) { LazyListState() }
+    val coroutineScope = rememberCoroutineScope()
 
     BackHandler(
         enabled = isTabVisible && (
@@ -287,9 +308,24 @@ fun SoundCloudSearchTab(
         }
     }
 
-    LaunchedEffect(searchResults, foundArtist) {
-        if (searchResults.isNotEmpty() || foundArtist != null) {
+    val firstSearchResultUrl = searchResults.firstOrNull()?.url
+    LaunchedEffect(foundArtist?.url, firstSearchResultUrl) {
+        if (firstSearchResultUrl != null || foundArtist != null) {
             searchListState.scrollToItem(0)
+        }
+    }
+
+    val shouldLoadMoreSc by remember(searchListState, searchResults.size) {
+        derivedStateOf {
+            val total = searchListState.layoutInfo.totalItemsCount
+            val last = searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && searchResults.isNotEmpty() && last >= total - 4
+        }
+    }
+
+    LaunchedEffect(shouldLoadMoreSc, isLoadingMoreSearch, searchReachedEnd) {
+        if (shouldLoadMoreSc && !isLoadingMoreSearch && !searchReachedEnd) {
+            onLoadMoreSearchResults()
         }
     }
 
@@ -457,11 +493,31 @@ fun SoundCloudSearchTab(
                             SpatialGlassSurface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp),
-                                containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.72f)
+                                containerColor = style.menuSurfaceColor.copy(alpha = 0.90f),
+                                borderWidth = 0.dp,
+                                elevationShadow = 8.dp
                             ) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(
+                                                    style.accentColor.copy(alpha = 0.12f),
+                                                    Color(0x1A0B0D14)
+                                                )
+                                            )
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            brush = Brush.linearGradient(
+                                                colors = listOf(
+                                                    style.accentColor.copy(alpha = 0.40f),
+                                                    SpatialBorderSubtle
+                                                )
+                                            ),
+                                            shape = RoundedCornerShape(16.dp)
+                                        )
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -478,7 +534,7 @@ fun SoundCloudSearchTab(
                                         Text(
                                             text = note,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = SpatialTextSecondary
+                                            color = SpatialTextPrimary.copy(alpha = 0.92f)
                                         )
                                     }
                                     if (playableAlbumTracks.isEmpty()) {
@@ -519,7 +575,7 @@ fun SoundCloudSearchTab(
                         title = item.title,
                         subtitle = item.uploader.ifBlank { viewingAlbum.artist },
                         artworkUri = item.thumbnailUrl ?: viewingAlbum.thumbnailUrl,
-                        isPlaying = false,
+                        isPlaying = currentPlayingSongUrl != null && currentPlayingSongUrl == item.url,
                         leadingIndex = index + 1,
                         trailingBadge = blockedReason ?: item.durationText,
                         modifier = if (blockedReason != null) Modifier.alpha(0.46f) else Modifier,
@@ -527,11 +583,14 @@ fun SoundCloudSearchTab(
                             if (blockedReason != null) {
                                 onSearchOnYouTube("${item.uploader.ifBlank { viewingAlbum.artist }} ${item.title}")
                             } else if (!isExtractingStream) {
-                                val remainingFromHere = albumTracks
+                                val previousTracks = albumTracks
+                                    .subList(0, index)
+                                    .filter { it.unavailableReason == null }
+                                val nextTracks = albumTracks
                                     .drop(index + 1)
                                     .filter { it.unavailableReason == null }
-                                onExtractItem(item, false, "Cargando audio...") { song, _ ->
-                                    onPlayWithQueue(song, remainingFromHere)
+                                onExtractItem(item, false, "") { song, _ ->
+                                    onPlayAlbumTrackWithQueue(song, nextTracks, previousTracks)
                                 }
                             }
                         },
@@ -596,6 +655,7 @@ fun SoundCloudSearchTab(
             }
 
             LazyColumn(
+                state = allArtistAlbumsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomContentPadding)
             ) {
@@ -641,11 +701,14 @@ fun SoundCloudSearchTab(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         for (album in rowItems) {
+                            val isAlbumActive = activePlaybackOrigin?.kind == PlaybackOriginKind.SOUNDCLOUD_ALBUM &&
+                                activePlaybackOrigin.album?.url == album.url
                             SpatialSquareMediaCard(
                                 title = album.title,
                                 subtitle = album.trackCountText,
                                 artworkModel = album.thumbnailUrl,
                                 fallbackIcon = Icons.Rounded.Album,
+                                isActive = isAlbumActive,
                                 modifier = Modifier.weight(1f),
                                 onClick = { onOpenAlbum(album) }
                             )
@@ -688,6 +751,7 @@ fun SoundCloudSearchTab(
             }
 
             LazyColumn(
+                state = allArtistSongsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding)
             ) {
@@ -852,6 +916,7 @@ fun SoundCloudSearchTab(
             }
 
             LazyColumn(
+                state = allArtistSongsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding)
             ) {
@@ -1035,11 +1100,14 @@ fun SoundCloudSearchTab(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 items(artistAlbums.take(12), key = { "sc_alb_card_${it.url}" }) { album ->
+                                    val isAlbumActive = activePlaybackOrigin?.kind == PlaybackOriginKind.SOUNDCLOUD_ALBUM &&
+                                        activePlaybackOrigin.album?.url == album.url
                                     SpatialSquareMediaCard(
                                         title = album.title,
                                         subtitle = album.trackCountText,
                                         artworkModel = album.thumbnailUrl,
                                         fallbackIcon = Icons.Rounded.Album,
+                                        isActive = isAlbumActive,
                                         modifier = Modifier.width(142.dp),
                                         onClick = { onOpenAlbum(album) }
                                     )
@@ -1855,11 +1923,15 @@ fun SoundCloudSearchTab(
                     }
                 }
             } else {
-                LazyColumn(
-                    state = searchListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = bottomContentPadding)
-                ) {
+                val showScrollToTop by remember(searchListState) {
+                    derivedStateOf { searchListState.firstVisibleItemIndex > 2 }
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = searchListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 14.dp, end = 22.dp, top = 6.dp, bottom = bottomContentPadding)
+                    ) {
                     foundArtist?.let { artistResult ->
                         item {
                             SpatialGlassSurface(
@@ -1942,16 +2014,26 @@ fun SoundCloudSearchTab(
                         key = { idx, item -> "sc_sr_${item.url}_$idx" }
                     ) { _, item ->
                         var menuExpanded by remember { mutableStateOf(false) }
+                        val isRowPlaying = currentPlayingSongUrl != null && currentPlayingSongUrl == item.url
 
                         SpatialGlassSurface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.5.dp),
+                                .padding(vertical = 3.5.dp)
+                                .spatialOuterGlow(
+                                    enabled = isRowPlaying,
+                                    color = style.accentColor,
+                                    cornerRadius = 18.dp,
+                                    spread = 2.8.dp
+                                ),
                             shape = RoundedCornerShape(18.dp),
-                            containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.08f),
+                            containerColor = if (isRowPlaying) SpatialGlassSurfaceRaised.copy(alpha = 0.10f) else SpatialGlassSurfaceRaised.copy(alpha = 0.08f),
+                            selected = isRowPlaying,
+                            accentColor = style.accentColor,
+                            borderWidth = if (isRowPlaying) 1.25.dp else 1.dp,
                             enabled = !isExtractingStream,
                             onClick = {
-                                onExtractItem(item, true, "Iniciando radio de SoundCloud...") { song, related ->
+                                onExtractItem(item, true, "") { song, related ->
                                     onPlayWithQueue(song, related)
                                 }
                             }
@@ -2046,6 +2128,52 @@ fun SoundCloudSearchTab(
                             }
                         }
                     }
+
+                    if (isLoadingMoreSearch) {
+                        item(key = "sc_search_loading_more") {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 14.dp)
+                                    .clip(CircleShape),
+                                color = style.accentColor,
+                                trackColor = Color.White.copy(alpha = 0.14f)
+                            )
+                        }
+                    } else if (searchReachedEnd && searchResults.isNotEmpty()) {
+                        item(key = "sc_search_end") {
+                            Text(
+                                text = "No se encontraron más resultados",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextMuted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp)
+                            )
+                        }
+                    }
+                    }
+
+                    SpatialRightScrollbar(
+                        listState = searchListState,
+                        itemCount = searchResults.size + (if (foundArtist != null) 1 else 0),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 8.dp, bottom = bottomContentPadding + 8.dp, end = 2.dp)
+                    )
+
+                    SpatialScrollToTopButton(
+                        visible = showScrollToTop,
+                        onClick = {
+                            coroutineScope.launch {
+                                searchListState.animateScrollToItem(0)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = bottomContentPadding + 10.dp)
+                    )
                 }
             }
         }

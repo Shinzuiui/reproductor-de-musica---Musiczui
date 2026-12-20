@@ -155,7 +155,8 @@ data class YouTubeArtistDetails(
 
 data class YouTubeSearchResponse(
     val artist: YouTubeArtistResult?,
-    val songs: List<YouTubeSearchResult>
+    val songs: List<YouTubeSearchResult>,
+    val nextContinuation: String? = null
 )
 
 data class YouTubePlaylistResult(

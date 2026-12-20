@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
@@ -93,6 +94,7 @@ import com.example.musiczui.ui.components.SoundCloudBrandIcon
 import com.example.musiczui.ui.components.SpatialAmbientBackdrop
 import com.example.musiczui.ui.components.SpatialBottomNavDock
 import com.example.musiczui.ui.components.SpatialNavItem
+import com.example.musiczui.ui.components.SpatialToastHost
 import com.example.musiczui.ui.components.YouTubeBrandIcon
 import com.example.musiczui.ui.components.rememberArtworkPaletteColors
 import com.example.musiczui.ui.player.EqualizerSheet
@@ -338,39 +340,56 @@ fun MusicPlayerContainer(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(bottom = 10.dp)
+                        .zIndex(5f)
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AnimatedVisibility(
-                            visible = currentSong != null,
-                            enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
-                            exit = fadeOut() + slideOutVertically(targetOffsetY = { it })
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        // Bloquea toques y arrastres accidentales en el hueco inferior, márgenes y entre barras
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Main)
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            LiveMiniPlayerDockSlot(
-                                viewModel = viewModel,
-                                dominantColor = resolvedStyle.topGlow
+                            AnimatedVisibility(
+                                visible = currentSong != null,
+                                enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+                                exit = fadeOut() + slideOutVertically(targetOffsetY = { it })
+                            ) {
+                                LiveMiniPlayerDockSlot(
+                                    viewModel = viewModel,
+                                    dominantColor = resolvedStyle.topGlow
+                                )
+                            }
+
+                            SpatialBottomNavDock(
+                                items = navItems,
+                                selectedIndex = selectedTab,
+                                onSelect = { index ->
+                                    if (index == selectedTab) {
+                                        when (index) {
+                                            1 -> viewModel.resetYouTubeToHome()
+                                            2 -> viewModel.resetSoundCloudToHome()
+                                            3 -> viewModel.updateSelectedPlaylistId(null)
+                                        }
+                                    } else {
+                                        viewModel.updateSelectedTab(index)
+                                    }
+                                }
                             )
                         }
-
-                        SpatialBottomNavDock(
-                            items = navItems,
-                            selectedIndex = selectedTab,
-                            onSelect = { index ->
-                                if (index == selectedTab) {
-                                    when (index) {
-                                        1 -> viewModel.resetYouTubeToHome()
-                                        2 -> viewModel.resetSoundCloudToHome()
-                                        3 -> viewModel.updateSelectedPlaylistId(null)
-                                    }
-                                } else {
-                                    viewModel.updateSelectedTab(index)
-                                }
-                            }
-                        )
                     }
                 }
             }
@@ -557,6 +576,8 @@ fun MusicPlayerContainer(
                     onCreatePlaylistAndAdd = { name, s -> viewModel.createPlaylistAndAddSong(name, s) }
                 )
             }
+
+            SpatialToastHost()
         }
     }
 }
@@ -672,6 +693,29 @@ private fun MainTabsHost(
                                 viewModel.playYouTubeWithQueue(song, pending)
                                 viewModel.updatePlayerSheetOpen(true)
                             },
+                            onPlayAlbumTrackWithQueue = { song, nextTracks, previousTracks ->
+                                val origin = when {
+                                    viewModel.ytViewingAlbum != null -> PlaybackOrigin(
+                                        PlaybackOriginKind.YOUTUBE_ALBUM,
+                                        viewModel.ytViewingAlbum!!.title,
+                                        album = viewModel.ytViewingAlbum
+                                    )
+                                    else -> PlaybackOrigin(PlaybackOriginKind.YOUTUBE_SEARCH, "YouTube")
+                                }
+                                viewModel.updatePlaybackOrigin(origin)
+                                viewModel.playYouTubeWithQueue(
+                                    firstSong = song,
+                                    pendingTracks = nextTracks,
+                                    previousTracks = previousTracks,
+                                    shuffleAlbum = viewModel.isShuffleEnabled
+                                )
+                                viewModel.updatePlayerSheetOpen(true)
+                            },
+                            isLoadingMoreSearch = viewModel.ytIsLoadingMoreSearch,
+                            searchReachedEnd = viewModel.ytSearchReachedEnd,
+                            onLoadMoreSearchResults = viewModel::loadMoreYouTubeSearchResults,
+                            currentPlayingSongUrl = viewModel.currentSong?.sourceUrl,
+                            activePlaybackOrigin = viewModel.playbackOrigin,
                             onPlayNext = { viewModel.playNextInQueue(it) },
                             onAddToQueue = { viewModel.addToEndOfQueue(it) },
                             recentSongs = viewModel.recentYouTubeSongs,
@@ -767,6 +811,29 @@ private fun MainTabsHost(
                                     viewModel.playYouTubeWithQueue(song, pending)
                                     viewModel.updatePlayerSheetOpen(true)
                                 },
+                                onPlayAlbumTrackWithQueue = { song, nextTracks, previousTracks ->
+                                    val origin = when {
+                                        viewModel.scViewingAlbum != null -> PlaybackOrigin(
+                                            PlaybackOriginKind.SOUNDCLOUD_ALBUM,
+                                            viewModel.scViewingAlbum!!.title,
+                                            album = viewModel.scViewingAlbum
+                                        )
+                                        else -> PlaybackOrigin(PlaybackOriginKind.SOUNDCLOUD_SEARCH, "SoundCloud")
+                                    }
+                                    viewModel.updatePlaybackOrigin(origin)
+                                    viewModel.playYouTubeWithQueue(
+                                        firstSong = song,
+                                        pendingTracks = nextTracks,
+                                        previousTracks = previousTracks,
+                                        shuffleAlbum = viewModel.isShuffleEnabled
+                                    )
+                                    viewModel.updatePlayerSheetOpen(true)
+                                },
+                                isLoadingMoreSearch = viewModel.scIsLoadingMoreSearch,
+                                searchReachedEnd = viewModel.scSearchReachedEnd,
+                                onLoadMoreSearchResults = viewModel::loadMoreSoundCloudSearchResults,
+                                currentPlayingSongUrl = viewModel.currentSong?.sourceUrl,
+                                activePlaybackOrigin = viewModel.playbackOrigin,
                                 onPlayNext = { viewModel.playNextInQueue(it) },
                                 onAddToQueue = { viewModel.addToEndOfQueue(it) },
                                 recentSongs = viewModel.recentSoundCloudSongs,
@@ -806,6 +873,7 @@ private fun MainTabsHost(
                                 favoriteSongs = viewModel.favoriteSongs,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 currentPlayingSongId = currentPlayingId,
+                                activePlaybackOrigin = viewModel.playbackOrigin,
                                 onSongSelected = { song, activeQueue ->
                                     viewModel.updatePlaybackOrigin(resolvePlaylistOrigin(activeQueue))
                                     openLocalSong(song, activeQueue)
@@ -914,10 +982,11 @@ private fun LiveMiniPlayerDockSlot(
     val miniCanNext = viewModel.currentQueueIndex + 1 in viewModel.queueList.indices ||
         viewModel.pendingYouTubeQueue.isNotEmpty() ||
         (viewModel.repeatMode == Player.REPEAT_MODE_ALL && viewModel.queueList.size > 1)
-    val miniCanPrev = viewModel.currentQueueIndex > 0
+    val miniCanPrev = viewModel.currentQueueIndex > 0 || viewModel.hasPendingPreviousRemote
     MiniPlayerBar(
         song = song,
         isPlaying = viewModel.isPlaying,
+        isLoading = viewModel.isPlayButtonLoading,
         positionProvider = { viewModel.currentPosition },
         durationProvider = { viewModel.totalDuration },
         isCovered = viewModel.isPlayerSheetOpen,
@@ -1098,6 +1167,8 @@ private fun LivePlayerSheetOverlay(
                     FullPlayerContent(
                         song = activePlayerSong,
                         isPlaying = viewModel.isPlaying,
+                        isLoading = viewModel.isPlayButtonLoading,
+                        hasPendingPreviousRemote = viewModel.hasPendingPreviousRemote,
                         positionProvider = { viewModel.currentPosition },
                         durationProvider = { viewModel.totalDuration },
                         isFavorite = viewModel.isCurrentSongFavorite,

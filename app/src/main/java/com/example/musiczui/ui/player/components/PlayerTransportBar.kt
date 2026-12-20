@@ -2,7 +2,12 @@ package com.example.musiczui.ui.player.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -19,9 +24,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -613,6 +622,7 @@ fun PlayerTransportBar(
     realWaveformBars: FloatArray? = null,
     preferRealWaveformStyle: Boolean = false,
     isPlaying: Boolean,
+    isLoading: Boolean = false,
     positionProvider: () -> Long,
     durationProvider: () -> Long,
     speed: Float = 1f,
@@ -787,14 +797,12 @@ fun PlayerTransportBar(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SpatialGlassIconButton(
+            SpatialModeToggleButton(
                 onClick = onShuffleToggle,
                 icon = Icons.Rounded.Shuffle,
                 contentDescription = "Modo aleatorio",
-                size = 42.dp,
-                iconSize = 20.dp,
-                selected = isShuffleEnabled,
-                tint = if (isShuffleEnabled) style.accentColor else SpatialTextMuted
+                active = isShuffleEnabled,
+                accentColor = style.accentColor
             )
 
             IconButton(
@@ -809,32 +817,74 @@ fun PlayerTransportBar(
                 )
             }
 
-            // Botón hero luminoso Play/Pausa
+            // Botón hero luminoso Play/Pausa con aro giratorio de carga pegado al borde
             Box(
-                modifier = Modifier
-                    .size(66.dp)
-                    .shadow(
-                        elevation = 20.dp,
-                        shape = CircleShape,
-                        ambientColor = style.accentColor.copy(alpha = 0.38f),
-                        spotColor = Color.White.copy(alpha = 0.35f)
-                    )
-                    .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.White, Color(0xFFE7E9F0))
-                        )
-                    )
-                    .border(1.dp, SpatialBorderActive, CircleShape)
-                    .clickable(onClick = onTogglePlay),
+                modifier = Modifier.size(72.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-                    tint = SpatialObsidian,
-                    modifier = Modifier.size(35.dp)
-                )
+                if (isLoading) {
+                    val infiniteTransition = rememberInfiniteTransition(label = "playLoadingRing")
+                    val rotation by infiniteTransition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 850, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "playLoadingAngle"
+                    )
+                    val ringColor = style.accentColor
+                    Canvas(modifier = Modifier.size(72.dp)) {
+                        val strokePx = 2.8.dp.toPx()
+                        val inset = strokePx / 2f
+                        drawArc(
+                            color = ringColor.copy(alpha = 0.22f),
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - strokePx, size.height - strokePx),
+                            style = Stroke(width = strokePx)
+                        )
+                        drawArc(
+                            brush = Brush.sweepGradient(
+                                colors = listOf(Color.Transparent, ringColor.copy(alpha = 0.65f), Color.White)
+                            ),
+                            startAngle = rotation,
+                            sweepAngle = 115f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - strokePx, size.height - strokePx),
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(66.dp)
+                        .shadow(
+                            elevation = 20.dp,
+                            shape = CircleShape,
+                            ambientColor = style.accentColor.copy(alpha = 0.38f),
+                            spotColor = Color.White.copy(alpha = 0.35f)
+                        )
+                        .clip(CircleShape)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.White, Color(0xFFE7E9F0))
+                            )
+                        )
+                        .border(1.dp, SpatialBorderActive, CircleShape)
+                        .clickable(onClick = onTogglePlay),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pausar" else "Reproducir",
+                        tint = SpatialObsidian,
+                        modifier = Modifier.size(35.dp)
+                    )
+                }
             }
 
             IconButton(
@@ -856,14 +906,12 @@ fun PlayerTransportBar(
                 Icons.Rounded.Repeat
             }
 
-            SpatialGlassIconButton(
+            SpatialModeToggleButton(
                 onClick = onRepeatToggle,
                 icon = repeatIcon,
                 contentDescription = "Repetir",
-                size = 42.dp,
-                iconSize = 20.dp,
-                selected = isRepeatActive,
-                tint = if (isRepeatActive) style.accentColor else SpatialTextMuted
+                active = isRepeatActive,
+                accentColor = style.accentColor
             )
         }
 
@@ -883,5 +931,77 @@ fun PlayerTransportBar(
             color = SpatialTextMuted,
             modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
         )
+    }
+}
+
+@Composable
+private fun SpatialModeToggleButton(
+    onClick: () -> Unit,
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val activeFillTop = lerp(accentColor, Color.White, 0.30f)
+    val activeFillBottom = lerp(accentColor, Color.White, 0.08f)
+
+    Box(
+        modifier = modifier.size(42.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .then(
+                    if (active) {
+                        Modifier.shadow(
+                            elevation = 10.dp,
+                            shape = CircleShape,
+                            ambientColor = accentColor.copy(alpha = 0.50f),
+                            spotColor = accentColor.copy(alpha = 0.50f)
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .clip(CircleShape)
+                .background(
+                    if (active) {
+                        Brush.verticalGradient(listOf(activeFillTop, activeFillBottom))
+                    } else {
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.07f),
+                                Color.White.copy(alpha = 0.04f)
+                            )
+                        )
+                    }
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (active) Color.White.copy(alpha = 0.70f) else Color.White.copy(alpha = 0.12f),
+                    shape = CircleShape
+                )
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) SpatialObsidian else SpatialTextMuted.copy(alpha = 0.62f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        if (active) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset(y = 8.dp)
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(activeFillTop)
+            )
+        }
     }
 }

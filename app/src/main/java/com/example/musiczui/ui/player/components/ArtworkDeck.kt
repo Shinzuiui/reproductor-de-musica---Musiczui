@@ -2,6 +2,7 @@ package com.example.musiczui.ui.player.components
 
 import android.net.Uri
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -56,12 +57,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -490,41 +496,81 @@ fun ArtworkDeck(
         }
     }
 
+    var lastTappedPresetKey by remember { mutableStateOf<String?>(null) }
+    var presetGlowTrigger by remember { mutableIntStateOf(0) }
+    val presetGlowAnim = remember { Animatable(0f) }
+
+    LaunchedEffect(presetGlowTrigger) {
+        if (presetGlowTrigger == 0) return@LaunchedEffect
+        presetGlowAnim.snapTo(1f)
+        presetGlowAnim.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 1000, easing = FastOutSlowInEasing)
+        )
+    }
+
+    val firePresetGlow: (String) -> Unit = { key ->
+        lastTappedPresetKey = key
+        presetGlowTrigger++
+    }
+
     val presetsRow: @Composable (Modifier) -> Unit = { rowModifier ->
         Row(
-            modifier = rowModifier.horizontalScroll(rememberScrollState()),
+            modifier = rowModifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SpatialPillChip(
+            GlowingPresetChip(
                 label = "Original",
-                selected = false,
-                onClick = { onApplyPreset(1.0f, 0f, 0f) }
+                glowColor = style.accentColor,
+                glowAlpha = if (lastTappedPresetKey == "original") presetGlowAnim.value else 0f,
+                onClick = {
+                    firePresetGlow("original")
+                    onApplyPreset(1.0f, 0f, 0f)
+                }
             )
-            SpatialPillChip(
+            GlowingPresetChip(
                 label = "Nightcore",
                 icon = Icons.Rounded.Bolt,
-                selected = false,
                 accentColor = SpatialIce,
-                onClick = { onApplyPreset(1.15f, 2.0f, 0f) }
+                glowColor = SpatialIce,
+                glowAlpha = if (lastTappedPresetKey == "nightcore") presetGlowAnim.value else 0f,
+                onClick = {
+                    firePresetGlow("nightcore")
+                    onApplyPreset(1.15f, 2.0f, 0f)
+                }
             )
-            SpatialPillChip(
+            GlowingPresetChip(
                 label = "Slowed + Reverb",
                 icon = Icons.Rounded.Waves,
-                selected = false,
                 accentColor = SpatialAmber,
-                onClick = { onApplyPreset(0.85f, -2.0f, 0.35f) }
+                glowColor = SpatialAmber,
+                glowAlpha = if (lastTappedPresetKey == "slowed") presetGlowAnim.value else 0f,
+                onClick = {
+                    firePresetGlow("slowed")
+                    onApplyPreset(0.85f, -2.0f, 0.35f)
+                }
             )
-            SpatialPillChip(
+            GlowingPresetChip(
                 label = "432 Hz",
                 icon = Icons.Rounded.AutoAwesome,
-                selected = false,
-                onClick = { onApplyPreset(1.0f, -0.32f, 0f) }
+                glowColor = style.accentColor,
+                glowAlpha = if (lastTappedPresetKey == "432hz") presetGlowAnim.value else 0f,
+                onClick = {
+                    firePresetGlow("432hz")
+                    onApplyPreset(1.0f, -0.32f, 0f)
+                }
             )
-            SpatialPillChip(
+            GlowingPresetChip(
                 label = "DSP Studio",
                 icon = Icons.Rounded.Tune,
-                selected = false,
-                onClick = onOpenDspStudio
+                glowColor = style.accentColor,
+                glowAlpha = if (lastTappedPresetKey == "dsp") presetGlowAnim.value else 0f,
+                onClick = {
+                    firePresetGlow("dsp")
+                    onOpenDspStudio()
+                }
             )
         }
     }
@@ -580,4 +626,54 @@ fun ArtworkDeck(
             presetsRow(Modifier.fillMaxWidth())
         }
     }
+}
+
+@Composable
+private fun GlowingPresetChip(
+    label: String,
+    glowColor: Color,
+    glowAlpha: Float,
+    onClick: () -> Unit,
+    icon: ImageVector? = null,
+    accentColor: Color = SpatialFrostWhite
+) {
+    SpatialPillChip(
+        label = label,
+        icon = icon,
+        selected = false,
+        accentColor = accentColor,
+        onClick = onClick,
+        modifier = Modifier.drawBehind {
+            if (glowAlpha > 0.01f) {
+                val outerPad = 5.dp.toPx()
+                val midPad = 2.5.dp.toPx()
+                val pillRadius = size.height / 2f
+                drawRoundRect(
+                    color = glowColor.copy(alpha = glowAlpha * 0.20f),
+                    topLeft = Offset(-outerPad, -outerPad),
+                    size = Size(size.width + outerPad * 2f, size.height + outerPad * 2f),
+                    cornerRadius = CornerRadius(pillRadius + outerPad, pillRadius + outerPad)
+                )
+                drawRoundRect(
+                    color = glowColor.copy(alpha = glowAlpha * 0.34f),
+                    topLeft = Offset(-midPad, -midPad),
+                    size = Size(size.width + midPad * 2f, size.height + midPad * 2f),
+                    cornerRadius = CornerRadius(pillRadius + midPad, pillRadius + midPad)
+                )
+                drawRoundRect(
+                    color = glowColor.copy(alpha = glowAlpha * 0.16f),
+                    topLeft = Offset.Zero,
+                    size = size,
+                    cornerRadius = CornerRadius(pillRadius, pillRadius)
+                )
+                drawRoundRect(
+                    color = glowColor.copy(alpha = glowAlpha * 0.92f),
+                    topLeft = Offset.Zero,
+                    size = size,
+                    cornerRadius = CornerRadius(pillRadius, pillRadius),
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+            }
+        }
+    )
 }

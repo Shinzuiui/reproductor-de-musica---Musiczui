@@ -100,6 +100,8 @@ enum class PlayerViewTab {
 fun FullPlayerContent(
     song: Song,
     isPlaying: Boolean,
+    isLoading: Boolean = false,
+    hasPendingPreviousRemote: Boolean = false,
     positionProvider: () -> Long,
     durationProvider: () -> Long,
     isFavorite: Boolean = false,
@@ -199,7 +201,7 @@ fun FullPlayerContent(
     val hasQueueNext = currentQueueIndex + 1 in queueList.indices ||
         pendingYouTubeQueue.isNotEmpty() ||
         (repeatMode == Player.REPEAT_MODE_ALL && queueList.size > 1)
-    val hasQueuePrevious = currentQueueIndex > 0
+    val hasQueuePrevious = currentQueueIndex > 0 || hasPendingPreviousRemote
 
     val nextArtworkUri: Uri? = remember(queueList.size, currentQueueIndex, pendingYouTubeQueue.size, repeatMode) {
         queueList.getOrNull(currentQueueIndex + 1)?.albumArtUri
@@ -222,6 +224,7 @@ fun FullPlayerContent(
             realWaveformBars = realWaveformBars,
             preferRealWaveformStyle = preferRealWaveformStyle,
             isPlaying = isPlaying,
+            isLoading = isLoading,
             positionProvider = positionProvider,
             durationProvider = durationProvider,
             speed = speed,

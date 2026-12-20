@@ -4,17 +4,25 @@ import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.util.LruCache
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyListState
@@ -29,11 +37,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -42,12 +53,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
@@ -69,35 +83,54 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.example.musiczui.util.SpatialToastManager
+import com.example.musiczui.ui.theme.SpatialDanger
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -885,6 +918,42 @@ fun SpatialSearchBar(
     }
 }
 
+fun Modifier.spatialOuterGlow(
+    enabled: Boolean,
+    color: Color,
+    cornerRadius: Dp = 18.dp,
+    spread: Dp = 3.dp
+): Modifier = if (!enabled) this else this.drawBehind {
+    val radiusPx = cornerRadius.toPx()
+    val innerPath = Path().apply {
+        addRoundRect(
+            RoundRect(
+                left = 0f,
+                top = 0f,
+                right = size.width,
+                bottom = size.height,
+                cornerRadius = CornerRadius(radiusPx, radiusPx)
+            )
+        )
+    }
+    clipPath(innerPath, clipOp = ClipOp.Difference) {
+        val outerPad = spread.toPx()
+        val innerPad = outerPad * 0.48f
+        drawRoundRect(
+            color = color.copy(alpha = 0.22f),
+            topLeft = Offset(-outerPad, -outerPad),
+            size = Size(size.width + outerPad * 2f, size.height + outerPad * 2f),
+            cornerRadius = CornerRadius(radiusPx + outerPad, radiusPx + outerPad)
+        )
+        drawRoundRect(
+            color = color.copy(alpha = 0.48f),
+            topLeft = Offset(-innerPad, -innerPad),
+            size = Size(size.width + innerPad * 2f, size.height + innerPad * 2f),
+            cornerRadius = CornerRadius(radiusPx + innerPad, radiusPx + innerPad)
+        )
+    }
+}
+
 /**
  * Tarjeta de carátula cuadrada estilo Apple Music Spatial Grid (Original 1X).
  */
@@ -897,8 +966,10 @@ fun SpatialSquareMediaCard(
     modifier: Modifier = Modifier,
     fallbackIcon: ImageVector = Icons.Rounded.MusicNote,
     overlayBadge: (@Composable BoxScope.() -> Unit)? = null,
-    trailingControl: (@Composable () -> Unit)? = null
+    trailingControl: (@Composable () -> Unit)? = null,
+    isActive: Boolean = false
 ) {
+    val style = LocalSpatialStyle.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -921,12 +992,30 @@ fun SpatialSquareMediaCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .shadow(10.dp, RoundedCornerShape(18.dp), spotColor = Color.Black.copy(alpha = 0.6f))
+                .spatialOuterGlow(
+                    enabled = isActive,
+                    color = style.accentColor,
+                    cornerRadius = 18.dp,
+                    spread = 3.5.dp
+                )
+                .then(
+                    if (!isActive) {
+                        Modifier.shadow(10.dp, RoundedCornerShape(18.dp), spotColor = Color.Black.copy(alpha = 0.6f))
+                    } else {
+                        Modifier
+                    }
+                )
                 .clip(RoundedCornerShape(18.dp))
                 .background(SpatialGlassSurfaceRaised)
                 .border(
-                    width = 1.dp,
-                    brush = Brush.linearGradient(listOf(SpatialBorderLight, SpatialBorderFaint)),
+                    width = if (isActive) 1.6.dp else 1.dp,
+                    brush = Brush.linearGradient(
+                        if (isActive) {
+                            listOf(style.accentColor, style.accentColor.copy(alpha = 0.55f))
+                        } else {
+                            listOf(SpatialBorderLight, SpatialBorderFaint)
+                        }
+                    ),
                     shape = RoundedCornerShape(18.dp)
                 ),
             contentAlignment = Alignment.Center
@@ -960,7 +1049,8 @@ fun SpatialSquareMediaCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = SpatialTextPrimary,
+                    color = if (isActive) style.accentColor else SpatialTextPrimary,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -996,15 +1086,23 @@ fun SpatialSongRowCard(
     menuContent: (@Composable (dismissMenu: () -> Unit) -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val style = LocalSpatialStyle.current
 
     SpatialGlassSurface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 3.5.dp),
+            .padding(vertical = 3.5.dp)
+            .spatialOuterGlow(
+                enabled = isPlaying,
+                color = style.accentColor,
+                cornerRadius = 18.dp,
+                spread = 2.8.dp
+            ),
         shape = RoundedCornerShape(18.dp),
-        containerColor = if (isPlaying) SpatialGlassSurfaceRaised else SpatialGlassSurface.copy(alpha = 0.06f),
+        containerColor = if (isPlaying) SpatialGlassSurface.copy(alpha = 0.10f) else SpatialGlassSurface.copy(alpha = 0.06f),
         selected = isPlaying,
-        accentColor = SpatialFrostWhite,
+        accentColor = if (isPlaying) style.accentColor else SpatialFrostWhite,
+        borderWidth = if (isPlaying) 1.25.dp else 1.dp,
         onClick = onClick
     ) {
         Row(
@@ -1778,15 +1876,38 @@ fun ArtistNewReleaseBanner(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val style = LocalSpatialStyle.current
+    val shape = RoundedCornerShape(18.dp)
     SpatialGlassSurface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.92f),
+        shape = shape,
+        containerColor = style.menuSurfaceColor.copy(alpha = 0.90f),
+        borderWidth = 0.dp,
+        elevationShadow = 10.dp,
         onClick = onClick
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            style.accentColor.copy(alpha = 0.14f),
+                            Color(0x1A0B0D14)
+                        )
+                    )
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            style.accentColor.copy(alpha = 0.45f),
+                            SpatialBorderSubtle,
+                            SpatialBorderFaint
+                        )
+                    ),
+                    shape = shape
+                )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1796,7 +1917,7 @@ fun ArtistNewReleaseBanner(
                     .size(54.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF1A1D27))
-                    .border(1.dp, SpatialBorderSubtle, RoundedCornerShape(10.dp)),
+                    .border(1.dp, style.accentColor.copy(alpha = 0.30f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1832,9 +1953,197 @@ fun ArtistNewReleaseBanner(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = "Abrir nuevo lanzamiento",
-                tint = SpatialTextSecondary,
+                tint = style.accentColor,
                 modifier = Modifier.size(22.dp)
             )
+        }
+    }
+}
+
+@Composable
+fun SpatialToastHost(modifier: Modifier = Modifier) {
+    val event by SpatialToastManager.events.collectAsState()
+    val style = LocalSpatialStyle.current
+
+    LaunchedEffect(event?.id) {
+        val current = event ?: return@LaunchedEffect
+        delay(current.durationMs)
+        SpatialToastManager.dismiss(current.id)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(top = 12.dp, start = 20.dp, end = 20.dp)
+            .zIndex(50f),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        AnimatedVisibility(
+            visible = event != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 } + scaleIn(tween(220), initialScale = 0.94f),
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 2 } + scaleOut(tween(160), targetScale = 0.96f)
+        ) {
+            val active = event ?: return@AnimatedVisibility
+            val borderAccent = if (active.isError) SpatialDanger else style.accentColor
+            SpatialGlassSurface(
+                shape = CircleShape,
+                containerColor = style.menuSurfaceColor.copy(alpha = 0.94f),
+                borderWidth = 0.dp,
+                elevationShadow = 16.dp,
+                onClick = { SpatialToastManager.dismiss(active.id) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    borderAccent.copy(alpha = 0.16f),
+                                    Color(0x140A0C12)
+                                )
+                            )
+                        )
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(
+                                listOf(
+                                    borderAccent.copy(alpha = 0.55f),
+                                    SpatialBorderSubtle
+                                )
+                            ),
+                            shape = CircleShape
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    Icon(
+                        imageVector = if (active.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = borderAccent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = active.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = SpatialTextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SpatialRightScrollbar(
+    listState: LazyListState,
+    itemCount: Int,
+    modifier: Modifier = Modifier
+) {
+    if (itemCount < 6) return
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val thumbSizeDp = 52.dp
+    val thumbSizePx = with(density) { thumbSizeDp.toPx() }
+    var trackHeightPx by remember { mutableFloatStateOf(1f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+
+    val scrollFraction by remember(listState, itemCount) {
+        derivedStateOf {
+            if (itemCount <= 1) 0f
+            else (listState.firstVisibleItemIndex.toFloat() / (itemCount - 1).toFloat()).coerceIn(0f, 1f)
+        }
+    }
+    val activeFraction = if (isDragging) dragFraction else scrollFraction
+
+    Box(
+        modifier = modifier
+            .width(24.dp)
+            .fillMaxHeight()
+            .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+            .pointerInput(itemCount) {
+                detectTapGestures { offset ->
+                    val frac = (offset.y / trackHeightPx).coerceIn(0f, 1f)
+                    dragFraction = frac
+                    val idx = (frac * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
+                    coroutineScope.launch { listState.scrollToItem(idx) }
+                }
+            }
+            .pointerInput(itemCount) {
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        isDragging = true
+                        val frac = (offset.y / trackHeightPx).coerceIn(0f, 1f)
+                        dragFraction = frac
+                        val idx = (frac * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
+                        coroutineScope.launch { listState.scrollToItem(idx) }
+                    },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        val frac = (change.position.y / trackHeightPx).coerceIn(0f, 1f)
+                        dragFraction = frac
+                        val idx = (frac * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
+                        coroutineScope.launch { listState.scrollToItem(idx) }
+                    },
+                    onDragEnd = { isDragging = false },
+                    onDragCancel = { isDragging = false }
+                )
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .width(3.dp)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.12f))
+        )
+        val maxOffsetPx = (trackHeightPx - thumbSizePx).coerceAtLeast(0f)
+        val thumbOffsetY = (activeFraction * maxOffsetPx).roundToInt()
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(x = 0, y = thumbOffsetY) }
+                .align(Alignment.TopCenter)
+                .width(if (isDragging) 10.dp else 6.dp)
+                .height(thumbSizeDp)
+                .clip(CircleShape)
+                .background(if (isDragging) SpatialFrostWhite else Color.White.copy(alpha = 0.55f))
+        )
+    }
+}
+
+@Composable
+fun SpatialScrollToTopButton(
+    visible: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f),
+        exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.85f),
+        modifier = modifier
+    ) {
+        Surface(
+            onClick = onClick,
+            modifier = Modifier
+                .size(44.dp)
+                .shadow(14.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.7f)),
+            shape = CircleShape,
+            color = SpatialFrostWhite
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowUpward,
+                    contentDescription = "Subir al inicio",
+                    tint = SpatialObsidian,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }

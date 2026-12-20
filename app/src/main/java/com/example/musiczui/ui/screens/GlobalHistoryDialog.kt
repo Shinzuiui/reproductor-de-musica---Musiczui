@@ -25,9 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -94,7 +97,10 @@ fun GlobalHistoryDialog(
     onPlayNext: (GlobalHistoryEntry) -> Unit,
     onAddToQueue: (GlobalHistoryEntry) -> Unit,
     onAddToPlaylist: (GlobalHistoryEntry) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onOpenStats: (() -> Unit)? = null,
+    onOpenBackup: (() -> Unit)? = null,
+    onOpenUpdater: (() -> Unit)? = null
 ) {
     val style = LocalSpatialStyle.current
     var selectedFilter by remember { mutableStateOf<MusicSource?>(null) }
@@ -160,7 +166,46 @@ fun GlobalHistoryDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Accesos rápidos: Resumen, Backup y Actualizaciones
+                if (onOpenStats != null || onOpenBackup != null || onOpenUpdater != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onOpenStats != null) {
+                            SpatialPillChip(
+                                label = "Tu resumen",
+                                icon = Icons.Rounded.BarChart,
+                                selected = false,
+                                accentColor = style.accentColor,
+                                onClick = onOpenStats
+                            )
+                        }
+                        if (onOpenBackup != null) {
+                            SpatialPillChip(
+                                label = "Backup",
+                                icon = Icons.Rounded.Backup,
+                                selected = false,
+                                accentColor = style.accentColor,
+                                onClick = onOpenBackup
+                            )
+                        }
+                        if (onOpenUpdater != null) {
+                            SpatialPillChip(
+                                label = "Actualizaciones",
+                                icon = Icons.Rounded.SystemUpdate,
+                                selected = false,
+                                accentColor = style.accentColor,
+                                onClick = onOpenUpdater
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
 
                 // Filtros por origen
                 if (history.isNotEmpty()) {

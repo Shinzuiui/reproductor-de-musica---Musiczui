@@ -2,6 +2,7 @@ package com.example.musiczui.ui.player.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,11 +11,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Balance
+import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FlashOn
@@ -22,18 +28,27 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SurroundSound
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,6 +57,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.example.musiczui.data.CustomDspPreset
+import com.example.musiczui.model.AudioOutputRoute
+import com.example.musiczui.ui.components.SpatialDialog
 import com.example.musiczui.ui.components.SpatialGlassSurface
 import com.example.musiczui.ui.components.SpatialPillChip
 import com.example.musiczui.ui.theme.MonospaceNumbers
@@ -51,9 +69,11 @@ import com.example.musiczui.ui.theme.SpatialDanger
 import com.example.musiczui.ui.theme.SpatialFrostWhite
 import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
 import com.example.musiczui.ui.theme.SpatialIce
+import com.example.musiczui.ui.theme.SpatialObsidian
 import com.example.musiczui.ui.theme.SpatialTextMuted
 import com.example.musiczui.ui.theme.SpatialTextPrimary
 import com.example.musiczui.ui.theme.SpatialTextSecondary
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
@@ -68,6 +88,12 @@ fun DspStudioRack(
     spatialMode: Int = 0,
     spatialIntensity: Float = 0.65f,
     preAmpGainDb: Float,
+    normalizationEnabled: Boolean = true,
+    liveNormDbProvider: () -> Float = { 0f },
+    crossfadeSeconds: Int = 0,
+    currentOutputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
+    autoRouteProfilesEnabled: Boolean = false,
+    customPresets: List<CustomDspPreset> = emptyList(),
     isVinylLinked: Boolean,
     isFormantPreserved: Boolean,
     transientMode: Int = 1,
@@ -82,6 +108,12 @@ fun DspStudioRack(
     onSpatialModeChange: (Int) -> Unit = {},
     onSpatialIntensityChange: (Float) -> Unit = {},
     onPreAmpChange: (Float) -> Unit,
+    onToggleNormalization: () -> Unit = {},
+    onCrossfadeSecondsChange: (Int) -> Unit = {},
+    onToggleAutoRouteProfiles: () -> Unit = {},
+    onSaveCustomPreset: (String) -> Unit = {},
+    onApplyCustomPreset: (CustomDspPreset) -> Unit = {},
+    onDeleteCustomPreset: (String) -> Unit = {},
     onVinylLinkedToggle: () -> Unit,
     onFormantToggle: () -> Unit,
     onTransientModeChange: (Int) -> Unit = {},
@@ -95,6 +127,20 @@ fun DspStudioRack(
     modifier: Modifier = Modifier
 ) {
     var showReverbDetails by remember { mutableStateOf(false) }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var newPresetName by remember { mutableStateOf("") }
+    var liveNormDb by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(normalizationEnabled) {
+        if (!normalizationEnabled) {
+            liveNormDb = 0f
+            return@LaunchedEffect
+        }
+        while (true) {
+            liveNormDb = liveNormDbProvider()
+            delay(650L)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -102,6 +148,111 @@ fun DspStudioRack(
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. Perfiles por salida de audio + Presets personalizados
+        SpatialGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            containerColor = SpatialGlassSurfaceRaised
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val routeIcon = when (currentOutputRoute) {
+                        AudioOutputRoute.BLUETOOTH -> Icons.Rounded.BluetoothAudio
+                        AudioOutputRoute.WIRED -> Icons.Rounded.Headphones
+                        AudioOutputRoute.SPEAKER -> Icons.Rounded.Speaker
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = routeIcon,
+                            contentDescription = null,
+                            tint = if (autoRouteProfilesEnabled) SpatialIce else SpatialTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Perfil por salida • ${currentOutputRoute.label}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SpatialTextPrimary
+                            )
+                            Text(
+                                text = if (autoRouteProfilesEnabled) {
+                                    "Cambia DSP/EQ automático al conectar audífonos"
+                                } else {
+                                    "Guarda un ajuste distinto para altavoz, cable o BT"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SpatialTextMuted
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = autoRouteProfilesEnabled,
+                        onCheckedChange = { onToggleAutoRouteProfiles() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SpatialObsidian,
+                            checkedTrackColor = SpatialIce,
+                            uncheckedThumbColor = SpatialTextSecondary,
+                            uncheckedTrackColor = SpatialGlassSurfaceRaised
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = SpatialBorderSubtle.copy(alpha = 0.45f))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SpatialPillChip(
+                        label = "Guardar",
+                        icon = Icons.Rounded.Add,
+                        selected = false,
+                        accentColor = SpatialIce,
+                        onClick = {
+                            newPresetName = ""
+                            showSavePresetDialog = true
+                        }
+                    )
+                    customPresets.forEach { preset ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            SpatialPillChip(
+                                label = preset.name,
+                                icon = Icons.Rounded.BookmarkBorder,
+                                selected = false,
+                                accentColor = SpatialFrostWhite,
+                                onClick = { onApplyCustomPreset(preset) }
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Eliminar preset ${preset.name}",
+                                tint = SpatialTextMuted,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onDeleteCustomPreset(preset.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
         // 1. Control de Velocidad
         DspSliderCard(
             title = "Velocidad",
@@ -473,7 +624,7 @@ fun DspStudioRack(
             }
         )
 
-        // 6. Ganancia Pre-Amp (Nativo 32-bit Float + Limitador Suave)
+        // 6. Ganancia Pre-Amp + Normalización automática de volumen
         val preAmpSign = if (preAmpGainDb > 0) "+" else ""
         val isHighGain = preAmpGainDb > 6.0f
         DspSliderCard(
@@ -488,8 +639,111 @@ fun DspStudioRack(
             onValueChange = onPreAmpChange,
             warningText = if (isHighGain) {
                 "Limitador suave de estudio activo: protección anti-clipeo"
-            } else null
+            } else null,
+            contentBelow = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VolumeUp,
+                            contentDescription = null,
+                            tint = if (normalizationEnabled) SpatialIce else SpatialTextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Normalización entre fuentes",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SpatialTextPrimary
+                            )
+                            Text(
+                                text = if (normalizationEnabled) {
+                                    val nSign = if (liveNormDb > 0.05f) "+" else ""
+                                    "Empareja Local / YT / SC • Ajuste ${nSign}${"%.1f".format(liveNormDb)} dB"
+                                } else {
+                                    "Volumen original sin compensación"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (normalizationEnabled) SpatialIce.copy(alpha = 0.9f) else SpatialTextMuted
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = normalizationEnabled,
+                        onCheckedChange = { onToggleNormalization() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SpatialObsidian,
+                            checkedTrackColor = SpatialIce,
+                            uncheckedThumbColor = SpatialTextSecondary,
+                            uncheckedTrackColor = SpatialGlassSurfaceRaised
+                        )
+                    )
+                }
+            }
         )
+
+        // 6B. Crossfade configurable (transición suave equal-power)
+        SpatialGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            containerColor = SpatialGlassSurfaceRaised
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            tint = if (crossfadeSeconds > 0) SpatialIce else SpatialTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Crossfade",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SpatialTextPrimary
+                        )
+                    }
+                    Text(
+                        text = if (crossfadeSeconds > 0) "${crossfadeSeconds} s" else "OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (crossfadeSeconds > 0) SpatialIce else SpatialTextMuted
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0 to "Off", 2 to "2 s", 4 to "4 s", 6 to "6 s", 8 to "8 s").forEach { (sec, label) ->
+                        SpatialPillChip(
+                            label = label,
+                            selected = crossfadeSeconds == sec,
+                            accentColor = SpatialIce,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onCrossfadeSecondsChange(sec) }
+                        )
+                    }
+                }
+            }
+        }
 
         // 7. Looper A-B
         LooperBar(
@@ -500,6 +754,38 @@ fun DspStudioRack(
             onSetLoopB = onSetLoopB,
             onToggleLoop = onToggleLoop,
             onClearLoop = onClearLoop
+        )
+    }
+
+    if (showSavePresetDialog) {
+        SpatialDialog(
+            onDismissRequest = { showSavePresetDialog = false },
+            title = "Guardar preset DSP",
+            subtitle = "Guarda velocidad, tono, 3D, reverb, Pre-Amp y normalización",
+            icon = Icons.Rounded.BookmarkBorder,
+            content = {
+                OutlinedTextField(
+                    value = newPresetName,
+                    onValueChange = { if (it.length <= 28) newPresetName = it },
+                    singleLine = true,
+                    placeholder = { Text("Ej: Audífonos Gym, Noche 3D") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            actions = {
+                TextButton(onClick = { showSavePresetDialog = false }) {
+                    Text("Cancelar", color = SpatialTextSecondary)
+                }
+                TextButton(
+                    enabled = newPresetName.isNotBlank(),
+                    onClick = {
+                        onSaveCustomPreset(newPresetName)
+                        showSavePresetDialog = false
+                    }
+                ) {
+                    Text("Guardar", color = SpatialIce)
+                }
+            }
         )
     }
 }

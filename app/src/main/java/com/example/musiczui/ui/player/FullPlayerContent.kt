@@ -56,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.example.musiczui.data.NetworkClient
+import com.example.musiczui.PlaybackService
+import com.example.musiczui.data.CustomDspPreset
+import com.example.musiczui.model.AudioOutputRoute
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
@@ -156,6 +159,17 @@ fun FullPlayerContent(
     onDismiss: () -> Unit = {},
     preAmpGainDb: Float = 0f,
     onPreAmpChange: (Float) -> Unit = {},
+    normalizationEnabled: Boolean = true,
+    onToggleNormalization: () -> Unit = {},
+    crossfadeSeconds: Int = 0,
+    onCrossfadeSecondsChange: (Int) -> Unit = {},
+    currentOutputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
+    autoRouteProfilesEnabled: Boolean = false,
+    onToggleAutoRouteProfiles: () -> Unit = {},
+    customPresets: List<CustomDspPreset> = emptyList(),
+    onSaveCustomPreset: (String) -> Unit = {},
+    onApplyCustomPreset: (CustomDspPreset) -> Unit = {},
+    onDeleteCustomPreset: (String) -> Unit = {},
     playlists: List<Playlist> = emptyList(),
     onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
     onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> },
@@ -481,6 +495,12 @@ fun FullPlayerContent(
                                     spatialMode = spatialMode,
                                     spatialIntensity = spatialIntensity,
                                     preAmpGainDb = preAmpGainDb,
+                                    normalizationEnabled = normalizationEnabled,
+                                    liveNormDbProvider = { PlaybackService.preAmpProcessor?.liveNormCorrectionDb ?: 0f },
+                                    crossfadeSeconds = crossfadeSeconds,
+                                    currentOutputRoute = currentOutputRoute,
+                                    autoRouteProfilesEnabled = autoRouteProfilesEnabled,
+                                    customPresets = customPresets,
                                     isVinylLinked = isVinylLinked,
                                     isFormantPreserved = isFormantPreserved,
                                     transientMode = transientMode,
@@ -495,6 +515,12 @@ fun FullPlayerContent(
                                     onSpatialModeChange = onSpatialModeChange,
                                     onSpatialIntensityChange = onSpatialIntensityChange,
                                     onPreAmpChange = onPreAmpChange,
+                                    onToggleNormalization = onToggleNormalization,
+                                    onCrossfadeSecondsChange = onCrossfadeSecondsChange,
+                                    onToggleAutoRouteProfiles = onToggleAutoRouteProfiles,
+                                    onSaveCustomPreset = onSaveCustomPreset,
+                                    onApplyCustomPreset = onApplyCustomPreset,
+                                    onDeleteCustomPreset = onDeleteCustomPreset,
                                     onVinylLinkedToggle = onVinylLinkedToggle,
                                     onFormantToggle = onFormantToggle,
                                     onTransientModeChange = onTransientModeChange,

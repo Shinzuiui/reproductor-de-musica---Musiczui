@@ -24,8 +24,12 @@ import androidx.media3.common.PlaybackException
 import com.example.musiczui.PlaybackService
 import com.example.musiczui.SoundCloudClient
 import com.example.musiczui.YouTubeHelper
+import com.example.musiczui.data.CustomDspPreset
+import com.example.musiczui.data.DspSettings
 import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.data.OfflineDownloadManager
+import com.example.musiczui.data.RouteDspProfile
+import com.example.musiczui.model.AudioOutputRoute
 import com.example.musiczui.model.GlobalHistoryEntry
 import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.Playlist
@@ -161,6 +165,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     var spatialIntensity by mutableFloatStateOf(0.65f)
         private set
+
+    var normalizationEnabled by mutableStateOf(true)
+        private set
+
+    var crossfadeSeconds by mutableIntStateOf(0)
+        private set
+
+    var autoRouteProfilesEnabled by mutableStateOf(false)
+        private set
+
+    var currentOutputRoute by mutableStateOf(PlaybackService.outputRouteFlow.value)
+        private set
+
+    val customDspPresets = mutableStateListOf<CustomDspPreset>()
+
+    private var hasInitializedOutputRoute = false
 
     private var isUiForeground: Boolean = true
     private val tickerActiveFlow = MutableStateFlow(false)
@@ -550,11 +570,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             reverbPreDelayMs = saved.reverbPreDelayMs
             spatialMode = saved.spatialMode
             spatialIntensity = saved.spatialIntensity
+            normalizationEnabled = saved.normalizationEnabled
 
             val savedPreamp = settingsDataStore.preAmpGainFlow.first()
             preAmpGainDb = savedPreamp
+
+            crossfadeSeconds = settingsDataStore.crossfadeSecondsFlow.first()
+            PlaybackService.setCrossfadeSeconds(crossfadeSeconds)
+
+            autoRouteProfilesEnabled = settingsDataStore.autoRouteProfilesFlow.first()
+            customDspPresets.clear()
+            customDspPresets.addAll(settingsDataStore.getCustomDspPresetsSync())
+
+            PlaybackService.isAbLoopActiveProvider = { isLoopActive && loopA != null && loopB != null }
             applyCurrentDspToHardware()
             PlaybackService.preAmpProcessor?.setGain(savedPreamp)
+            PlaybackService.preAmpProcessor?.setNormalizationEnabled(normalizationEnabled)
 
             val savedShuffle = settingsDataStore.shuffleEnabledFlow.first()
             val savedRepeat = settingsDataStore.repeatModeFlow.first()
@@ -562,6 +593,32 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             repeatMode = savedRepeat
             mediaController?.let { controller ->
                 syncControllerRepeatMode(controller)
+            }
+
+            viewModelScope.launch {
+                PlaybackService.outputRouteFlow.collect { newRoute ->
+                    val prevRoute = currentOutputRoute
+                    if (!hasInitializedOutputRoute) {
+                        hasInitializedOutputRoute = true
+                        currentOutputRoute = newRoute
+                        return@collect
+                    }
+                    if (newRoute == prevRoute) return@collect
+                    if (autoRouteProfilesEnabled) {
+                        settingsDataStore.saveRouteProfileSync(prevRoute, buildCurrentRouteProfile())
+                        currentOutputRoute = newRoute
+                        val targetProfile = settingsDataStore.getRouteProfileSync(newRoute)
+                        if (targetProfile != null) {
+                            applyRouteProfile(targetProfile)
+                            showToast("Perfil DSP cambiado a ${newRoute.label}")
+                        } else {
+                            settingsDataStore.saveRouteProfileSync(newRoute, buildCurrentRouteProfile())
+                            showToast("Perfil ${newRoute.label} inicializado")
+                        }
+                    } else {
+                        currentOutputRoute = newRoute
+                    }
+                }
             }
         }
     }
@@ -591,9 +648,84 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 reverbHighCutHz = reverbHighCutHz,
                 reverbPreDelayMs = reverbPreDelayMs,
                 spatialMode = spatialMode,
-                spatialIntensity = spatialIntensity
+                spatialIntensity = spatialIntensity,
+                normalizationEnabled = normalizationEnabled
             )
+            if (autoRouteProfilesEnabled) {
+                settingsDataStore.saveRouteProfileSync(currentOutputRoute, buildCurrentRouteProfile())
+            }
         }
+    }
+
+    private fun buildCurrentDspSettings(): DspSettings = DspSettings(
+        speed = speed,
+        pitchSemiTones = pitchSemiTones,
+        reverbWet = reverbWet,
+        isVinylLinked = isVinylLinked,
+        isFormantPreserved = isFormantPreserved,
+        transientMode = transientMode,
+        reverbRoomSize = reverbRoomSize,
+        reverbLowCutHz = reverbLowCutHz,
+        reverbHighCutHz = reverbHighCutHz,
+        reverbPreDelayMs = reverbPreDelayMs,
+        spatialMode = spatialMode,
+        spatialIntensity = spatialIntensity,
+        normalizationEnabled = normalizationEnabled
+    )
+
+    private fun buildCurrentRouteProfile(): RouteDspProfile = RouteDspProfile(
+        dsp = buildCurrentDspSettings(),
+        preAmpGainDb = preAmpGainDb,
+        eqEnabled = isEqEnabled,
+        eqBands = eqBandLevels.toList(),
+        bassBoost = bassBoostStrength
+    )
+
+    private fun applyDspSnapshot(dsp: DspSettings, newPreAmpGainDb: Float) {
+        speed = dsp.speed
+        pitchSemiTones = dsp.pitchSemiTones
+        reverbWet = dsp.reverbWet
+        isVinylLinked = dsp.isVinylLinked
+        isFormantPreserved = dsp.isFormantPreserved
+        transientMode = dsp.transientMode
+        reverbRoomSize = dsp.reverbRoomSize
+        reverbLowCutHz = dsp.reverbLowCutHz
+        reverbHighCutHz = dsp.reverbHighCutHz
+        reverbPreDelayMs = dsp.reverbPreDelayMs
+        spatialMode = dsp.spatialMode
+        spatialIntensity = dsp.spatialIntensity
+        normalizationEnabled = dsp.normalizationEnabled
+        preAmpGainDb = newPreAmpGainDb
+        applyCurrentDspToHardware()
+        viewModelScope.launch {
+            settingsDataStore.savePreAmpGain(newPreAmpGainDb)
+        }
+    }
+
+    private fun applyRouteProfile(profile: RouteDspProfile) {
+        applyDspSnapshot(profile.dsp, profile.preAmpGainDb)
+        isEqEnabled = profile.eqEnabled
+        bassBoostStrength = profile.bassBoost
+        try {
+            val eq = PlaybackService.equalizer
+            if (eq != null && profile.eqBands.size == eq.numberOfBands.toInt()) {
+                eqBandLevels.clear()
+                for (i in profile.eqBands.indices) {
+                    val lvl = profile.eqBands[i]
+                    eqBandLevels.add(lvl)
+                    eq.setBandLevel(i.toShort(), lvl.toShort())
+                }
+            }
+            eq?.enabled = profile.eqEnabled
+            PlaybackService.bassBoost?.apply {
+                setStrength((profile.bassBoost * 1000f).toInt().coerceIn(0, 1000).toShort())
+                enabled = profile.eqEnabled && profile.bassBoost > 0f
+            }
+        } catch (e: Exception) {
+            Log.w("Musiczui", "Fallo al aplicar perfil EQ de salida", e)
+        }
+        persistEqSettings()
+        persistDspSettings()
     }
 
     private fun persistQueue() {
@@ -832,7 +964,65 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackService.preAmpProcessor?.setGain(newGainDb)
         viewModelScope.launch {
             settingsDataStore.savePreAmpGain(newGainDb)
+            if (autoRouteProfilesEnabled) {
+                settingsDataStore.saveRouteProfileSync(currentOutputRoute, buildCurrentRouteProfile())
+            }
         }
+    }
+
+    fun toggleNormalization() {
+        normalizationEnabled = !normalizationEnabled
+        PlaybackService.preAmpProcessor?.setNormalizationEnabled(normalizationEnabled)
+        persistDspSettings()
+    }
+
+    fun updateCrossfadeSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(0, 8)
+        crossfadeSeconds = clamped
+        PlaybackService.setCrossfadeSeconds(clamped)
+        viewModelScope.launch {
+            settingsDataStore.saveCrossfadeSeconds(clamped)
+        }
+    }
+
+    fun toggleAutoRouteProfiles() {
+        val next = !autoRouteProfilesEnabled
+        autoRouteProfilesEnabled = next
+        if (next) {
+            settingsDataStore.saveRouteProfileSync(currentOutputRoute, buildCurrentRouteProfile())
+            showToast("Perfil automático activo para ${currentOutputRoute.label}")
+        }
+        viewModelScope.launch {
+            settingsDataStore.saveAutoRouteProfiles(next)
+        }
+    }
+
+    fun saveCustomDspPreset(rawName: String) {
+        val name = rawName.trim().take(28)
+        if (name.isBlank()) return
+        val preset = CustomDspPreset(
+            id = java.util.UUID.randomUUID().toString(),
+            name = name,
+            dsp = buildCurrentDspSettings(),
+            preAmpGainDb = preAmpGainDb
+        )
+        customDspPresets.add(0, preset)
+        while (customDspPresets.size > 16) {
+            customDspPresets.removeAt(customDspPresets.lastIndex)
+        }
+        settingsDataStore.saveCustomDspPresetsSync(customDspPresets.toList())
+        showToast("Preset \"$name\" guardado")
+    }
+
+    fun applyCustomDspPreset(preset: CustomDspPreset) {
+        applyDspSnapshot(preset.dsp, preset.preAmpGainDb)
+        persistDspSettings()
+        showToast("Preset \"${preset.name}\" aplicado")
+    }
+
+    fun deleteCustomDspPreset(presetId: String) {
+        customDspPresets.removeAll { it.id == presetId }
+        settingsDataStore.saveCustomDspPresetsSync(customDspPresets.toList())
     }
 
     fun syncEqualizerFromHardware() {
@@ -947,6 +1137,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 bands = eqBandLevels.toList(),
                 bassBoost = bassBoostStrength
             )
+            if (autoRouteProfilesEnabled) {
+                settingsDataStore.saveRouteProfileSync(currentOutputRoute, buildCurrentRouteProfile())
+            }
         }
     }
 
@@ -1431,13 +1624,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun skipToNextTrack() {
         val controller = mediaController ?: return
         if (controller.hasNextMediaItem()) {
-            controller.seekToNextMediaItem()
-            controller.play()
+            PlaybackService.skipWithCrossfade(isNext = true) {
+                controller.seekToNextMediaItem()
+                controller.play()
+            }
         } else if (pendingYouTubeQueue.isNotEmpty()) {
             playPendingYouTubeTrack(0, autoAdvanceSkipLimit = 3)
         } else if (repeatMode == Player.REPEAT_MODE_ALL && controller.mediaItemCount > 0) {
-            controller.seekToDefaultPosition(0)
-            controller.play()
+            PlaybackService.skipWithCrossfade(isNext = false) {
+                controller.seekToDefaultPosition(0)
+                controller.play()
+            }
         }
     }
 
@@ -1446,7 +1643,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (controller.currentPosition > 3000L || !controller.hasPreviousMediaItem()) {
             controller.seekTo(0L)
         } else {
-            controller.seekToPreviousMediaItem()
+            PlaybackService.skipWithCrossfade(isNext = false) {
+                controller.seekToPreviousMediaItem()
+            }
         }
     }
 
@@ -1456,8 +1655,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun skipToPreviousTrackDirect() {
         val controller = mediaController ?: return
         if (controller.hasPreviousMediaItem()) {
-            controller.seekToPreviousMediaItem()
-            controller.play()
+            PlaybackService.skipWithCrossfade(isNext = false) {
+                controller.seekToPreviousMediaItem()
+                controller.play()
+            }
         } else {
             controller.seekTo(0L)
         }
@@ -2937,7 +3138,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             dsp.updateSpatial3D(spatialMode, spatialIntensity)
         }
         syncPlaybackSpeedToAudioEngine(speed, immediateControllerSync = true)
-        PlaybackService.preAmpProcessor?.setGain(preAmpGainDb)
+        PlaybackService.preAmpProcessor?.apply {
+            setGain(preAmpGainDb)
+            setNormalizationEnabled(normalizationEnabled)
+        }
     }
 
     fun updateTransientMode(mode: Int) {

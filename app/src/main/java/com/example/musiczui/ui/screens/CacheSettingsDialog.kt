@@ -106,7 +106,7 @@ fun CacheSettingsDialog(
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    text = "Guarda pistas de YouTube en tu dispositivo para reproducirlas sin cortes incluso tras días sin conexión.",
+                    text = "Guarda pistas de YouTube y SoundCloud en tu dispositivo para reproducirlas sin cortes incluso tras días sin conexión.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SpatialTextSecondary
                 )

@@ -19,6 +19,12 @@ enum class MusicSource(val label: String) {
     SOUNDCLOUD("SoundCloud")
 }
 
+enum class AudioOutputRoute(val id: String, val label: String) {
+    SPEAKER("SPEAKER", "Altavoz"),
+    WIRED("WIRED", "Cable / USB"),
+    BLUETOOTH("BLUETOOTH", "Bluetooth")
+}
+
 @Immutable
 data class GlobalHistoryEntry(
     val song: Song,

@@ -2,8 +2,16 @@ package com.example.musiczui.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -57,15 +67,25 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,7 +97,10 @@ import com.example.musiczui.YouTubeHelper
 import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.PlaylistDownloadState
+import com.example.musiczui.model.PlaybackOrigin
+import com.example.musiczui.model.PlaybackOriginKind
 import com.example.musiczui.model.Song
+import com.example.musiczui.util.SpatialToastManager
 import com.example.musiczui.ui.components.SpatialActionButton
 import com.example.musiczui.ui.components.SpatialDialog
 import com.example.musiczui.ui.components.SpatialDropdownItem
@@ -93,7 +116,9 @@ import com.example.musiczui.ui.components.SpatialSongRowCard
 import com.example.musiczui.ui.components.SpatialSquareMediaCard
 import com.example.musiczui.ui.components.SpatialThemePickerButton
 import com.example.musiczui.ui.components.rememberSpatialDragReorderState
+import com.example.musiczui.ui.components.spatialOuterGlow
 import com.example.musiczui.ui.components.spatialReorderItemGraphics
+import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.SpatialBorderLight
 import com.example.musiczui.ui.theme.SpatialBorderSubtle
 import com.example.musiczui.ui.theme.SpatialDanger
@@ -116,6 +141,7 @@ fun PlaylistTabScreen(
     favoriteSongs: List<Song> = emptyList(),
     onToggleFavorite: (Song) -> Unit = {},
     currentPlayingSongId: Long?,
+    activePlaybackOrigin: PlaybackOrigin? = null,
     onSongSelected: (Song, List<Song>) -> Unit,
     onShufflePlayAll: (List<Song>) -> Unit,
     onPlayNext: (Song) -> Unit,
@@ -294,7 +320,7 @@ fun PlaylistTabScreen(
                             isImporting = true
                             onImportYouTubePlaylist(importUrl.trim()) { success, msg ->
                                 isImporting = false
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                SpatialToastManager.show(msg, long = true)
                                 if (success) {
                                     showImportDialog = false
                                     importUrl = ""
@@ -353,7 +379,7 @@ fun PlaylistTabScreen(
                             isLinkingAndSyncing = true
                             onSyncYouTubePlaylist(targetPlaylist.id, linkUrlValue.trim(), false) { success, msg ->
                                 isLinkingAndSyncing = false
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                SpatialToastManager.show(msg, long = true)
                                 if (success) {
                                     playlistToLinkUrl = null
                                     linkUrlValue = ""
@@ -460,7 +486,7 @@ fun PlaylistTabScreen(
                                 enabled = !isSyncingActive,
                                 onClick = {
                                     onSyncYouTubePlaylist(activePlaylist.id, null, false) { _, msg ->
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        SpatialToastManager.show(msg)
                                     }
                                 }
                             )
@@ -553,6 +579,14 @@ fun PlaylistTabScreen(
                 }
             } else {
                 val detailListState = rememberLazyListState()
+                var revealedSongKey by remember(activePlaylist.id) { mutableStateOf<String?>(null) }
+                var armedDeleteSongKey by remember(activePlaylist.id) { mutableStateOf<String?>(null) }
+                LaunchedEffect(detailListState.isScrollInProgress) {
+                    if (detailListState.isScrollInProgress && revealedSongKey != null) {
+                        revealedSongKey = null
+                        armedDeleteSongKey = null
+                    }
+                }
                 val reorderState = rememberSpatialDragReorderState(
                     detailListState,
                     activePlaylist.id,
@@ -897,63 +931,106 @@ fun PlaylistTabScreen(
                         val stableKey = detailSongKeys.getOrElse(index) { "pl_fallback_$index" }
                         val trackKey = YouTubeHelper.buildCacheKey(song.sourceUrl)
                         val isTrackOffline = trackKey != null && trackKey in offlineDownloadedKeys
+                        val isRevealed = revealedSongKey == stableKey && !isDragging
+                        val isArmed = armedDeleteSongKey == stableKey && isRevealed
 
-                        SpatialSongRowCard(
-                            title = song.title,
-                            subtitle = song.artist,
-                            artworkUri = song.albumArtUri,
-                            isPlaying = isPlayingThis,
-                            isOfflineDownloaded = isTrackOffline,
+                        SwipeToDeletePlaylistRow(
+                            itemKey = stableKey,
+                            isRevealed = isRevealed,
+                            isArmed = isArmed,
+                            dragEnabled = !isDragging,
                             modifier = Modifier.spatialReorderItemGraphics(isDragging, reorderState.dragOffsetY),
-                            onClick = { onSongSelected(song, activePlaylist.songs) },
-                            trailingContent = if (canReorder) {
-                                {
-                                    SpatialReorderDragHandle(
-                                        state = reorderState,
-                                        itemKey = stableKey,
-                                        index = index,
-                                        itemCount = activePlaylist.songs.size,
-                                        headerOffset = 1,
-                                        onMove = { from, to ->
-                                            onMovePlaylistSong(activePlaylist.id, from, to)
+                            onRevealChange = { open ->
+                                if (open) {
+                                    revealedSongKey = stableKey
+                                    if (armedDeleteSongKey != stableKey) {
+                                        armedDeleteSongKey = null
+                                    }
+                                } else if (revealedSongKey == stableKey) {
+                                    revealedSongKey = null
+                                    armedDeleteSongKey = null
+                                }
+                            },
+                            onArmDelete = {
+                                armedDeleteSongKey = stableKey
+                            },
+                            onConfirmDelete = {
+                                revealedSongKey = null
+                                armedDeleteSongKey = null
+                                if (isFavoritesSpecial) {
+                                    onToggleFavorite(song)
+                                } else {
+                                    onRemoveSongFromPlaylist(activePlaylist.id, song.id)
+                                }
+                            }
+                        ) {
+                            SpatialSongRowCard(
+                                title = song.title,
+                                subtitle = song.artist,
+                                artworkUri = song.albumArtUri,
+                                isPlaying = isPlayingThis,
+                                isOfflineDownloaded = isTrackOffline,
+                                onClick = {
+                                    if (revealedSongKey != null) {
+                                        revealedSongKey = null
+                                        armedDeleteSongKey = null
+                                    } else {
+                                        onSongSelected(song, activePlaylist.songs)
+                                    }
+                                },
+                                trailingContent = if (canReorder) {
+                                    {
+                                        SpatialReorderDragHandle(
+                                            state = reorderState,
+                                            itemKey = stableKey,
+                                            index = index,
+                                            itemCount = activePlaylist.songs.size,
+                                            headerOffset = 1,
+                                            onMove = { from, to ->
+                                                revealedSongKey = null
+                                                armedDeleteSongKey = null
+                                                onMovePlaylistSong(activePlaylist.id, from, to)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                menuContent = { dismissMenu ->
+                                    SpatialDropdownItem(
+                                        text = "Reproducir a continuación",
+                                        icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                        onClick = {
+                                            dismissMenu()
+                                            onPlayNext(song)
+                                        }
+                                    )
+                                    SpatialDropdownItem(
+                                        text = "Agregar al final de la cola",
+                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        onClick = {
+                                            dismissMenu()
+                                            onAddToQueue(song)
+                                        }
+                                    )
+                                    SpatialDropdownItem(
+                                        text = if (isFavoritesSpecial) "Quitar de favoritos" else "Quitar de la playlist",
+                                        icon = if (isFavoritesSpecial) Icons.Rounded.FavoriteBorder else Icons.Rounded.PlaylistRemove,
+                                        tint = SpatialDanger,
+                                        onClick = {
+                                            dismissMenu()
+                                            revealedSongKey = null
+                                            armedDeleteSongKey = null
+                                            if (isFavoritesSpecial) {
+                                                onToggleFavorite(song)
+                                            } else {
+                                                onRemoveSongFromPlaylist(activePlaylist.id, song.id)
+                                            }
                                         }
                                     )
                                 }
-                            } else {
-                                null
-                            },
-                            menuContent = { dismissMenu ->
-                                SpatialDropdownItem(
-                                    text = "Reproducir a continuación",
-                                    icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                                    onClick = {
-                                        dismissMenu()
-                                        onPlayNext(song)
-                                    }
-                                )
-                                SpatialDropdownItem(
-                                    text = "Agregar al final de la cola",
-                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                    onClick = {
-                                        dismissMenu()
-                                        onAddToQueue(song)
-                                    }
-                                )
-                                SpatialDropdownItem(
-                                    text = if (isFavoritesSpecial) "Quitar de favoritos" else "Quitar de la playlist",
-                                    icon = if (isFavoritesSpecial) Icons.Rounded.FavoriteBorder else Icons.Rounded.PlaylistRemove,
-                                    tint = SpatialDanger,
-                                    onClick = {
-                                        dismissMenu()
-                                        if (isFavoritesSpecial) {
-                                            onToggleFavorite(song)
-                                        } else {
-                                            onRemoveSongFromPlaylist(activePlaylist.id, song.id)
-                                        }
-                                    }
-                                )
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -1031,20 +1108,31 @@ fun PlaylistTabScreen(
                         span = { GridItemSpan(2) }
                     ) {
                         val favFirstArt = favoriteSongs.firstOrNull { it.albumArtUri != null }?.albumArtUri
+                        val isFavoritesOriginActive = activePlaybackOrigin?.kind == PlaybackOriginKind.FAVORITES
                         SpatialGlassSurface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(114.dp)
+                                .spatialOuterGlow(
+                                    enabled = isFavoritesOriginActive,
+                                    color = SpatialRose,
+                                    cornerRadius = 24.dp,
+                                    spread = 4.dp
+                                )
                                 .border(
-                                    width = 1.dp,
+                                    width = if (isFavoritesOriginActive) 1.6.dp else 1.dp,
                                     brush = Brush.linearGradient(
-                                        listOf(SpatialRose.copy(alpha = 0.55f), SpatialBorderSubtle)
+                                        if (isFavoritesOriginActive) {
+                                            listOf(SpatialRose, SpatialFrostWhite.copy(alpha = 0.65f))
+                                        } else {
+                                            listOf(SpatialRose.copy(alpha = 0.55f), SpatialBorderSubtle)
+                                        }
                                     ),
                                     shape = RoundedCornerShape(24.dp)
                                 ),
                             shape = RoundedCornerShape(24.dp),
                             containerColor = Color.Transparent,
-                            elevationShadow = 14.dp,
+                            elevationShadow = 0.dp,
                             onClick = { onSelectPlaylistId(FAVORITES_PLAYLIST_ID) }
                         ) {
                             Box(
@@ -1249,8 +1337,12 @@ fun PlaylistTabScreen(
                             playlist.isDownloadedOffline &&
                             cardOfflineCount >= cardRemoteKeys.size
 
+                        val isPlaylistOriginActive = activePlaybackOrigin?.kind == PlaybackOriginKind.PLAYLIST &&
+                            activePlaybackOrigin.playlistId == playlist.id
+
                         SpatialSquareMediaCard(
                             title = playlist.name,
+                            isActive = isPlaylistOriginActive,
                             subtitle = buildString {
                                 append("${playlist.songs.size} canciones")
                                 when {
@@ -1392,7 +1484,7 @@ fun PlaylistTabScreen(
                                                     onClick = {
                                                         menuExpanded = false
                                                         onSyncYouTubePlaylist(playlist.id, null, false) { _, msg ->
-                                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                            SpatialToastManager.show(msg)
                                                         }
                                                     }
                                                 )
@@ -1488,6 +1580,140 @@ fun PlaylistTabScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SwipeToDeletePlaylistRow(
+    itemKey: String,
+    isRevealed: Boolean,
+    isArmed: Boolean,
+    dragEnabled: Boolean,
+    onRevealChange: (Boolean) -> Unit,
+    onArmDelete: () -> Unit,
+    onConfirmDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val style = LocalSpatialStyle.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val revealWidthPx = with(density) { 68.dp.toPx() }
+    val offsetX = remember(itemKey) { Animatable(0f) }
+
+    LaunchedEffect(isRevealed) {
+        val target = if (isRevealed) -revealWidthPx else 0f
+        if (offsetX.value != target) {
+            offsetX.animateTo(
+                targetValue = target,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+            )
+        }
+    }
+
+    val buttonBg by animateColorAsState(
+        targetValue = if (isArmed) Color(0xE647111A) else style.dockSurfaceColor,
+        animationSpec = tween(durationMillis = 160),
+        label = "swipeTrashBg"
+    )
+    val buttonBorder by animateColorAsState(
+        targetValue = if (isArmed) SpatialDanger else SpatialBorderSubtle,
+        animationSpec = tween(durationMillis = 160),
+        label = "swipeTrashBorder"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (isArmed) SpatialDanger else SpatialTextSecondary,
+        animationSpec = tween(durationMillis = 160),
+        label = "swipeTrashIcon"
+    )
+    val buttonScale by animateFloatAsState(
+        targetValue = if (isArmed) 1.07f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "swipeTrashScale"
+    )
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        if (isRevealed || offsetX.value < -1f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 2.dp, top = 3.5.dp, bottom = 3.5.dp)
+                    .size(56.dp)
+                    .scale(buttonScale)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(buttonBg)
+                    .border(
+                        width = if (isArmed) 1.4.dp else 1.dp,
+                        color = buttonBorder,
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .clickable {
+                        if (isArmed) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onConfirmDelete()
+                        } else {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onArmDelete()
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isArmed) Icons.Rounded.Delete else Icons.Rounded.DeleteOutline,
+                    contentDescription = if (isArmed) "Confirmar eliminación" else "Eliminar de la lista",
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(x = offsetX.value.roundToInt(), y = 0) }
+                .then(
+                    if (dragEnabled) {
+                        Modifier.pointerInput(itemKey, revealWidthPx) {
+                            detectHorizontalDragGestures(
+                                onHorizontalDrag = { change, dragAmount ->
+                                    val next = (offsetX.value + dragAmount).coerceIn(-revealWidthPx * 1.15f, 0f)
+                                    if (next < 0f || offsetX.value < 0f) {
+                                        change.consume()
+                                        coroutineScope.launch {
+                                            offsetX.snapTo(next)
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    val shouldOpen = -offsetX.value > revealWidthPx * 0.40f
+                                    onRevealChange(shouldOpen)
+                                    coroutineScope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = if (shouldOpen) -revealWidthPx else 0f,
+                                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    val shouldOpen = -offsetX.value > revealWidthPx * 0.40f
+                                    onRevealChange(shouldOpen)
+                                    coroutineScope.launch {
+                                        offsetX.animateTo(
+                                            targetValue = if (shouldOpen) -revealWidthPx else 0f,
+                                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            content()
         }
     }
 }

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Whatshot
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -60,10 +61,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +83,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.musiczui.model.ArtistNewRelease
+import com.example.musiczui.model.PlaybackOrigin
+import com.example.musiczui.model.PlaybackOriginKind
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
@@ -93,11 +99,14 @@ import com.example.musiczui.ui.components.SpatialDropdownMenu
 import com.example.musiczui.ui.components.SpatialGlassIconButton
 import com.example.musiczui.ui.components.SpatialGlassSurface
 import com.example.musiczui.ui.components.SpatialPillChip
+import com.example.musiczui.ui.components.SpatialRightScrollbar
+import com.example.musiczui.ui.components.SpatialScrollToTopButton
 import com.example.musiczui.ui.components.SpatialSearchBar
 import com.example.musiczui.ui.components.SpatialSectionHeader
 import com.example.musiczui.ui.components.SpatialSongRowCard
 import com.example.musiczui.ui.components.SpatialSquareMediaCard
 import com.example.musiczui.ui.components.SpatialThemePickerButton
+import com.example.musiczui.ui.components.spatialOuterGlow
 import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.SpatialBorderLight
 import com.example.musiczui.ui.theme.SpatialBorderSubtle
@@ -181,6 +190,14 @@ fun YouTubeSearchTab(
     selectedThemeMode: SpatialThemeMode,
     onSelectThemeMode: (SpatialThemeMode) -> Unit,
     onPlayYouTubeWithQueue: (Song, List<YouTubeSearchResult>) -> Unit,
+    onPlayAlbumTrackWithQueue: (Song, List<YouTubeSearchResult>, List<YouTubeSearchResult>) -> Unit = { song, next, _ ->
+        onPlayYouTubeWithQueue(song, next)
+    },
+    isLoadingMoreSearch: Boolean = false,
+    searchReachedEnd: Boolean = false,
+    onLoadMoreSearchResults: () -> Unit = {},
+    currentPlayingSongUrl: String? = null,
+    activePlaybackOrigin: PlaybackOrigin? = null,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     recentSongs: List<YouTubeSearchResult> = emptyList(),
@@ -210,6 +227,9 @@ fun YouTubeSearchTab(
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
 
     val searchListState = rememberLazyListState()
+    val allArtistAlbumsListState = remember(viewingArtist?.url) { LazyListState() }
+    val allArtistSongsListState = remember(viewingArtist?.url) { LazyListState() }
+    val coroutineScope = rememberCoroutineScope()
 
     BackHandler(
         enabled = isTabVisible && (
@@ -227,9 +247,24 @@ fun YouTubeSearchTab(
         }
     }
 
-    LaunchedEffect(searchResults, foundArtist) {
-        if (searchResults.isNotEmpty() || foundArtist != null) {
+    val firstSearchResultUrl = searchResults.firstOrNull()?.url
+    LaunchedEffect(foundArtist?.url, firstSearchResultUrl) {
+        if (firstSearchResultUrl != null || foundArtist != null) {
             searchListState.scrollToItem(0)
+        }
+    }
+
+    val shouldLoadMoreYt by remember(searchListState, searchResults.size) {
+        derivedStateOf {
+            val total = searchListState.layoutInfo.totalItemsCount
+            val last = searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && searchResults.isNotEmpty() && last >= total - 4
+        }
+    }
+
+    LaunchedEffect(shouldLoadMoreYt, isLoadingMoreSearch, searchReachedEnd) {
+        if (shouldLoadMoreYt && !isLoadingMoreSearch && !searchReachedEnd) {
+            onLoadMoreSearchResults()
         }
     }
 
@@ -390,14 +425,15 @@ fun YouTubeSearchTab(
                         title = item.title,
                         subtitle = viewingAlbum.artist,
                         artworkUri = item.thumbnailUrl ?: viewingAlbum.thumbnailUrl,
-                        isPlaying = false,
+                        isPlaying = currentPlayingSongUrl != null && currentPlayingSongUrl == item.url,
                         leadingIndex = index + 1,
                         trailingBadge = item.durationText,
                         onClick = {
                             if (!isExtractingStream) {
-                                val remainingFromHere = albumTracks.drop(index + 1)
-                                onExtractItem(item, false, "Cargando audio...") { song, _ ->
-                                    onPlayYouTubeWithQueue(song, remainingFromHere)
+                                val previousTracks = albumTracks.subList(0, index).toList()
+                                val nextTracks = albumTracks.drop(index + 1)
+                                onExtractItem(item, false, "") { song, _ ->
+                                    onPlayAlbumTrackWithQueue(song, nextTracks, previousTracks)
                                 }
                             }
                         },
@@ -451,6 +487,7 @@ fun YouTubeSearchTab(
             }
 
             LazyColumn(
+                state = allArtistAlbumsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomContentPadding)
             ) {
@@ -504,11 +541,14 @@ fun YouTubeSearchTab(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             for (album in rowItems) {
+                                val isAlbumActive = activePlaybackOrigin?.kind == PlaybackOriginKind.YOUTUBE_ALBUM &&
+                                    activePlaybackOrigin.album?.url == album.url
                                 SpatialSquareMediaCard(
                                     title = album.title,
                                     subtitle = album.trackCountText,
                                     artworkModel = album.thumbnailUrl,
                                     fallbackIcon = Icons.Rounded.Album,
+                                    isActive = isAlbumActive,
                                     modifier = Modifier.weight(1f),
                                     onClick = { onOpenAlbum(album) }
                                 )
@@ -540,11 +580,14 @@ fun YouTubeSearchTab(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             for (single in rowItems) {
+                                val isSingleActive = activePlaybackOrigin?.kind == PlaybackOriginKind.YOUTUBE_ALBUM &&
+                                    activePlaybackOrigin.album?.url == single.url
                                 SpatialSquareMediaCard(
                                     title = single.title,
                                     subtitle = single.trackCountText,
                                     artworkModel = single.thumbnailUrl,
                                     fallbackIcon = Icons.Rounded.Album,
+                                    isActive = isSingleActive,
                                     modifier = Modifier.weight(1f),
                                     onClick = { onOpenAlbum(single) }
                                 )
@@ -599,6 +642,7 @@ fun YouTubeSearchTab(
             }
 
             LazyColumn(
+                state = allArtistSongsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding)
             ) {
@@ -777,6 +821,7 @@ fun YouTubeSearchTab(
             }
 
             LazyColumn(
+                state = allArtistSongsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding)
             ) {
@@ -961,11 +1006,14 @@ fun YouTubeSearchTab(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 items(previewReleases, key = { "alb_card_${it.url}" }) { album ->
+                                    val isAlbumActive = activePlaybackOrigin?.kind == PlaybackOriginKind.YOUTUBE_ALBUM &&
+                                        activePlaybackOrigin.album?.url == album.url
                                     SpatialSquareMediaCard(
                                         title = album.title,
                                         subtitle = album.trackCountText,
                                         artworkModel = album.thumbnailUrl,
                                         fallbackIcon = Icons.Rounded.Album,
+                                        isActive = isAlbumActive,
                                         modifier = Modifier.width(142.dp),
                                         onClick = { onOpenAlbum(album) }
                                     )
@@ -1499,7 +1547,7 @@ fun YouTubeSearchTab(
                                         SpatialGlassSurface(
                                             modifier = Modifier.width(96.dp),
                                             shape = RoundedCornerShape(18.dp),
-                                            containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.5f),
+                                            containerColor = style.menuSurfaceColor.copy(alpha = 0.68f),
                                             onClick = { onOpenArtist(relArtist) }
                                         ) {
                                             Column(
@@ -1717,11 +1765,15 @@ fun YouTubeSearchTab(
                     }
                 }
             } else {
-                LazyColumn(
-                    state = searchListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = bottomContentPadding)
-                ) {
+                val showScrollToTop by remember(searchListState) {
+                    derivedStateOf { searchListState.firstVisibleItemIndex > 2 }
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = searchListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 14.dp, end = 22.dp, top = 6.dp, bottom = bottomContentPadding)
+                    ) {
                     foundArtist?.let { artistResult ->
                         item {
                             SpatialGlassSurface(
@@ -1804,16 +1856,26 @@ fun YouTubeSearchTab(
                         key = { idx, item -> "${item.url}_$idx" }
                     ) { _, item ->
                         var menuExpanded by remember { mutableStateOf(false) }
+                        val isRowPlaying = currentPlayingSongUrl != null && currentPlayingSongUrl == item.url
 
                         SpatialGlassSurface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.5.dp),
+                                .padding(vertical = 3.5.dp)
+                                .spatialOuterGlow(
+                                    enabled = isRowPlaying,
+                                    color = style.accentColor,
+                                    cornerRadius = 18.dp,
+                                    spread = 2.8.dp
+                                ),
                             shape = RoundedCornerShape(18.dp),
-                            containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.08f),
+                            containerColor = if (isRowPlaying) SpatialGlassSurfaceRaised.copy(alpha = 0.10f) else SpatialGlassSurfaceRaised.copy(alpha = 0.08f),
+                            selected = isRowPlaying,
+                            accentColor = style.accentColor,
+                            borderWidth = if (isRowPlaying) 1.25.dp else 1.dp,
                             enabled = !isExtractingStream,
                             onClick = {
-                                onExtractItem(item, true, "Iniciando radio de YouTube...") { song, related ->
+                                onExtractItem(item, true, "") { song, related ->
                                     onPlayYouTubeWithQueue(song, related)
                                 }
                             }
@@ -1909,6 +1971,52 @@ fun YouTubeSearchTab(
                             }
                         }
                     }
+
+                    if (isLoadingMoreSearch) {
+                        item(key = "yt_search_loading_more") {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 14.dp)
+                                    .clip(CircleShape),
+                                color = style.accentColor,
+                                trackColor = Color.White.copy(alpha = 0.14f)
+                            )
+                        }
+                    } else if (searchReachedEnd && searchResults.isNotEmpty()) {
+                        item(key = "yt_search_end") {
+                            Text(
+                                text = "No se encontraron más resultados",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextMuted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp)
+                            )
+                        }
+                    }
+                    }
+
+                    SpatialRightScrollbar(
+                        listState = searchListState,
+                        itemCount = searchResults.size + (if (foundArtist != null) 1 else 0),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = 8.dp, bottom = bottomContentPadding + 8.dp, end = 2.dp)
+                    )
+
+                    SpatialScrollToTopButton(
+                        visible = showScrollToTop,
+                        onClick = {
+                            coroutineScope.launch {
+                                searchListState.animateScrollToItem(0)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = bottomContentPadding + 10.dp)
+                    )
                 }
             }
         }

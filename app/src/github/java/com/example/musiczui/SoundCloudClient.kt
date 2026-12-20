@@ -957,7 +957,7 @@ object SoundCloudClient {
                                     Triple(parsed, dedupKey, durMs)
                                 }
 
-                            Result.success(deduplicateTrackResults(ranked, maxItems = 25))
+                            Result.success(deduplicateTrackResults(ranked, maxItems = 25) to nextUrl)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
@@ -972,14 +972,61 @@ object SoundCloudClient {
                             tracksRes.exceptionOrNull() ?: IOException("Error buscando en SoundCloud")
                         )
                     }
+                    val (songs, nextHref) = tracksRes.getOrDefault(emptyList<YouTubeSearchResult>() to null)
 
                     Result.success(
                         YouTubeSearchResponse(
                             artist = artist,
-                            songs = tracksRes.getOrDefault(emptyList())
+                            songs = songs,
+                            nextContinuation = nextHref
                         )
                     )
                 }
+            }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun searchMoreTracks(
+        nextHref: String,
+        query: String
+    ): Result<Pair<List<YouTubeSearchResult>, String?>> = withContext(Dispatchers.IO) {
+        try {
+            withTimeout(18_000L) {
+                val queryNorm = normalizeSearchText(query)
+                val queryTokens = tokenizeForMatch(queryNorm)
+                val queryWantsMix = listOf("mix", "set", "session", "radio", "boiler room", "podcast")
+                    .any { containsTerm(queryNorm, it) }
+
+                val obj = apiGetJson(nextHref)
+                val coll = obj.optJSONArray("collection") ?: JSONArray()
+                val rawPool = mutableListOf<JSONObject>()
+                val seenRawUrls = HashSet<String>()
+                for (i in 0 until coll.length()) {
+                    val t = coll.optJSONObject(i) ?: continue
+                    if (!isTrackPlayable(t)) continue
+                    val permalink = t.optNonNullString("permalink_url") ?: continue
+                    if (!seenRawUrls.add(permalink)) continue
+                    rawPool.add(t)
+                }
+                val ranked = rawPool
+                    .map { t -> t to scoreTrackCandidate(t, queryNorm, queryTokens, queryWantsMix) }
+                    .sortedByDescending { it.second }
+                    .mapNotNull { (t, _) ->
+                        val parsed = parseTrackToSearchResult(t, requirePlayable = false) ?: return@mapNotNull null
+                        val dedupKey = buildDedupTitleKey(
+                            parsed.title,
+                            t.optJSONObject("user")?.optString("username", "").orEmpty()
+                        )
+                        Triple(parsed, dedupKey, t.optLong("duration", 0L))
+                    }
+                val nextUrl = obj.optNonNullString("next_href")?.takeIf { it != nextHref }
+                Result.success(deduplicateTrackResults(ranked, maxItems = 40) to nextUrl)
             }
         } catch (e: TimeoutCancellationException) {
             Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))

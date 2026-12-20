@@ -50,6 +50,7 @@ import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.theme.ArtworkEffect
 import com.example.musiczui.ui.theme.SpatialThemeMode
 import com.example.musiczui.util.LocalWaveformExtractor
+import com.example.musiczui.util.SpatialToastManager
 import com.example.musiczui.util.WAVEFORM_BAR_COUNT
 import com.example.musiczui.util.cleanArtistDisplayName
 import com.example.musiczui.util.extractPrimaryArtistName
@@ -134,7 +135,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
 
     val pendingYouTubeQueue = mutableStateListOf<YouTubeSearchResult>()
+    val pendingPreviousRemoteTracks = mutableStateListOf<YouTubeSearchResult>()
+    val hasPendingPreviousRemote: Boolean
+        get() = pendingPreviousRemoteTracks.isNotEmpty()
     private var isPrefetchingYouTube = false
+    var isPlaybackBuffering by mutableStateOf(false)
+        private set
+    private var isLoadingDirectTrack by mutableStateOf(false)
+    val isPlayButtonLoading: Boolean
+        get() = isPlaybackBuffering || isLoadingDirectTrack || ytIsExtractingStream || scIsExtractingStream
 
     // Efectos DSP nativos (RubberBand / Freeverb)
     var speed by mutableFloatStateOf(1f)
@@ -258,6 +267,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var ytSearchError by mutableStateOf<String?>(null)
         private set
+    private var ytSearchContinuation: String? = null
+    var ytIsLoadingMoreSearch by mutableStateOf(false)
+        private set
+    var ytSearchReachedEnd by mutableStateOf(false)
+        private set
+    private var ytLoadMoreJob: Job? = null
     var ytSearchResults by mutableStateOf(settingsDataStore.getSavedYtResultsSync())
         private set
     var ytFoundArtist by mutableStateOf(settingsDataStore.getSavedYtArtistSync())
@@ -330,6 +345,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         private set
     var scSearchError by mutableStateOf<String?>(null)
         private set
+    private var scSearchNextHref: String? = null
+    var scIsLoadingMoreSearch by mutableStateOf(false)
+        private set
+    var scSearchReachedEnd by mutableStateOf(false)
+        private set
+    private var scLoadMoreJob: Job? = null
     var scSearchResults by mutableStateOf(settingsDataStore.getSavedScResultsSync())
         private set
     var scFoundArtist by mutableStateOf(settingsDataStore.getSavedScArtistSync())
@@ -459,7 +480,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun showToast(message: String) {
         activeToast?.cancel()
-        activeToast = Toast.makeText(context, message, Toast.LENGTH_SHORT).apply { show() }
+        SpatialToastManager.show(message)
     }
 
     private val playerListener = object : Player.Listener {
@@ -485,7 +506,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (stopForSleepTimer) {
                 mediaController?.pause()
                 cancelSleepTimer()
-                Toast.makeText(context, "🌙 Temporizador: Reproducción finalizada", Toast.LENGTH_SHORT).show()
+                SpatialToastManager.show("🌙 Temporizador: Reproducción finalizada")
             }
 
             mediaController?.let { controller ->
@@ -539,10 +560,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            isPlaybackBuffering = playbackState == Player.STATE_BUFFERING
             if (playbackState == Player.STATE_ENDED) {
                 if (isSleepTimerAtEndOfSong) {
                     cancelSleepTimer()
-                    Toast.makeText(context, "🌙 Temporizador: Reproducción finalizada", Toast.LENGTH_SHORT).show()
+                    SpatialToastManager.show("🌙 Temporizador: Reproducción finalizada")
                     return
                 }
                 if (pendingYouTubeQueue.isNotEmpty()) {
@@ -1251,7 +1273,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             ?: queue.find { it.id == selectedSong.id }
             ?: selectedSong
         if (isOfflineUncached(targetSong)) {
-            Toast.makeText(context, "Sin conexión: esta canción no está guardada en caché", Toast.LENGTH_SHORT).show()
+            SpatialToastManager.show("Sin conexión: esta canción no está guardada en caché")
             return
         }
         playSongQueueInternal(targetSong, queue, shuffleStart, clearPendingYouTube)
@@ -1276,6 +1298,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         cancelPendingYouTubeFetches()
         if (clearPendingYouTube) {
             pendingYouTubeQueue.clear()
+            pendingPreviousRemoteTracks.clear()
         }
         unshuffledQueue = if (clearPendingYouTube) queue.toList() else emptyList()
 
@@ -1346,11 +1369,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun playYouTubeWithQueue(firstSong: Song, pendingTracks: List<YouTubeSearchResult>) {
+    fun playYouTubeWithQueue(
+        firstSong: Song,
+        pendingTracks: List<YouTubeSearchResult>,
+        previousTracks: List<YouTubeSearchResult> = emptyList(),
+        shuffleAlbum: Boolean = false
+    ) {
         cancelPendingYouTubeFetches()
+        pendingPreviousRemoteTracks.clear()
         pendingYouTubeQueue.clear()
-        pendingYouTubeQueue.addAll(pendingTracks)
-        playSongQueue(firstSong, listOf(firstSong), shuffleStart = false, clearPendingYouTube = false)
+        if (shuffleAlbum) {
+            val combined = (previousTracks + pendingTracks).shuffled()
+            pendingYouTubeQueue.addAll(combined)
+        } else {
+            pendingPreviousRemoteTracks.addAll(previousTracks)
+            pendingYouTubeQueue.addAll(pendingTracks)
+        }
+        playSongQueue(firstSong, listOf(firstSong), shuffleStart = shuffleAlbum, clearPendingYouTube = false)
         prefetchNextYouTubeTrack()
     }
 
@@ -1458,7 +1493,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             isPrefetchingYouTube = true
-            Toast.makeText(context, "Cargando: ${targetTrack.title}", Toast.LENGTH_SHORT).show()
+            isLoadingDirectTrack = true
             pendingPlayJob = viewModelScope.launch {
                 var shouldSkipToNext = false
                 try {
@@ -1494,6 +1529,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 } finally {
                     if (activeEpoch == queueEpoch) {
                         isPrefetchingYouTube = false
+                        isLoadingDirectTrack = false
                     }
                 }
                 if (shouldSkipToNext && activeEpoch == queueEpoch) {
@@ -1535,7 +1571,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 unshuffledQueue = unshuffledQueue + songToInsert
             }
             persistQueue()
-            Toast.makeText(context, "⏭ Siguiente: ${songToInsert.title}", Toast.LENGTH_SHORT).show()
+            SpatialToastManager.show("⏭ Siguiente: ${songToInsert.title}")
         }
     }
 
@@ -1550,7 +1586,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 unshuffledQueue = unshuffledQueue + songToAdd
             }
             persistQueue()
-            Toast.makeText(context, "➕ En cola: ${songToAdd.title}", Toast.LENGTH_SHORT).show()
+            SpatialToastManager.show("➕ En cola: ${songToAdd.title}")
         }
     }
 
@@ -1559,7 +1595,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val targetSong = queueList.getOrNull(targetIndex) ?: return
 
         if (isOfflineUncached(targetSong)) {
-            Toast.makeText(context, "Sin conexión: esta canción no está guardada en caché", Toast.LENGTH_SHORT).show()
+            SpatialToastManager.show("Sin conexión: esta canción no está guardada en caché")
             return
         }
 
@@ -1606,7 +1642,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 currentQueueIndex = controller.currentMediaItemIndex
                 persistQueue()
-                Toast.makeText(context, "Movida a siguiente", Toast.LENGTH_SHORT).show()
+                SpatialToastManager.show("Movida a siguiente")
             }
         }
     }
@@ -1637,7 +1673,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (controller.mediaItemCount == 0 && (queueList.isNotEmpty() || currentSong != null)) {
             currentSong?.let { song ->
                 if (isOfflineUncached(song)) {
-                    Toast.makeText(context, "Sin conexión: esta canción no está guardada en caché", Toast.LENGTH_SHORT).show()
+                    SpatialToastManager.show("Sin conexión: esta canción no está guardada en caché")
                     return
                 }
             }
@@ -1654,7 +1690,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             currentSong?.let { song ->
                 if (isOfflineUncached(song)) {
-                    Toast.makeText(context, "Sin conexión: esta canción no está guardada en caché", Toast.LENGTH_SHORT).show()
+                    SpatialToastManager.show("Sin conexión: esta canción no está guardada en caché")
                     return
                 }
             }
@@ -1688,12 +1724,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun skipToPreviousTrack() {
         val controller = mediaController ?: return
-        if (controller.currentPosition > 3000L || !controller.hasPreviousMediaItem()) {
+        if (controller.currentPosition > 3000L) {
             controller.seekTo(0L)
-        } else {
+        } else if (controller.hasPreviousMediaItem()) {
             PlaybackService.skipWithCrossfade(isNext = false) {
                 controller.seekToPreviousMediaItem()
             }
+        } else if (pendingPreviousRemoteTracks.isNotEmpty()) {
+            playPreviousPendingRemoteTrack()
+        } else {
+            controller.seekTo(0L)
         }
     }
 
@@ -1707,8 +1747,51 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 controller.seekToPreviousMediaItem()
                 controller.play()
             }
+        } else if (pendingPreviousRemoteTracks.isNotEmpty()) {
+            playPreviousPendingRemoteTrack()
         } else {
             controller.seekTo(0L)
+        }
+    }
+
+    private fun playPreviousPendingRemoteTrack() {
+        if (pendingPreviousRemoteTracks.isEmpty() || isLoadingDirectTrack) return
+        val activeEpoch = queueEpoch
+        val prevTrack = pendingPreviousRemoteTracks.removeAt(pendingPreviousRemoteTracks.lastIndex)
+        isLoadingDirectTrack = true
+        pendingPlayJob = viewModelScope.launch {
+            try {
+                val res = if (NetworkClient.isSoundCloudUrl(prevTrack.url)) {
+                    SoundCloudClient.extractSongFromUrl(prevTrack.url, fetchRelated = false)
+                } else {
+                    YouTubeHelper.extractSongFromUrl(prevTrack.url, fetchRelated = false)
+                }
+                if (activeEpoch != queueEpoch || !isActive) return@launch
+                res.onSuccess { (song, _) ->
+                    if (activeEpoch != queueEpoch) return@onSuccess
+                    mediaController?.let { controller ->
+                        controller.addMediaItem(0, song.toMediaItem())
+                        queueList.add(0, song)
+                        controller.seekToDefaultPosition(0)
+                        controller.play()
+                        currentQueueIndex = 0
+                        currentSong = song
+                        currentPosition = 0L
+                        syncControllerRepeatMode(controller)
+                        persistQueue()
+                    }
+                }.onFailure { err ->
+                    showToast(YouTubeHelper.getFriendlyErrorMessage(err, context))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showToast(YouTubeHelper.getFriendlyErrorMessage(t, context))
+            } finally {
+                if (activeEpoch == queueEpoch) {
+                    isLoadingDirectTrack = false
+                }
+            }
         }
     }
 
@@ -1886,7 +1969,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         ytIsExtractingStream = true
-        showToast(loadingMessage)
         viewModelScope.launch {
             try {
                 val res = YouTubeHelper.extractSongFromUrl(item.url, fetchRelated = fetchRelated)
@@ -1975,6 +2057,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             ytIsSearching = true
+            ytLoadMoreJob?.cancel()
+            ytSearchContinuation = null
+            ytIsLoadingMoreSearch = false
+            ytSearchReachedEnd = false
             ytFoundArtist = null
             ytSearchResults = emptyList()
             viewModelScope.launch {
@@ -1984,6 +2070,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         lastCompletedYtQuery = cleanInput
                         ytFoundArtist = response.artist
                         ytSearchResults = response.songs
+                        ytSearchContinuation = response.nextContinuation
+                        ytSearchReachedEnd = response.nextContinuation.isNullOrBlank()
                         ytSearchError = null
                         settingsDataStore.saveYouTubeSearchStateSync(cleanInput, response.artist, response.songs)
                         if (response.songs.isEmpty()) {
@@ -2007,8 +2095,49 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun loadMoreYouTubeSearchResults() {
+        val token = ytSearchContinuation
+        if (token.isNullOrBlank() || ytIsLoadingMoreSearch || ytSearchReachedEnd || ytIsSearching) return
+        val expectedQuery = lastCompletedYtQuery
+        ytIsLoadingMoreSearch = true
+        ytLoadMoreJob = viewModelScope.launch {
+            try {
+                val res = YouTubeHelper.searchMoreSongs(token)
+                if (expectedQuery != lastCompletedYtQuery) return@launch
+                res.onSuccess { (moreSongs, nextToken) ->
+                    val existingUrls = ytSearchResults.mapTo(HashSet()) { it.url }
+                    val uniqueNew = moreSongs.filter { existingUrls.add(it.url) }
+                    if (uniqueNew.isEmpty()) {
+                        ytSearchContinuation = null
+                        ytSearchReachedEnd = true
+                    } else {
+                        ytSearchResults = ytSearchResults + uniqueNew
+                        ytSearchContinuation = nextToken
+                        ytSearchReachedEnd = nextToken.isNullOrBlank()
+                    }
+                }.onFailure {
+                    ytSearchReachedEnd = true
+                    ytSearchContinuation = null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                ytSearchReachedEnd = true
+                ytSearchContinuation = null
+            } finally {
+                if (expectedQuery == lastCompletedYtQuery) {
+                    ytIsLoadingMoreSearch = false
+                }
+            }
+        }
+    }
+
     fun goBackInYouTubeSearch() {
         if (ytIsSearching) return
+        ytLoadMoreJob?.cancel()
+        ytSearchContinuation = null
+        ytIsLoadingMoreSearch = false
+        ytSearchReachedEnd = false
         ytSearchError = null
         if (ytSearchHistoryStack.isNotEmpty()) {
             val prev = ytSearchHistoryStack.removeAt(ytSearchHistoryStack.lastIndex)
@@ -2361,6 +2490,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         ytArtistSongsEndpoint = null
         ytArtistAlbumsEndpoint = null
         ytArtistSinglesEndpoint = null
+        ytLoadMoreJob?.cancel()
+        ytSearchContinuation = null
+        ytIsLoadingMoreSearch = false
+        ytSearchReachedEnd = false
         ytSearchHistoryStack.clear()
         ytQuery = ""
         lastCompletedYtQuery = ""
@@ -2382,6 +2515,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         scAllArtistAlbums = emptyList()
         scArtistSongsEndpoint = null
         scArtistAlbumsEndpoint = null
+        scLoadMoreJob?.cancel()
+        scSearchNextHref = null
+        scIsLoadingMoreSearch = false
+        scSearchReachedEnd = false
         scSearchHistoryStack.clear()
         scQuery = ""
         lastCompletedScQuery = ""
@@ -2466,7 +2603,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (scIsExtractingStream) return
         scIsExtractingStream = true
-        showToast(loadingMessage)
         viewModelScope.launch {
             try {
                 val res = SoundCloudClient.extractSongFromUrl(item.url, fetchRelated = fetchRelated)
@@ -2549,6 +2685,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             scIsSearching = true
+            scLoadMoreJob?.cancel()
+            scSearchNextHref = null
+            scIsLoadingMoreSearch = false
+            scSearchReachedEnd = false
             scFoundArtist = null
             scSearchResults = emptyList()
             viewModelScope.launch {
@@ -2558,6 +2698,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         lastCompletedScQuery = cleanInput
                         scFoundArtist = response.artist
                         scSearchResults = response.songs
+                        scSearchNextHref = response.nextContinuation
+                        scSearchReachedEnd = response.nextContinuation.isNullOrBlank()
                         scSearchError = null
                         settingsDataStore.saveSoundCloudSearchStateSync(cleanInput, response.artist, response.songs)
                         if (response.songs.isEmpty()) {
@@ -2581,8 +2723,49 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun loadMoreSoundCloudSearchResults() {
+        val nextHref = scSearchNextHref
+        if (nextHref.isNullOrBlank() || scIsLoadingMoreSearch || scSearchReachedEnd || scIsSearching) return
+        val expectedQuery = lastCompletedScQuery
+        scIsLoadingMoreSearch = true
+        scLoadMoreJob = viewModelScope.launch {
+            try {
+                val res = SoundCloudClient.searchMoreTracks(nextHref, expectedQuery)
+                if (expectedQuery != lastCompletedScQuery) return@launch
+                res.onSuccess { (moreSongs, updatedNextHref) ->
+                    val existingUrls = scSearchResults.mapTo(HashSet()) { it.url }
+                    val uniqueNew = moreSongs.filter { existingUrls.add(it.url) }
+                    if (uniqueNew.isEmpty()) {
+                        scSearchNextHref = null
+                        scSearchReachedEnd = true
+                    } else {
+                        scSearchResults = scSearchResults + uniqueNew
+                        scSearchNextHref = updatedNextHref
+                        scSearchReachedEnd = updatedNextHref.isNullOrBlank()
+                    }
+                }.onFailure {
+                    scSearchReachedEnd = true
+                    scSearchNextHref = null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                scSearchReachedEnd = true
+                scSearchNextHref = null
+            } finally {
+                if (expectedQuery == lastCompletedScQuery) {
+                    scIsLoadingMoreSearch = false
+                }
+            }
+        }
+    }
+
     fun goBackInSoundCloudSearch() {
         if (scIsSearching) return
+        scLoadMoreJob?.cancel()
+        scSearchNextHref = null
+        scIsLoadingMoreSearch = false
+        scSearchReachedEnd = false
         scSearchError = null
         if (scSearchHistoryStack.isNotEmpty()) {
             val prev = scSearchHistoryStack.removeAt(scSearchHistoryStack.lastIndex)
@@ -3475,16 +3658,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     queueList.addAll(updated)
                     controller?.let { applyReorderedQueueToController(it, updated, curIdx) }
                 }
-                showToast("🔀 Cola aleatoria activada")
-            } else {
-                showToast("🔁 Modo aleatorio desactivado")
             }
             persistQueue()
             return
         }
 
         if (queueList.size <= 1) {
-            showToast(if (newShuffle) "🔀 Aleatorio activado" else "🔁 Aleatorio desactivado")
             return
         }
 
@@ -3505,7 +3684,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
             controller?.let { applyReorderedQueueToController(it, newQueue, 0) }
             persistQueue()
-            showToast("🔀 Cola aleatoria activada")
         } else {
             if (unshuffledQueue.isNotEmpty()) {
                 val curIdx = (controller?.currentMediaItemIndex ?: currentQueueIndex)
@@ -3525,7 +3703,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     persistQueue()
                 }
             }
-            showToast("🔁 Orden secuencial restaurado")
         }
     }
 
@@ -3748,7 +3925,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val totalSeconds = minutes * 60L
         sleepTimerRemainingSeconds = totalSeconds
         isSleepTimerAtEndOfSong = false
-        Toast.makeText(context, "🌙 Apagado en $minutes minutos", Toast.LENGTH_SHORT).show()
+        SpatialToastManager.show("🌙 Apagado en $minutes minutos")
 
         sleepTimerJob = viewModelScope.launch {
             var remaining = totalSeconds
@@ -3768,7 +3945,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 mediaController?.pause()
                 mediaController?.volume = 1.0f // Restaura el volumen para la próxima reproducción
                 cancelSleepTimer()
-                Toast.makeText(context, "🌙 Música pausada por temporizador", Toast.LENGTH_SHORT).show()
+                SpatialToastManager.show("🌙 Música pausada por temporizador")
             }
         }
     }
@@ -3776,7 +3953,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun setSleepTimerEndOfSong() {
         cancelSleepTimer()
         isSleepTimerAtEndOfSong = true
-        Toast.makeText(context, "🌙 Se apagará al terminar esta canción", Toast.LENGTH_SHORT).show()
+        SpatialToastManager.show("🌙 Se apagará al terminar esta canción")
     }
 
     fun cancelSleepTimer() {
@@ -3802,11 +3979,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (currentSong?.let { it.isSameTrackAs(song) } == true) {
                 isCurrentSongFavorite = !exists
             }
-            Toast.makeText(
-                context,
-                if (!exists) "❤️ Agregada a favoritos" else "🤍 Eliminada de favoritos",
-                Toast.LENGTH_SHORT
-            ).show()
         }
     }
 
@@ -3857,7 +4029,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 PlaybackService.clearCache(context)
             }
             refreshCacheSize()
-            Toast.makeText(context, "Caché temporal de YouTube vaciado", Toast.LENGTH_SHORT).show()
+            SpatialToastManager.show("Caché temporal de YouTube vaciado")
         }
     }
 
@@ -3929,7 +4101,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val newPlaylist = Playlist(name = clean)
         playlists.add(0, newPlaylist)
         persistPlaylistsSnapshot()
-        Toast.makeText(context, "Playlist \"$clean\" creada", Toast.LENGTH_SHORT).show()
+        SpatialToastManager.show("Playlist \"$clean\" creada")
     }
 
     fun createPlaylistAndAddSong(name: String, song: Song) {
@@ -3938,7 +4110,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val newPlaylist = Playlist(name = clean, songs = listOf(song))
         playlists.add(0, newPlaylist)
         persistPlaylistsSnapshot()
-        Toast.makeText(context, "Playlist \"$clean\" creada y canción agregada", Toast.LENGTH_SHORT).show()
+        SpatialToastManager.show("Playlist \"$clean\" creada y canción agregada")
     }
 
     fun renamePlaylist(id: String, newName: String) {
@@ -3948,7 +4120,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (idx != -1) {
             playlists[idx] = playlists[idx].copy(name = clean)
             persistPlaylistsSnapshot()
-            Toast.makeText(context, "Playlist renombrada", Toast.LENGTH_SHORT).show()
+            SpatialToastManager.show("Playlist renombrada")
         }
     }
 
@@ -3963,7 +4135,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 viewModelScope.launch { refreshCacheSize() }
             }
         }
-        Toast.makeText(context, "Playlist eliminada", Toast.LENGTH_SHORT).show()
+        SpatialToastManager.show("Playlist eliminada")
     }
 
     private fun trackDismissKey(song: Song): String? =
@@ -3986,12 +4158,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 playlists[idx] = updated
                 persistPlaylistsSnapshot()
-                Toast.makeText(context, "Agregada a \"${current.name}\"", Toast.LENGTH_SHORT).show()
+                SpatialToastManager.show("Agregada a \"${current.name}\"")
                 if (updated.isDownloadedOffline && !song.sourceUrl.isNullOrBlank()) {
                     startPlaylistDownloadInternal(updated, autoSilent = true)
                 }
             } else {
-                Toast.makeText(context, "Ya está en \"${current.name}\"", Toast.LENGTH_SHORT).show()
+                SpatialToastManager.show("Ya está en \"${current.name}\"")
             }
         }
     }
@@ -4183,11 +4355,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         val isSoundCloud = NetworkClient.isSoundCloudUrl(cleanUrl)
         viewModelScope.launch {
-            Toast.makeText(
-                context,
-                if (isSoundCloud) "Extrayendo desde SoundCloud..." else "Extrayendo playlist de YouTube...",
-                Toast.LENGTH_SHORT
-            ).show()
+            SpatialToastManager.show(
+                if (isSoundCloud) "Extrayendo desde SoundCloud..." else "Extrayendo playlist de YouTube..."
+            )
             try {
                 val res = if (isSoundCloud) {
                     SoundCloudClient.extractPlaylistOrLikes(cleanUrl)

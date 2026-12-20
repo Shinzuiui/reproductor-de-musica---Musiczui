@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.musiczui.model.AudioOutputRoute
 import com.example.musiczui.model.GlobalHistoryEntry
 import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.Playlist
@@ -33,7 +34,23 @@ data class DspSettings(
     val reverbHighCutHz: Float = 6500f,
     val reverbPreDelayMs: Float = 18f,
     val spatialMode: Int = 0, // 0: Off, 1: Estudio, 2: Sala 3D, 3: HRTF, 4: 8D Orbital
-    val spatialIntensity: Float = 0.65f
+    val spatialIntensity: Float = 0.65f,
+    val normalizationEnabled: Boolean = true
+)
+
+data class RouteDspProfile(
+    val dsp: DspSettings,
+    val preAmpGainDb: Float = 0.0f,
+    val eqEnabled: Boolean = false,
+    val eqBands: List<Int> = emptyList(),
+    val bassBoost: Float = 0.0f
+)
+
+data class CustomDspPreset(
+    val id: String,
+    val name: String,
+    val dsp: DspSettings,
+    val preAmpGainDb: Float = 0.0f
 )
 
 data class LastPlayedTrack(
@@ -576,6 +593,9 @@ class SettingsDataStore(private val context: Context) {
         val KEY_FORMANT = booleanPreferencesKey("dsp_formant")
         val KEY_TRANSIENT_MODE = intPreferencesKey("dsp_transient_mode")
         val KEY_PREAMP_GAIN = floatPreferencesKey("dsp_preamp_gain_db")
+        val KEY_NORMALIZATION_ENABLED = booleanPreferencesKey("dsp_normalization_enabled")
+        val KEY_CROSSFADE_SECONDS = intPreferencesKey("player_crossfade_seconds")
+        val KEY_AUTO_ROUTE_PROFILES = booleanPreferencesKey("dsp_auto_route_profiles")
 
         // EQ Keys
         val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
@@ -697,9 +717,18 @@ class SettingsDataStore(private val context: Context) {
             reverbHighCutHz = prefs[KEY_REVERB_HIGH_CUT] ?: 6500f,
             reverbPreDelayMs = prefs[KEY_REVERB_PREDELAY] ?: 18f,
             spatialMode = prefs[KEY_SPATIAL_MODE] ?: 0,
-            spatialIntensity = prefs[KEY_SPATIAL_INTENSITY] ?: 0.65f
+            spatialIntensity = prefs[KEY_SPATIAL_INTENSITY] ?: 0.65f,
+            normalizationEnabled = prefs[KEY_NORMALIZATION_ENABLED] ?: true
         )
     }.distinctUntilChanged()
+
+    val crossfadeSecondsFlow: Flow<Int> = context.dataStore.data
+        .map { prefs -> (prefs[KEY_CROSSFADE_SECONDS] ?: 0).coerceIn(0, 8) }
+        .distinctUntilChanged()
+
+    val autoRouteProfilesFlow: Flow<Boolean> = context.dataStore.data
+        .map { prefs -> prefs[KEY_AUTO_ROUTE_PROFILES] ?: false }
+        .distinctUntilChanged()
 
     val preAmpGainFlow: Flow<Float> = context.dataStore.data
         .map { prefs -> prefs[KEY_PREAMP_GAIN] ?: 0.0f }
@@ -826,7 +855,8 @@ class SettingsDataStore(private val context: Context) {
         reverbHighCutHz: Float = 6500f,
         reverbPreDelayMs: Float = 18f,
         spatialMode: Int = 0,
-        spatialIntensity: Float = 0.65f
+        spatialIntensity: Float = 0.65f,
+        normalizationEnabled: Boolean = true
     ) {
         context.dataStore.edit { prefs ->
             prefs[KEY_SPEED] = speed
@@ -841,7 +871,118 @@ class SettingsDataStore(private val context: Context) {
             prefs[KEY_REVERB_PREDELAY] = reverbPreDelayMs
             prefs[KEY_SPATIAL_MODE] = spatialMode
             prefs[KEY_SPATIAL_INTENSITY] = spatialIntensity
+            prefs[KEY_NORMALIZATION_ENABLED] = normalizationEnabled
         }
+    }
+
+    suspend fun saveCrossfadeSeconds(seconds: Int) {
+        context.dataStore.edit { prefs -> prefs[KEY_CROSSFADE_SECONDS] = seconds.coerceIn(0, 8) }
+    }
+
+    suspend fun saveAutoRouteProfiles(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[KEY_AUTO_ROUTE_PROFILES] = enabled }
+    }
+
+    private fun dspSettingsToJson(dsp: DspSettings): JSONObject = JSONObject().apply {
+        put("speed", dsp.speed.toDouble())
+        put("pitchSemiTones", dsp.pitchSemiTones.toDouble())
+        put("reverbWet", dsp.reverbWet.toDouble())
+        put("isVinylLinked", dsp.isVinylLinked)
+        put("isFormantPreserved", dsp.isFormantPreserved)
+        put("transientMode", dsp.transientMode)
+        put("reverbRoomSize", dsp.reverbRoomSize.toDouble())
+        put("reverbLowCutHz", dsp.reverbLowCutHz.toDouble())
+        put("reverbHighCutHz", dsp.reverbHighCutHz.toDouble())
+        put("reverbPreDelayMs", dsp.reverbPreDelayMs.toDouble())
+        put("spatialMode", dsp.spatialMode)
+        put("spatialIntensity", dsp.spatialIntensity.toDouble())
+        put("normalizationEnabled", dsp.normalizationEnabled)
+    }
+
+    private fun parseDspSettingsJson(obj: JSONObject): DspSettings = DspSettings(
+        speed = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.5f, 2.0f),
+        pitchSemiTones = obj.optDouble("pitchSemiTones", 0.0).toFloat().coerceIn(-12f, 12f),
+        reverbWet = obj.optDouble("reverbWet", 0.0).toFloat().coerceIn(0f, 1f),
+        isVinylLinked = obj.optBoolean("isVinylLinked", false),
+        isFormantPreserved = obj.optBoolean("isFormantPreserved", false),
+        transientMode = obj.optInt("transientMode", 1).coerceIn(0, 2),
+        reverbRoomSize = obj.optDouble("reverbRoomSize", 0.55).toFloat().coerceIn(0.15f, 0.92f),
+        reverbLowCutHz = obj.optDouble("reverbLowCutHz", 150.0).toFloat().coerceIn(20f, 500f),
+        reverbHighCutHz = obj.optDouble("reverbHighCutHz", 6500.0).toFloat().coerceIn(1500f, 16000f),
+        reverbPreDelayMs = obj.optDouble("reverbPreDelayMs", 18.0).toFloat().coerceIn(0f, 80f),
+        spatialMode = obj.optInt("spatialMode", 0).coerceIn(0, 4),
+        spatialIntensity = obj.optDouble("spatialIntensity", 0.65).toFloat().coerceIn(0f, 1f),
+        normalizationEnabled = obj.optBoolean("normalizationEnabled", true)
+    )
+
+    fun getRouteProfileSync(route: AudioOutputRoute): RouteDspProfile? {
+        val raw = uiPrefs.getString("dsp_route_profile_${route.id}", null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val dspObj = obj.optJSONObject("dsp") ?: return null
+            val bandsArr = obj.optJSONArray("eqBands")
+            val bands = if (bandsArr != null) {
+                List(bandsArr.length()) { bandsArr.optInt(it, 0) }
+            } else {
+                emptyList()
+            }
+            RouteDspProfile(
+                dsp = parseDspSettingsJson(dspObj),
+                preAmpGainDb = obj.optDouble("preAmpGainDb", 0.0).toFloat().coerceIn(-10f, 10f),
+                eqEnabled = obj.optBoolean("eqEnabled", false),
+                eqBands = bands,
+                bassBoost = obj.optDouble("bassBoost", 0.0).toFloat().coerceIn(0f, 1f)
+            )
+        }.getOrNull()
+    }
+
+    fun saveRouteProfileSync(route: AudioOutputRoute, profile: RouteDspProfile) {
+        val obj = JSONObject().apply {
+            put("dsp", dspSettingsToJson(profile.dsp))
+            put("preAmpGainDb", profile.preAmpGainDb.toDouble())
+            put("eqEnabled", profile.eqEnabled)
+            put("eqBands", JSONArray(profile.eqBands))
+            put("bassBoost", profile.bassBoost.toDouble())
+        }
+        uiPrefs.edit().putString("dsp_route_profile_${route.id}", obj.toString()).apply()
+    }
+
+    fun getCustomDspPresetsSync(): List<CustomDspPreset> {
+        val raw = uiPrefs.getString("custom_dsp_presets_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").takeIf { it.isNotBlank() } ?: continue
+                    val name = obj.optString("name", "").takeIf { it.isNotBlank() } ?: continue
+                    val dspObj = obj.optJSONObject("dsp") ?: continue
+                    add(
+                        CustomDspPreset(
+                            id = id,
+                            name = name,
+                            dsp = parseDspSettingsJson(dspObj),
+                            preAmpGainDb = obj.optDouble("preAmpGainDb", 0.0).toFloat().coerceIn(-10f, 10f)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCustomDspPresetsSync(presets: List<CustomDspPreset>) {
+        val arr = JSONArray()
+        for (p in presets.take(16)) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("dsp", dspSettingsToJson(p.dsp))
+                    put("preAmpGainDb", p.preAmpGainDb.toDouble())
+                }
+            )
+        }
+        uiPrefs.edit().putString("custom_dsp_presets_json", arr.toString()).apply()
     }
 
     suspend fun savePreAmpGain(gainDb: Float) {

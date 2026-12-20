@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes as SystemAudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.BassBoost
@@ -20,6 +22,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import com.example.musiczui.data.NetworkClient
+import com.example.musiczui.model.AudioOutputRoute
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -58,10 +61,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.TreeSet
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 private class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
     @Volatile
@@ -149,6 +158,7 @@ class PlaybackService : MediaSessionService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var audioManager: AudioManager? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var audioFocusChangeListener: AudioManager.OnAudioFocusChangeListener? = null
     private var hasAudioFocus = false
@@ -165,6 +175,69 @@ class PlaybackService : MediaSessionService() {
     private var preWarmingKey: String? = null
     private var currentWakeMode: Int = C.WAKE_MODE_LOCAL
 
+    private var activePlayerRef: ExoPlayer? = null
+    private var fadeInStartMs = 0L
+    private var fadeInDurationMs = 0L
+    private var isManualCrossfading = false
+    private var isTrackEndFading = false
+    private var manualFadeOutRunnable: Runnable? = null
+    private val crossfadeTickRunnable = object : Runnable {
+        override fun run() {
+            val player = activePlayerRef ?: return
+            val cfSec = crossfadeDurationSec
+            if (cfSec <= 0 || !player.isPlaying) {
+                if (!isManualCrossfading && player.volume != 1f) {
+                    player.volume = 1f
+                }
+                isTrackEndFading = false
+                return
+            }
+
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (isManualCrossfading) {
+                mainHandler.postDelayed(this, 40L)
+                return
+            }
+
+            // 1. Fade-in al entrar una pista nueva
+            if (fadeInDurationMs > 0L) {
+                val elapsed = (now - fadeInStartMs).coerceAtLeast(0L)
+                if (elapsed >= fadeInDurationMs) {
+                    player.volume = 1f
+                    fadeInDurationMs = 0L
+                } else {
+                    val t = elapsed.toDouble() / fadeInDurationMs.toDouble()
+                    player.volume = sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
+                }
+            } else {
+                // 2. Fade-out automático antes de terminar la canción
+                val durationMs = player.duration
+                val canAutoFade = durationMs != C.TIME_UNSET &&
+                    player.repeatMode != Player.REPEAT_MODE_ONE &&
+                    player.hasNextMediaItem() &&
+                    !isAbLoopActiveProvider()
+                val crossfadeMs = cfSec * 1000L
+                if (canAutoFade && durationMs >= crossfadeMs * 2L + 2_000L) {
+                    val speed = player.playbackParameters.speed.coerceAtLeast(0.25f)
+                    val remainingRealMs = ((durationMs - player.currentPosition).coerceAtLeast(0L) / speed).toLong()
+                    if (remainingRealMs in 0L..crossfadeMs) {
+                        isTrackEndFading = true
+                        val progressOut = 1.0 - (remainingRealMs.toDouble() / crossfadeMs.toDouble())
+                        player.volume = cos(progressOut * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
+                    } else if (isTrackEndFading) {
+                        isTrackEndFading = false
+                        player.volume = 1f
+                    }
+                } else if (isTrackEndFading || player.volume != 1f) {
+                    isTrackEndFading = false
+                    player.volume = 1f
+                }
+            }
+
+            mainHandler.postDelayed(this, 50L)
+        }
+    }
+
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "musiczui_playback_channel"
 
@@ -174,6 +247,50 @@ class PlaybackService : MediaSessionService() {
         private var downloadCache: SimpleCache? = null
         private var offlineCache: SimpleCache? = null
         private var cacheEvictor: DynamicLruCacheEvictor? = null
+
+        private val _outputRouteFlow = MutableStateFlow(AudioOutputRoute.SPEAKER)
+        val outputRouteFlow: StateFlow<AudioOutputRoute> = _outputRouteFlow.asStateFlow()
+
+        @Volatile
+        var crossfadeDurationSec: Int = 0
+            private set
+
+        @Volatile
+        var isAbLoopActiveProvider: () -> Boolean = { false }
+
+        @Volatile
+        private var activeServiceInstance: PlaybackService? = null
+
+        fun setCrossfadeSeconds(seconds: Int) {
+            val clamped = seconds.coerceIn(0, 8)
+            crossfadeDurationSec = clamped
+            activeServiceInstance?.let { svc ->
+                svc.mainHandler.post {
+                    if (clamped == 0) {
+                        svc.manualFadeOutRunnable?.let { svc.mainHandler.removeCallbacks(it) }
+                        svc.manualFadeOutRunnable = null
+                        svc.isManualCrossfading = false
+                        svc.isTrackEndFading = false
+                        svc.fadeInDurationMs = 0L
+                        svc.mainHandler.removeCallbacks(svc.crossfadeTickRunnable)
+                        svc.activePlayerRef?.volume = 1f
+                    } else if (svc.activePlayerRef?.isPlaying == true) {
+                        svc.mainHandler.removeCallbacks(svc.crossfadeTickRunnable)
+                        svc.mainHandler.post(svc.crossfadeTickRunnable)
+                    }
+                }
+            }
+        }
+
+        fun skipWithCrossfade(isNext: Boolean, fallbackDirect: () -> Unit) {
+            val svc = activeServiceInstance
+            val player = svc?.activePlayerRef
+            if (svc == null || player == null || crossfadeDurationSec <= 0 || !player.isPlaying) {
+                fallbackDirect()
+                return
+            }
+            svc.performManualCrossfadeSkip(isNext, fallbackDirect)
+        }
 
         var equalizer: Equalizer? = null
             private set
@@ -192,6 +309,28 @@ class PlaybackService : MediaSessionService() {
 
         private fun getOfflineCacheDir(context: Context): File =
             File(context.noBackupFilesDir, "offline_media_cache")
+
+        fun getOfflineSoundCloudDir(context: Context): File =
+            File(context.noBackupFilesDir, "offline_sc_hls")
+
+        fun getOfflineSoundCloudEntryDir(context: Context, cacheKey: String): File =
+            File(getOfflineSoundCloudDir(context), cacheKey)
+
+        fun getOfflineSoundCloudLocalFile(context: Context, cacheKey: String?): File? {
+            if (cacheKey.isNullOrBlank() || !cacheKey.startsWith("sc_")) return null
+            val entryDir = getOfflineSoundCloudEntryDir(context, cacheKey)
+            val marker = File(entryDir, ".complete")
+            if (!marker.exists()) return null
+            val m3u8 = File(entryDir, "playlist.m3u8")
+            if (m3u8.exists() && m3u8.length() > 0L) return m3u8
+            val audio = entryDir.listFiles()?.firstOrNull {
+                it.isFile && it.name.startsWith("audio.") && it.length() > 0L
+            }
+            return audio
+        }
+
+        fun isSoundCloudOfflineDownloaded(context: Context, cacheKey: String?): Boolean =
+            getOfflineSoundCloudLocalFile(context, cacheKey) != null
 
         fun registerSourceUrl(cacheKey: String?, sourceUrl: String?) {
             if (!cacheKey.isNullOrBlank() && !sourceUrl.isNullOrBlank()) {
@@ -242,6 +381,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         private fun isFreshSoundCloudMediaUrl(uri: Uri): Boolean {
+            if (uri.scheme.equals("file", ignoreCase = true)) return true
             val uriStr = uri.toString()
             if (!NetworkClient.isSoundCloudCdnMediaUrl(uriStr)) return false
             val isManifest = uri.path?.endsWith(".m3u8", ignoreCase = true) == true ||
@@ -270,6 +410,14 @@ class PlaybackService : MediaSessionService() {
         }
 
         fun resolveFreshStreamUrl(cacheKey: String?, fallbackUri: Uri): String {
+            if (fallbackUri.scheme.equals("file", ignoreCase = true)) {
+                return fallbackUri.toString()
+            }
+            activeServiceInstance?.let { svc ->
+                getOfflineSoundCloudLocalFile(svc.applicationContext, cacheKey)?.let { local ->
+                    return Uri.fromFile(local).toString()
+                }
+            }
             val bypassCache = cacheKey != null && forceResolveKeys.contains(cacheKey)
             if (!bypassCache && (isFreshGoogleVideoUrl(fallbackUri) || isFreshSoundCloudMediaUrl(fallbackUri))) {
                 return fallbackUri.toString()
@@ -452,8 +600,9 @@ class PlaybackService : MediaSessionService() {
         }
 
         fun getOfflineCacheSizeBytes(context: Context): Long {
-            offlineCache?.let { return it.cacheSpace }
-            return walkDirSize(getOfflineCacheDir(context.applicationContext))
+            val ytBytes = offlineCache?.cacheSpace ?: walkDirSize(getOfflineCacheDir(context.applicationContext))
+            val scBytes = walkDirSize(getOfflineSoundCloudDir(context.applicationContext))
+            return ytBytes + scBytes
         }
 
         private fun isCacheFullyPopulated(cache: SimpleCache, key: String): Boolean {
@@ -469,6 +618,9 @@ class PlaybackService : MediaSessionService() {
 
         fun isTrackOfflineDownloadedByKey(context: Context, cacheKey: String?): Boolean {
             if (cacheKey.isNullOrBlank()) return false
+            if (cacheKey.startsWith("sc_")) {
+                return isSoundCloudOfflineDownloaded(context, cacheKey)
+            }
             return try {
                 isCacheFullyPopulated(getOfflineCache(context), cacheKey)
             } catch (_: Exception) {
@@ -486,6 +638,9 @@ class PlaybackService : MediaSessionService() {
             minBytes: Long = 32L * 1024L
         ): Boolean {
             if (cacheKey.isNullOrBlank()) return false
+            if (cacheKey.startsWith("sc_") && isSoundCloudOfflineDownloaded(context, cacheKey)) {
+                return true
+            }
             return try {
                 hasMinBytesInCache(getOfflineCache(context), cacheKey, minBytes) ||
                     hasMinBytesInCache(getCache(context), cacheKey, minBytes)
@@ -523,6 +678,19 @@ class PlaybackService : MediaSessionService() {
             } catch (e: Exception) {
                 Log.e("Musiczui", "Fallo al limpiar descargas huérfanas", e)
             }
+            try {
+                val scRoot = getOfflineSoundCloudDir(context)
+                if (scRoot.exists()) {
+                    scRoot.listFiles()?.forEach { dir ->
+                        val cleanKey = dir.name.removeSuffix(".tmp")
+                        if (cleanKey !in activeOfflineKeys) {
+                            dir.deleteRecursively()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("Musiczui", "Fallo al limpiar descargas HLS de SoundCloud", e)
+            }
         }
 
         fun clearOfflineCache(context: Context) {
@@ -533,6 +701,14 @@ class PlaybackService : MediaSessionService() {
                 }
             } catch (e: Exception) {
                 Log.e("Musiczui", "Fallo al vaciar descargas offline", e)
+            }
+            try {
+                val scRoot = getOfflineSoundCloudDir(context)
+                if (scRoot.exists()) {
+                    scRoot.deleteRecursively()
+                }
+            } catch (e: Exception) {
+                Log.e("Musiczui", "Fallo al vaciar descargas HLS de SoundCloud", e)
             }
         }
 
@@ -551,8 +727,9 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    override fun onCreate() {
+        override fun onCreate() {
         super.onCreate()
+        activeServiceInstance = this
 
         rubberBandProcessor = RubberBandAudioProcessor()
         preAmpProcessor = PreAmpAudioProcessor()
@@ -642,6 +819,8 @@ class PlaybackService : MediaSessionService() {
             }
 
         setupAudioFocus(player)
+        setupAudioRouteObserver()
+        activePlayerRef = player
 
         player.addListener(object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -666,6 +845,11 @@ class PlaybackService : MediaSessionService() {
                     preWarmNextTrack(player)
                 } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     preAmpProcessor?.resetLevel()
+                    if (!isManualCrossfading) {
+                        isTrackEndFading = false
+                        fadeInDurationMs = 0L
+                        player.volume = 1f
+                    }
                 }
                 updateWakeModeForPlayback(player)
             }
@@ -673,6 +857,15 @@ class PlaybackService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) {
                     preAmpProcessor?.resetLevel()
+                    mainHandler.removeCallbacks(crossfadeTickRunnable)
+                    if (!isManualCrossfading) {
+                        isTrackEndFading = false
+                        fadeInDurationMs = 0L
+                        player.volume = 1f
+                    }
+                } else if (crossfadeDurationSec > 0) {
+                    mainHandler.removeCallbacks(crossfadeTickRunnable)
+                    mainHandler.post(crossfadeTickRunnable)
                 }
             }
 
@@ -685,6 +878,27 @@ class PlaybackService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 retryCountForCurrentItem = 0
+                val srcUrl = mediaItem?.mediaMetadata?.extras?.getString("sourceUrl")
+                val trimDb = when {
+                    NetworkClient.isSoundCloudUrl(srcUrl) -> -1.5f
+                    !srcUrl.isNullOrBlank() -> -0.5f
+                    else -> 0.0f
+                }
+                preAmpProcessor?.resetNormalizationForNewTrack(trimDb)
+                if (crossfadeDurationSec > 0 && !isManualCrossfading &&
+                    (isTrackEndFading || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+                ) {
+                    isTrackEndFading = false
+                    fadeInStartMs = android.os.SystemClock.elapsedRealtime()
+                    fadeInDurationMs = (crossfadeDurationSec * 450L).coerceIn(450L, 1_800L)
+                    player.volume = 0.05f
+                    mainHandler.removeCallbacks(crossfadeTickRunnable)
+                    mainHandler.post(crossfadeTickRunnable)
+                } else if (!isManualCrossfading) {
+                    isTrackEndFading = false
+                    fadeInDurationMs = 0L
+                    player.volume = 1f
+                }
                 preWarmNextTrack(player)
                 updateWakeModeForPlayback(player)
             }
@@ -817,12 +1031,19 @@ class PlaybackService : MediaSessionService() {
                         sourceUrlByCacheKey[cacheKey] = sourceUrl
                     }
 
-                    val isSoundCloudHls = (NetworkClient.isSoundCloudUrl(sourceUrl) ||
-                        NetworkClient.isSoundCloudUrl(playbackUri?.toString())) &&
-                        playbackUri?.toString()?.contains(".mp3", ignoreCase = true) != true
+                    val offlineScFile = getOfflineSoundCloudLocalFile(applicationContext, cacheKey)
+                    val isSoundCloudHls = if (offlineScFile != null) {
+                        offlineScFile.name.endsWith(".m3u8", ignoreCase = true)
+                    } else {
+                        (NetworkClient.isSoundCloudUrl(sourceUrl) ||
+                            NetworkClient.isSoundCloudUrl(playbackUri?.toString())) &&
+                            playbackUri?.toString()?.contains(".mp3", ignoreCase = true) != true
+                    }
 
                     val builder = item.buildUpon()
-                    if (playbackUri != null) {
+                    if (offlineScFile != null) {
+                        builder.setUri(Uri.fromFile(offlineScFile))
+                    } else if (playbackUri != null) {
                         builder.setUri(playbackUri)
                     }
                     if (isSoundCloudHls) {
@@ -917,6 +1138,101 @@ class PlaybackService : MediaSessionService() {
         requestAppAudioFocus()
     }
 
+    private fun setupAudioRouteObserver() {
+        val am = audioManager ?: return
+        refreshAudioOutputRoute(am)
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                refreshAudioOutputRoute(am)
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                refreshAudioOutputRoute(am)
+            }
+        }
+        audioDeviceCallback = callback
+        runCatching { am.registerAudioDeviceCallback(callback, mainHandler) }
+    }
+
+    private fun refreshAudioOutputRoute(am: AudioManager) {
+        val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
+            ?: return
+        var hasBt = false
+        var hasWired = false
+        for (dev in outputs) {
+            when (dev.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                AudioDeviceInfo.TYPE_BLE_BROADCAST,
+                AudioDeviceInfo.TYPE_HEARING_AID -> hasBt = true
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_USB_DEVICE,
+                AudioDeviceInfo.TYPE_LINE_ANALOG,
+                AudioDeviceInfo.TYPE_LINE_DIGITAL -> hasWired = true
+            }
+        }
+        val detected = when {
+            hasBt -> AudioOutputRoute.BLUETOOTH
+            hasWired -> AudioOutputRoute.WIRED
+            else -> AudioOutputRoute.SPEAKER
+        }
+        if (_outputRouteFlow.value != detected) {
+            _outputRouteFlow.value = detected
+        }
+    }
+
+    private fun performManualCrossfadeSkip(isNext: Boolean, fallbackDirect: () -> Unit) {
+        val player = activePlayerRef ?: run {
+            fallbackDirect()
+            return
+        }
+        manualFadeOutRunnable?.let { mainHandler.removeCallbacks(it) }
+        isManualCrossfading = true
+        isTrackEndFading = false
+        val startVol = player.volume.coerceIn(0f, 1f)
+        val fadeOutMs = 240L
+        val startTime = android.os.SystemClock.elapsedRealtime()
+        val runnable = object : Runnable {
+            override fun run() {
+                val p = activePlayerRef
+                if (p == null) {
+                    isManualCrossfading = false
+                    manualFadeOutRunnable = null
+                    return
+                }
+                val elapsed = (android.os.SystemClock.elapsedRealtime() - startTime).coerceAtLeast(0L)
+                if (elapsed < fadeOutMs) {
+                    val t = elapsed.toDouble() / fadeOutMs.toDouble()
+                    p.volume = (startVol * cos(t * (PI / 2.0)).toFloat()).coerceIn(0f, 1f)
+                    mainHandler.postDelayed(this, 24L)
+                } else {
+                    manualFadeOutRunnable = null
+                    p.volume = 0.04f
+                    if (isNext) {
+                        if (p.hasNextMediaItem()) {
+                            p.seekToNextMediaItem()
+                            p.play()
+                        } else {
+                            fallbackDirect()
+                        }
+                    } else {
+                        fallbackDirect()
+                    }
+                    fadeInStartMs = android.os.SystemClock.elapsedRealtime()
+                    fadeInDurationMs = 420L
+                    isManualCrossfading = false
+                    mainHandler.removeCallbacks(crossfadeTickRunnable)
+                    mainHandler.post(crossfadeTickRunnable)
+                }
+            }
+        }
+        manualFadeOutRunnable = runnable
+        mainHandler.post(runnable)
+    }
+
     private fun requestAppAudioFocus() {
         val am = audioManager ?: return
         val listener = audioFocusChangeListener ?: return
@@ -965,6 +1281,7 @@ class PlaybackService : MediaSessionService() {
         val uri = nextItem.localConfiguration?.uri ?: nextItem.requestMetadata.mediaUri ?: return
 
         if (cacheKey.startsWith("sc_")) {
+            if (isSoundCloudOfflineDownloaded(applicationContext, cacheKey)) return
             if (preWarmingKey == cacheKey && preWarmJob?.isActive == true) return
             preWarmJob?.cancel()
             preWarmingKey = cacheKey
@@ -1071,6 +1388,15 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        activeServiceInstance = null
+        activePlayerRef = null
+        manualFadeOutRunnable?.let { mainHandler.removeCallbacks(it) }
+        manualFadeOutRunnable = null
+        mainHandler.removeCallbacks(crossfadeTickRunnable)
+        audioDeviceCallback?.let { cb ->
+            runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
+        }
+        audioDeviceCallback = null
         abandonAppAudioFocus()
         activeCacheWriter?.cancel()
         preWarmJob?.cancel()

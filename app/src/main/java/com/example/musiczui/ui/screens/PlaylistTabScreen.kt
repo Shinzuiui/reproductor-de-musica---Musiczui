@@ -400,7 +400,7 @@ fun PlaylistTabScreen(
         val remoteCacheKeys = remember(isFavoritesSpecial, activePlaylist.id, activePlaylist.songs) {
             if (isFavoritesSpecial) emptyList()
             else activePlaylist.songs
-                .filter { !it.sourceUrl.isNullOrBlank() && !NetworkClient.isSoundCloudUrl(it.sourceUrl) }
+                .filter { !it.sourceUrl.isNullOrBlank() }
                 .mapNotNull { YouTubeHelper.buildCacheKey(it.sourceUrl) }
                 .distinct()
         }
@@ -1227,7 +1227,7 @@ fun PlaylistTabScreen(
                         val isDlQueued = playlist.id in downloadState.queuedPlaylistIds
                         val cardRemoteKeys = remember(playlist.id, playlist.songs) {
                             playlist.songs
-                                .filter { !it.sourceUrl.isNullOrBlank() && !NetworkClient.isSoundCloudUrl(it.sourceUrl) }
+                                .filter { !it.sourceUrl.isNullOrBlank() }
                                 .mapNotNull { YouTubeHelper.buildCacheKey(it.sourceUrl) }
                                 .distinct()
                         }

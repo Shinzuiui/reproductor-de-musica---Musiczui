@@ -45,6 +45,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -1765,5 +1767,74 @@ fun SpatialReorderDragHandle(
             },
             modifier = Modifier.size(20.dp)
         )
+    }
+}
+
+@Composable
+fun ArtistNewReleaseBanner(
+    badgeTitle: String,
+    releaseTitle: String,
+    thumbnailUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    SpatialGlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        containerColor = SpatialGlassSurfaceRaised.copy(alpha = 0.92f),
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF1A1D27))
+                    .border(1.dp, SpatialBorderSubtle, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Album,
+                    contentDescription = null,
+                    tint = SpatialTextMuted,
+                    modifier = Modifier.size(24.dp)
+                )
+                AsyncImage(
+                    model = thumbnailUrl,
+                    contentDescription = releaseTitle,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = badgeTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = SpatialTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = releaseTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SpatialTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Abrir nuevo lanzamiento",
+                tint = SpatialTextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
     }
 }

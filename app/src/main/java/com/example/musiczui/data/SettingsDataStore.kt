@@ -7,8 +7,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.musiczui.model.AudioOutputRoute
 import com.example.musiczui.model.GlobalHistoryEntry
 import com.example.musiczui.model.MusicSource
+import com.example.musiczui.model.PlaybackOrigin
+import com.example.musiczui.model.PlaybackOriginKind
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeHomeFeed
 import com.example.musiczui.model.YouTubeSearchResult
@@ -103,6 +106,72 @@ class SettingsDataStore(private val context: Context) {
 
     fun savePlayerSheetOpenSync(isOpen: Boolean) {
         uiPrefs.edit().putBoolean("was_player_sheet_open", isOpen).apply()
+    }
+
+    fun getSavedPlaybackOriginSync(): PlaybackOrigin? {
+        val raw = uiPrefs.getString("last_playback_origin_json", null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val kind = PlaybackOriginKind.valueOf(obj.optString("kind", ""))
+            val label = obj.optString("label", "").takeIf { it.isNotBlank() } ?: return null
+            val playlistId = obj.optNullableString("playlistId")
+            val artist = obj.optJSONObject("artist")?.let { a ->
+                val n = a.optString("name", "")
+                val u = a.optString("url", "")
+                if (n.isNotBlank() && u.isNotBlank()) {
+                    YouTubeArtistResult(n, u, a.optNullableString("thumbnailUrl"))
+                } else null
+            }
+            val album = obj.optJSONObject("album")?.let { al ->
+                val t = al.optString("title", "")
+                val u = al.optString("url", "")
+                if (t.isNotBlank() && u.isNotBlank()) {
+                    YouTubeAlbumResult(
+                        title = t,
+                        artist = al.optString("artist", ""),
+                        url = u,
+                        thumbnailUrl = al.optNullableString("thumbnailUrl"),
+                        trackCountText = al.optString("trackCountText", "")
+                    )
+                } else null
+            }
+            PlaybackOrigin(
+                kind = kind,
+                label = label,
+                playlistId = playlistId,
+                artist = artist,
+                album = album
+            )
+        }.getOrNull()
+    }
+
+    fun savePlaybackOriginSync(origin: PlaybackOrigin?) {
+        if (origin == null) {
+            uiPrefs.edit().remove("last_playback_origin_json").apply()
+            return
+        }
+        val obj = JSONObject().apply {
+            put("kind", origin.kind.name)
+            put("label", origin.label)
+            origin.playlistId?.let { put("playlistId", it) }
+            origin.artist?.let { a ->
+                put("artist", JSONObject().apply {
+                    put("name", a.name)
+                    put("url", a.url)
+                    put("thumbnailUrl", a.thumbnailUrl ?: "")
+                })
+            }
+            origin.album?.let { al ->
+                put("album", JSONObject().apply {
+                    put("title", al.title)
+                    put("artist", al.artist)
+                    put("url", al.url)
+                    put("thumbnailUrl", al.thumbnailUrl ?: "")
+                    put("trackCountText", al.trackCountText)
+                })
+            }
+        }
+        uiPrefs.edit().putString("last_playback_origin_json", obj.toString()).apply()
     }
 
     fun getSavedYtQuerySync(): String = uiPrefs.getString("last_yt_query", "") ?: ""

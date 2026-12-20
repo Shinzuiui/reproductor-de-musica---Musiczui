@@ -52,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,6 +127,8 @@ fun PlaylistTabScreen(
     onMovePlaylistSong: (String, Int, Int) -> Unit = { _, _, _ -> },
     onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit,
     syncingPlaylistIds: Set<String> = emptySet(),
+    pendingNewCounts: Map<String, Int> = emptyMap(),
+    onCheckLinkedPlaylistUpdates: (String) -> Unit = {},
     onSyncYouTubePlaylist: (String, String?, Boolean, ((Boolean, String) -> Unit)?) -> Unit = { _, _, _, _ -> },
     downloadState: PlaylistDownloadState = PlaylistDownloadState(),
     onDownloadPlaylist: (String) -> Unit = {},
@@ -396,6 +399,12 @@ fun PlaylistTabScreen(
     // --- VISTA 1: DETALLE DE UNA PLAYLIST SELECCIONADA ---
     if (activePlaylist != null) {
         val isSyncingActive = !isFavoritesSpecial && syncingPlaylistIds.contains(activePlaylist.id)
+        val pendingNewActive = if (isFavoritesSpecial) 0 else (pendingNewCounts[activePlaylist.id] ?: 0)
+        LaunchedEffect(activePlaylist.id, activePlaylist.sourceUrl) {
+            if (!isFavoritesSpecial && !activePlaylist.sourceUrl.isNullOrBlank()) {
+                onCheckLinkedPlaylistUpdates(activePlaylist.id)
+            }
+        }
         val firstArt = activePlaylist.songs.firstOrNull { it.albumArtUri != null }?.albumArtUri
         val remoteCacheKeys = remember(isFavoritesSpecial, activePlaylist.id, activePlaylist.songs) {
             if (isFavoritesSpecial) emptyList()
@@ -441,11 +450,13 @@ fun PlaylistTabScreen(
                             SpatialPillChip(
                                 label = when {
                                     isSyncingActive -> "Sincronizando..."
+                                    pendingNewActive > 0 -> "+$pendingNewActive nueva(s)"
                                     isScActive -> "Sincronizar SC"
                                     else -> "Sincronizar YT"
                                 },
                                 icon = Icons.Rounded.Sync,
-                                selected = isSyncingActive,
+                                selected = isSyncingActive || pendingNewActive > 0,
+                                accentColor = if (pendingNewActive > 0) SpatialIce else SpatialFrostWhite,
                                 enabled = !isSyncingActive,
                                 onClick = {
                                     onSyncYouTubePlaylist(activePlaylist.id, null, false) { _, msg ->
@@ -1273,12 +1284,13 @@ fun PlaylistTabScreen(
                                 }
                                 if (YouTubeHelper.isYouTubeSupported && !playlist.sourceUrl.isNullOrBlank()) {
                                     val isScItem = NetworkClient.isSoundCloudUrl(playlist.sourceUrl)
+                                    val pendingCardCount = pendingNewCounts[playlist.id] ?: 0
                                     Surface(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .padding(8.dp),
                                         shape = CircleShape,
-                                        color = SpatialGlassRecessed
+                                        color = if (pendingCardCount > 0) SpatialIce.copy(alpha = 0.9f) else SpatialGlassRecessed
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1288,17 +1300,22 @@ fun PlaylistTabScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.Sync,
                                                 contentDescription = if (isScItem) "SoundCloud Sync" else "YouTube Sync",
-                                                tint = if (isSyncingItem) SpatialRose else SpatialFrostWhite,
+                                                tint = when {
+                                                    isSyncingItem -> SpatialRose
+                                                    pendingCardCount > 0 -> SpatialObsidian
+                                                    else -> SpatialFrostWhite
+                                                },
                                                 modifier = Modifier.size(12.dp)
                                             )
                                             Text(
                                                 text = when {
                                                     isSyncingItem -> "..."
+                                                    pendingCardCount > 0 -> "+$pendingCardCount"
                                                     isScItem -> "SC"
                                                     else -> "YT"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = SpatialFrostWhite
+                                                color = if (pendingCardCount > 0 && !isSyncingItem) SpatialObsidian else SpatialFrostWhite
                                             )
                                         }
                                     }

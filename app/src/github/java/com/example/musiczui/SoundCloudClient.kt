@@ -2,6 +2,7 @@ package com.example.musiczui
 
 import android.net.Uri
 import com.example.musiczui.data.NetworkClient
+import com.example.musiczui.model.ArtistNewRelease
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistDetails
@@ -1000,6 +1001,143 @@ object SoundCloudClient {
         }
     }
 
+    private const val NEW_RELEASE_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
+
+    private fun parseIsoTimestampMs(raw: String?): Long? {
+        if (raw.isNullOrBlank() || raw.equals("null", ignoreCase = true)) return null
+        return runCatching {
+            java.time.OffsetDateTime.parse(raw.trim()).toInstant().toEpochMilli()
+        }.getOrElse {
+            runCatching {
+                java.time.Instant.parse(raw.trim()).toEpochMilli()
+            }.getOrNull()
+        }
+    }
+
+    private fun extractReleaseTimestampMs(obj: JSONObject): Long? {
+        val raw = obj.optNonNullString("release_date")
+            ?: obj.optNonNullString("display_date")
+            ?: obj.optNonNullString("created_at")
+        return parseIsoTimestampMs(raw)
+    }
+
+    private fun pickNewReleaseBanner(
+        rawPlaylists: List<JSONObject>,
+        recentTracks: List<JSONObject>,
+        officialName: String
+    ): ArtistNewRelease? {
+        val nowMs = System.currentTimeMillis()
+        val minMs = nowMs - NEW_RELEASE_WINDOW_MS
+
+        var bestRelease: ArtistNewRelease? = null
+        var bestPriority = Int.MAX_VALUE
+
+        for (pl in rawPlaylists) {
+            val ts = extractReleaseTimestampMs(pl) ?: continue
+            if (ts < minMs || ts > nowMs + 86_400_000L) continue
+            val parsed = parsePlaylistToAlbumResult(pl, fallbackArtist = officialName) ?: continue
+            val setType = pl.optString("set_type", "").lowercase()
+            val isAlbum = pl.optBoolean("is_album", false)
+            val (badge, prio) = when {
+                setType == "ep" -> "¡Dale play al nuevo EP!" to 1
+                setType == "single" -> "¡Dale play al nuevo sencillo!" to 2
+                isAlbum || setType == "album" -> "¡Dale play al nuevo álbum!" to 0
+                else -> "¡Nuevo set disponible!" to 3
+            }
+            if (prio < bestPriority || (prio == bestPriority && ts > (bestRelease?.publishedAtMs ?: 0L))) {
+                bestPriority = prio
+                bestRelease = ArtistNewRelease(
+                    badgeTitle = badge,
+                    title = parsed.title,
+                    thumbnailUrl = parsed.thumbnailUrl,
+                    targetAlbum = parsed,
+                    publishedAtMs = ts
+                )
+            }
+        }
+
+        if (bestRelease != null && bestPriority <= 2) {
+            return bestRelease
+        }
+
+        var newestTrack: ArtistNewRelease? = null
+        for (tr in recentTracks) {
+            if (!isTrackPlayable(tr)) continue
+            val ts = extractReleaseTimestampMs(tr) ?: continue
+            if (ts < minMs || ts > nowMs + 86_400_000L) continue
+            val parsed = parseTrackToSearchResult(tr, fallbackArtist = officialName, requirePlayable = false)
+                ?: continue
+            if (newestTrack == null || ts > newestTrack.publishedAtMs) {
+                newestTrack = ArtistNewRelease(
+                    badgeTitle = "¡Dale play al nuevo lanzamiento!",
+                    title = parsed.title,
+                    thumbnailUrl = parsed.thumbnailUrl,
+                    targetSong = parsed,
+                    publishedAtMs = ts
+                )
+            }
+        }
+        return newestTrack ?: bestRelease
+    }
+
+    private fun parseRepostsCollection(
+        obj: JSONObject,
+        fallbackArtist: String
+    ): Triple<List<YouTubeSearchResult>, List<YouTubeAlbumResult>, String?> {
+        val coll = obj.optJSONArray("collection") ?: JSONArray()
+        val repTracks = mutableListOf<YouTubeSearchResult>()
+        val repPlaylists = mutableListOf<YouTubeAlbumResult>()
+        val seenTracks = HashSet<String>()
+        val seenPlaylists = HashSet<String>()
+        for (i in 0 until coll.length()) {
+            val item = coll.optJSONObject(i) ?: continue
+            val trackObj = item.optJSONObject("track")
+            val playlistObj = item.optJSONObject("playlist")
+            when {
+                trackObj != null -> {
+                    val parsed = parseTrackToSearchResult(
+                        trackObj,
+                        fallbackArtist = fallbackArtist,
+                        requirePlayable = true
+                    ) ?: continue
+                    if (seenTracks.add(parsed.url)) {
+                        repTracks.add(parsed)
+                    }
+                }
+                playlistObj != null -> {
+                    val parsed = parsePlaylistToAlbumResult(
+                        playlistObj,
+                        fallbackArtist = fallbackArtist
+                    ) ?: continue
+                    if (seenPlaylists.add(parsed.url)) {
+                        repPlaylists.add(parsed)
+                    }
+                }
+            }
+        }
+        val nextHref = obj.optNonNullString("next_href")
+        return Triple(repTracks, repPlaylists, nextHref)
+    }
+
+    suspend fun loadMoreArtistReposts(
+        nextHref: String,
+        fallbackArtist: String
+    ): Result<Triple<List<YouTubeSearchResult>, List<YouTubeAlbumResult>, String?>> =
+        withContext(Dispatchers.IO) {
+            try {
+                withTimeout(18_000L) {
+                    val obj = apiGetJson(nextHref)
+                    Result.success(parseRepostsCollection(obj, fallbackArtist))
+                }
+            } catch (e: TimeoutCancellationException) {
+                Result.failure(java.net.SocketTimeoutException("Tiempo de espera agotado"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+
     suspend fun getArtistDetails(artistName: String, artistUrl: String): Result<YouTubeArtistDetails> =
         withContext(Dispatchers.IO) {
             try {
@@ -1072,46 +1210,39 @@ object SoundCloudClient {
                                         casualLists.add(parsed)
                                     }
                                 }
-                                officialReleases to casualLists
-                            }.getOrDefault(emptyList<YouTubeAlbumResult>() to emptyList<YouTubeAlbumResult>())
+                                Triple(officialReleases, casualLists, rawPlaylists)
+                            }.getOrDefault(
+                                Triple(
+                                    emptyList<YouTubeAlbumResult>(),
+                                    emptyList<YouTubeAlbumResult>(),
+                                    emptyList<JSONObject>()
+                                )
+                            )
+                        }
+
+                        val latestTracksDeferred = async {
+                            runCatching {
+                                val obj = apiGetJson("/users/$uid/tracks", mapOf("limit" to "5"))
+                                val coll = obj.optJSONArray("collection") ?: JSONArray()
+                                buildList {
+                                    for (i in 0 until coll.length()) {
+                                        coll.optJSONObject(i)?.let(::add)
+                                    }
+                                }
+                            }.getOrDefault(emptyList())
                         }
 
                         val repostsDeferred = async {
                             runCatching {
-                                val obj = apiGetJson("/stream/users/$uid/reposts", mapOf("limit" to "30"))
-                                val coll = obj.optJSONArray("collection") ?: JSONArray()
-                                val repTracks = mutableListOf<YouTubeSearchResult>()
-                                val repPlaylists = mutableListOf<YouTubeAlbumResult>()
-                                val seenTracks = HashSet<String>()
-                                val seenPlaylists = HashSet<String>()
-                                for (i in 0 until coll.length()) {
-                                    val item = coll.optJSONObject(i) ?: continue
-                                    val trackObj = item.optJSONObject("track")
-                                    val playlistObj = item.optJSONObject("playlist")
-                                    when {
-                                        trackObj != null -> {
-                                            val parsed = parseTrackToSearchResult(
-                                                trackObj,
-                                                fallbackArtist = officialName,
-                                                requirePlayable = true
-                                            ) ?: continue
-                                            if (seenTracks.add(parsed.url) && repTracks.size < 20) {
-                                                repTracks.add(parsed)
-                                            }
-                                        }
-                                        playlistObj != null -> {
-                                            val parsed = parsePlaylistToAlbumResult(
-                                                playlistObj,
-                                                fallbackArtist = officialName
-                                            ) ?: continue
-                                            if (seenPlaylists.add(parsed.url) && repPlaylists.size < 12) {
-                                                repPlaylists.add(parsed)
-                                            }
-                                        }
-                                    }
-                                }
-                                repTracks to repPlaylists
-                            }.getOrDefault(emptyList<YouTubeSearchResult>() to emptyList<YouTubeAlbumResult>())
+                                val obj = apiGetJson("/stream/users/$uid/reposts", mapOf("limit" to "25"))
+                                parseRepostsCollection(obj, officialName)
+                            }.getOrDefault(
+                                Triple(
+                                    emptyList<YouTubeSearchResult>(),
+                                    emptyList<YouTubeAlbumResult>(),
+                                    null as String?
+                                )
+                            )
                         }
 
                         val relatedArtistsDeferred = async {
@@ -1144,9 +1275,11 @@ object SoundCloudClient {
                         }
 
                         val songs = tracksDeferred.await()
-                        val (albums, playlists) = playlistsDeferred.await()
-                        val (repostTracks, repostPlaylists) = repostsDeferred.await()
+                        val (albums, playlists, rawPlaylists) = playlistsDeferred.await()
+                        val latestTracks = latestTracksDeferred.await()
+                        val (repostTracks, repostPlaylists, repostsNextHref) = repostsDeferred.await()
                         val relatedArtists = relatedArtistsDeferred.await()
+                        val newRelease = pickNewReleaseBanner(rawPlaylists, latestTracks, officialName)
                         Result.success(
                             YouTubeArtistDetails(
                                 songs = songs,
@@ -1158,7 +1291,11 @@ object SoundCloudClient {
                                 playlists = playlists,
                                 reposts = repostTracks,
                                 repostedPlaylists = repostPlaylists,
-                                relatedArtists = relatedArtists
+                                repostsEndpoint = repostsNextHref?.let {
+                                    YouTubeBrowseEndpoint(browseId = "sc_reposts:$uid", params = it)
+                                },
+                                relatedArtists = relatedArtists,
+                                newRelease = newRelease
                             )
                         )
                     }

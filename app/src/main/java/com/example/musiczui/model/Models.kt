@@ -73,6 +73,38 @@ data class YouTubeBrowseEndpoint(
     val params: String? = null
 )
 
+data class ArtistNewRelease(
+    val badgeTitle: String,
+    val title: String,
+    val thumbnailUrl: String?,
+    val targetAlbum: YouTubeAlbumResult? = null,
+    val targetSong: YouTubeSearchResult? = null,
+    val publishedAtMs: Long = 0L
+)
+
+enum class PlaybackOriginKind {
+    LOCAL,
+    YOUTUBE_HOME,
+    YOUTUBE_SEARCH,
+    YOUTUBE_ARTIST,
+    YOUTUBE_ALBUM,
+    SOUNDCLOUD_HOME,
+    SOUNDCLOUD_SEARCH,
+    SOUNDCLOUD_ARTIST,
+    SOUNDCLOUD_ALBUM,
+    PLAYLIST,
+    FAVORITES
+}
+
+@Immutable
+data class PlaybackOrigin(
+    val kind: PlaybackOriginKind,
+    val label: String,
+    val playlistId: String? = null,
+    val artist: YouTubeArtistResult? = null,
+    val album: YouTubeAlbumResult? = null
+)
+
 data class YouTubeArtistDetails(
     val songs: List<YouTubeSearchResult>,
     val albums: List<YouTubeAlbumResult>,
@@ -83,7 +115,9 @@ data class YouTubeArtistDetails(
     val playlists: List<YouTubeAlbumResult> = emptyList(),
     val reposts: List<YouTubeSearchResult> = emptyList(),
     val repostedPlaylists: List<YouTubeAlbumResult> = emptyList(),
-    val relatedArtists: List<YouTubeArtistResult> = emptyList()
+    val repostsEndpoint: YouTubeBrowseEndpoint? = null,
+    val relatedArtists: List<YouTubeArtistResult> = emptyList(),
+    val newRelease: ArtistNewRelease? = null
 )
 
 data class YouTubeSearchResponse(

@@ -1,6 +1,7 @@
 package com.example.musiczui
 
 import com.example.musiczui.data.NetworkClient
+import com.example.musiczui.model.ArtistNewRelease
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistDetails
 import com.example.musiczui.model.YouTubeArtistResult
@@ -457,6 +458,10 @@ object YouTubeMusicInnerTube {
                 return@withContext Result.failure(IOException("Perfil de artista vacío"))
             }
 
+            val newRelease = runCatching {
+                fetchLatestArtistRelease(albums = albums, singles = singles)
+            }.getOrNull()
+
             Result.success(
                 YouTubeArtistDetails(
                     songs = songs,
@@ -464,7 +469,8 @@ object YouTubeMusicInnerTube {
                     singles = singles,
                     songsEndpoint = songsEndpoint,
                     albumsEndpoint = albumsEndpoint,
-                    singlesEndpoint = singlesEndpoint
+                    singlesEndpoint = singlesEndpoint,
+                    newRelease = newRelease
                 )
             )
         } catch (e: CancellationException) {
@@ -472,6 +478,71 @@ object YouTubeMusicInnerTube {
         } catch (t: Throwable) {
             Result.failure(t)
         }
+    }
+
+    private fun fetchLatestArtistRelease(
+        albums: List<YouTubeAlbumResult>,
+        singles: List<YouTubeAlbumResult>
+    ): ArtistNewRelease? {
+        val now = java.time.Instant.now()
+        val nowMs = now.toEpochMilli()
+        val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
+        val curYear = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).year
+        val recentYears = listOf(curYear.toString(), (curYear - 1).toString())
+
+        val candidates = buildList {
+            albums.firstOrNull()?.let { add(it to false) }
+            singles.firstOrNull()?.let { add(it to true) }
+        }
+
+        var best: ArtistNewRelease? = null
+        for ((candidate, isSingleShelf) in candidates) {
+            // Filtrar por año reciente antes de hacer consulta de fecha exacta
+            if (recentYears.none { candidate.trackCountText.contains(it) }) continue
+            val browseId = extractAlbumBrowseId(candidate.url) ?: continue
+            val albumRoot = runCatching { post("browse", JSONObject().put("browseId", browseId)) }
+                .getOrNull() ?: continue
+            val videoId = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
+                .find(albumRoot.toString())
+                ?.groupValues
+                ?.getOrNull(1)
+                ?: continue
+            val playerRoot = runCatching { post("player", JSONObject().put("videoId", videoId)) }
+                .getOrNull() ?: continue
+            val mf = playerRoot.optJSONObject("microformat")
+                ?.optJSONObject("microformatDataRenderer")
+                ?: continue
+            val rawDate = mf.optString("publishDate", "").takeIf { it.isNotBlank() }
+                ?: mf.optString("uploadDate", "").takeIf { it.isNotBlank() }
+                ?: continue
+            val tsMs = runCatching {
+                java.time.OffsetDateTime.parse(rawDate.trim()).toInstant().toEpochMilli()
+            }.getOrElse {
+                runCatching { java.time.Instant.parse(rawDate.trim()).toEpochMilli() }.getOrNull()
+            } ?: continue
+
+            val ageMs = nowMs - tsMs
+            if (ageMs < -86_400_000L || ageMs > sevenDaysMs) continue
+
+            val metaLower = candidate.trackCountText.lowercase()
+            val badge = when {
+                metaLower.contains("ep") -> "¡Dale play al nuevo EP!"
+                metaLower.contains("single") || metaLower.contains("sencillo") -> "¡Dale play al nuevo sencillo!"
+                !isSingleShelf || metaLower.contains("lbum") || metaLower.contains("album") ->
+                    "¡Dale play al nuevo álbum!"
+                else -> "¡Dale play al nuevo lanzamiento!"
+            }
+            if (best == null || tsMs > best.publishedAtMs) {
+                best = ArtistNewRelease(
+                    badgeTitle = badge,
+                    title = candidate.title,
+                    thumbnailUrl = candidate.thumbnailUrl,
+                    targetAlbum = candidate,
+                    publishedAtMs = tsMs
+                )
+            }
+        }
+        return best
     }
 
     suspend fun fetchAllArtistSongs(

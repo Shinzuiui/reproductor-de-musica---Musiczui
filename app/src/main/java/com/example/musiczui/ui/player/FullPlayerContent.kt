@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -49,8 +50,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +64,7 @@ import com.example.musiczui.data.NetworkClient
 import com.example.musiczui.PlaybackService
 import com.example.musiczui.data.CustomDspPreset
 import com.example.musiczui.model.AudioOutputRoute
+import com.example.musiczui.model.PlaybackOrigin
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeSearchResult
@@ -77,6 +83,7 @@ import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.SpatialBorderFaint
 import com.example.musiczui.ui.theme.SpatialBorderLight
 import com.example.musiczui.ui.theme.SpatialFrostWhite
+import com.example.musiczui.ui.theme.SpatialTextPrimary
 import com.example.musiczui.ui.theme.SpatialIce
 import com.example.musiczui.ui.theme.SpatialTextMuted
 import com.example.musiczui.ui.theme.SpatialThemeMode
@@ -174,6 +181,8 @@ fun FullPlayerContent(
     onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
     onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> },
     onArtistClick: ((String) -> Unit)? = null,
+    playbackOrigin: PlaybackOrigin? = null,
+    onOpenPlaybackOrigin: () -> Unit = {},
     realWaveformBars: FloatArray? = null
 ) {
     var selectedTab by remember { mutableStateOf(PlayerViewTab.NOW_PLAYING) }
@@ -295,17 +304,53 @@ fun FullPlayerContent(
                     )
                 }
 
-                Text(
-                    text = when (selectedTab) {
-                        PlayerViewTab.NOW_PLAYING -> "REPRODUCIENDO"
-                        PlayerViewTab.LYRICS -> "LETRAS"
-                        PlayerViewTab.DSP_STUDIO -> "DSP STUDIO"
-                        PlayerViewTab.QUEUE -> "COLA"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SpatialTextMuted,
-                    letterSpacing = 1.4.sp
-                )
+                if (selectedTab == PlayerViewTab.NOW_PLAYING) {
+                    val originLabel = playbackOrigin?.label?.takeIf { it.isNotBlank() } ?: when {
+                        com.example.musiczui.data.NetworkClient.isSoundCloudUrl(song.sourceUrl) -> "SoundCloud"
+                        !song.sourceUrl.isNullOrBlank() -> "YouTube"
+                        else -> "Música local"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenPlaybackOrigin)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = buildAnnotatedString {
+                                append("Reproduciendo ")
+                                withStyle(
+                                    SpanStyle(
+                                        color = SpatialTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                ) {
+                                    append(originLabel)
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SpatialTextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    Text(
+                        text = when (selectedTab) {
+                            PlayerViewTab.LYRICS -> "LETRAS"
+                            PlayerViewTab.DSP_STUDIO -> "DSP STUDIO"
+                            PlayerViewTab.QUEUE -> "COLA"
+                            PlayerViewTab.NOW_PLAYING -> "REPRODUCIENDO"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SpatialTextMuted,
+                        letterSpacing = 1.4.sp
+                    )
+                }
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

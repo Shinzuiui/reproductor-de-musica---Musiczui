@@ -78,12 +78,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.musiczui.model.ArtistNewRelease
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeHomeFeed
 import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.ui.components.ArtistNewReleaseBanner
 import com.example.musiczui.ui.components.SpatialActionButton
 import com.example.musiczui.ui.components.SpatialDialog
 import com.example.musiczui.ui.components.SpatialDropdownItem
@@ -153,6 +155,7 @@ fun YouTubeSearchTab(
     artistTracks: List<YouTubeSearchResult>,
     artistAlbums: List<YouTubeAlbumResult>,
     artistSingles: List<YouTubeAlbumResult> = emptyList(),
+    artistNewRelease: ArtistNewRelease? = null,
     isLoadingArtistDetails: Boolean,
     viewingAllArtistSongs: Boolean = false,
     allArtistSongs: List<YouTubeSearchResult> = emptyList(),
@@ -203,6 +206,7 @@ fun YouTubeSearchTab(
     val style = LocalSpatialStyle.current
     var showCacheDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
+    var allArtistSongsFilter by remember(viewingArtist?.url, viewingAllArtistSongs) { mutableStateOf("") }
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
 
     val searchListState = rememberLazyListState()
@@ -585,6 +589,15 @@ fun YouTubeSearchTab(
                 )
             }
 
+            val filteredAllSongs = remember(allArtistSongs, allArtistSongsFilter) {
+                val q = allArtistSongsFilter.trim()
+                if (q.isEmpty()) allArtistSongs
+                else allArtistSongs.filter {
+                    it.title.contains(q, ignoreCase = true) ||
+                        it.uploader.contains(q, ignoreCase = true)
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding)
@@ -604,13 +617,23 @@ fun YouTubeSearchTab(
                         Text(
                             text = if (isLoadingAllArtistSongs) {
                                 "Cargando catálogo completo de YouTube Music..."
+                            } else if (allArtistSongsFilter.isNotBlank()) {
+                                "${filteredAllSongs.size} de ${allArtistSongs.size} canciones"
                             } else {
                                 "${allArtistSongs.size} canciones oficiales"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = SpatialTextSecondary
                         )
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SpatialSearchBar(
+                            query = allArtistSongsFilter,
+                            onQueryChange = { allArtistSongsFilter = it },
+                            placeholder = "Filtrar en ${viewingArtist.name}...",
+                            leadingIcon = Icons.Rounded.Search,
+                            onSearchAction = {}
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -619,12 +642,12 @@ fun YouTubeSearchTab(
                                 text = "Reproducir",
                                 icon = Icons.Rounded.PlayArrow,
                                 primary = true,
-                                enabled = allArtistSongs.isNotEmpty() && !isExtractingStream,
+                                enabled = filteredAllSongs.isNotEmpty() && !isExtractingStream,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    if (allArtistSongs.isNotEmpty()) {
-                                        val first = allArtistSongs.first()
-                                        val rest = allArtistSongs.drop(1)
+                                    if (filteredAllSongs.isNotEmpty()) {
+                                        val first = filteredAllSongs.first()
+                                        val rest = filteredAllSongs.drop(1)
                                         onExtractItem(first, false, "Reproduciendo canciones...") { song, _ ->
                                             onPlayYouTubeWithQueue(song, rest)
                                         }
@@ -635,11 +658,11 @@ fun YouTubeSearchTab(
                                 text = "Aleatorio",
                                 icon = Icons.Rounded.Shuffle,
                                 primary = false,
-                                enabled = allArtistSongs.isNotEmpty() && !isExtractingStream,
+                                enabled = filteredAllSongs.isNotEmpty() && !isExtractingStream,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    if (allArtistSongs.isNotEmpty()) {
-                                        val shuffled = allArtistSongs.shuffled()
+                                    if (filteredAllSongs.isNotEmpty()) {
+                                        val shuffled = filteredAllSongs.shuffled()
                                         val first = shuffled.first()
                                         val rest = shuffled.drop(1)
                                         onExtractItem(first, false, "Reproduciendo aleatorio...") { song, _ ->
@@ -663,8 +686,23 @@ fun YouTubeSearchTab(
                     }
                 }
 
+                if (!isLoadingAllArtistSongs && filteredAllSongs.isEmpty()) {
+                    item {
+                        Text(
+                            text = if (allArtistSongsFilter.isNotBlank()) {
+                                "Sin coincidencias para \"$allArtistSongsFilter\"."
+                            } else {
+                                "No se encontraron canciones para este artista."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SpatialTextSecondary,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp)
+                        )
+                    }
+                }
+
                 itemsIndexed(
-                    items = allArtistSongs,
+                    items = filteredAllSongs,
                     key = { idx, item -> "all_song_${item.url}_$idx" }
                 ) { index, item ->
                     SpatialSongRowCard(
@@ -677,7 +715,7 @@ fun YouTubeSearchTab(
                         modifier = Modifier.padding(horizontal = 14.dp),
                         onClick = {
                             if (!isExtractingStream) {
-                                val remainingFromHere = allArtistSongs.drop(index + 1)
+                                val remainingFromHere = filteredAllSongs.drop(index + 1)
                                 onExtractItem(item, false, "Cargando audio...") { song, _ ->
                                     onPlayYouTubeWithQueue(song, remainingFromHere)
                                 }
@@ -861,6 +899,24 @@ fun YouTubeSearchTab(
                                     .clip(CircleShape),
                                 color = style.accentColor,
                                 trackColor = Color.White.copy(alpha = 0.14f)
+                            )
+                        }
+                        artistNewRelease?.let { latest ->
+                            Spacer(modifier = Modifier.height(14.dp))
+                            ArtistNewReleaseBanner(
+                                badgeTitle = latest.badgeTitle,
+                                releaseTitle = latest.title,
+                                thumbnailUrl = latest.thumbnailUrl,
+                                onClick = {
+                                    when {
+                                        latest.targetAlbum != null -> onOpenAlbum(latest.targetAlbum)
+                                        latest.targetSong != null && !isExtractingStream -> {
+                                            onExtractItem(latest.targetSong, true, "Cargando nuevo lanzamiento...") { song, related ->
+                                                onPlayYouTubeWithQueue(song, related)
+                                            }
+                                        }
+                                    }
+                                }
                             )
                         }
                     }

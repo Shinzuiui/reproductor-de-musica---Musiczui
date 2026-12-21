@@ -175,8 +175,37 @@ data class Playlist(
     val sourceUrl: String? = null,
     val lastSyncedAt: Long? = null,
     val isDownloadedOffline: Boolean = false,
-    val dismissedVideoIds: Set<String> = emptySet()
+    val dismissedVideoIds: Set<String> = emptySet(),
+    val isPinned: Boolean = false,
+    val customArtworkPath: String? = null
 )
+
+@Immutable
+data class SavedAlbum(
+    val url: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String?,
+    val trackCountText: String = "",
+    val source: MusicSource,
+    val isPinned: Boolean = false,
+    val savedAtMs: Long = System.currentTimeMillis()
+) {
+    fun toYouTubeAlbumResult(): YouTubeAlbumResult = YouTubeAlbumResult(
+        title = title,
+        artist = artist,
+        url = url,
+        thumbnailUrl = thumbnailUrl,
+        trackCountText = trackCountText
+    )
+}
+
+enum class PlaylistSortMode(val label: String) {
+    TITLE_ASC("A-Z"),
+    TITLE_DESC("Z-A"),
+    ARTIST("Artista"),
+    REVERSE("Invertir")
+}
 
 @Immutable
 data class YouTubeHomeFeed(

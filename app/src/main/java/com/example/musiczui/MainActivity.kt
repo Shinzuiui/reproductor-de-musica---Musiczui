@@ -735,6 +735,10 @@ private fun MainTabsHost(
                             playlists = viewModel.playlists,
                             onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
                             onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
+                            savedAlbumUrls = viewModel.savedAlbums.map { it.url }.toSet(),
+                            onToggleSaveAlbum = { album -> viewModel.toggleSaveAlbum(album, MusicSource.YOUTUBE) },
+                            onAddSongsToPlaylist = viewModel::addSongsToPlaylist,
+                            onCreatePlaylistAndAddSongs = viewModel::createPlaylistAndAddSongs,
                             isTabVisible = isSelected,
                             bottomContentPadding = bottomReservedPadding
                         )
@@ -846,6 +850,10 @@ private fun MainTabsHost(
                                 playlists = viewModel.playlists,
                                 onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
                                 onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
+                                savedAlbumUrls = viewModel.savedAlbums.map { it.url }.toSet(),
+                                onToggleSaveAlbum = { album -> viewModel.toggleSaveAlbum(album, MusicSource.SOUNDCLOUD) },
+                                onAddSongsToPlaylist = viewModel::addSongsToPlaylist,
+                                onCreatePlaylistAndAddSongs = viewModel::createPlaylistAndAddSongs,
                                 isTabVisible = isSelected,
                                 bottomContentPadding = bottomReservedPadding
                             )
@@ -870,8 +878,10 @@ private fun MainTabsHost(
                             }
                             PlaylistTabScreen(
                                 playlists = viewModel.playlists,
+                                savedAlbums = viewModel.savedAlbums,
                                 favoriteSongs = viewModel.favoriteSongs,
                                 onToggleFavorite = viewModel::toggleFavorite,
+                                onRemoveFavoriteWithUndo = viewModel::removeFavoriteWithUndo,
                                 currentPlayingSongId = currentPlayingId,
                                 activePlaybackOrigin = viewModel.playbackOrigin,
                                 onSongSelected = { song, activeQueue ->
@@ -887,6 +897,13 @@ private fun MainTabsHost(
                                 onCreatePlaylist = { viewModel.createPlaylist(it) },
                                 onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
                                 onDeletePlaylist = { viewModel.deletePlaylist(it) },
+                                onTogglePinPlaylist = viewModel::togglePinPlaylist,
+                                onSortPlaylist = viewModel::sortPlaylist,
+                                onSetPlaylistCustomArtwork = viewModel::setPlaylistCustomArtwork,
+                                onClearPlaylistCustomArtwork = viewModel::clearPlaylistCustomArtwork,
+                                onOpenSavedAlbum = viewModel::openSavedAlbum,
+                                onTogglePinSavedAlbum = viewModel::togglePinSavedAlbum,
+                                onRemoveSavedAlbum = viewModel::removeSavedAlbum,
                                 onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
                                 onMovePlaylistSong = viewModel::movePlaylistSong,
                                 onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },

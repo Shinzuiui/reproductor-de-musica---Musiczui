@@ -186,3 +186,125 @@ fun AddToPlaylistDialog(
         }
     )
 }
+
+@Composable
+fun AddAlbumToPlaylistDialog(
+    albumTitle: String,
+    songs: List<Song>,
+    playlists: List<Playlist>,
+    onDismiss: () -> Unit,
+    onAddSongsToPlaylist: (String, List<Song>) -> Unit,
+    onCreatePlaylistAndAddSongs: (String, List<Song>) -> Unit
+) {
+    var showCreateField by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+
+    SpatialDialog(
+        onDismissRequest = onDismiss,
+        title = "Agregar álbum a playlist",
+        subtitle = "$albumTitle • ${songs.size} pistas",
+        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+        content = {
+            if (showCreateField) {
+                SpatialInputField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    label = "Nombre de la nueva playlist",
+                    placeholder = albumTitle
+                )
+            } else {
+                SpatialActionButton(
+                    text = "Crear playlist con este álbum",
+                    icon = Icons.Rounded.Add,
+                    primary = false,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        newPlaylistName = albumTitle
+                        showCreateField = true
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (playlists.isEmpty()) {
+                    Text(
+                        text = "No tienes playlists aún. Crea una arriba para guardar todas las pistas del álbum.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SpatialTextSecondary,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    Text(
+                        text = "Tus playlists",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SpatialTextMuted
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(playlists, key = { it.id }) { playlist ->
+                            SpatialGlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                containerColor = SpatialGlassSurfaceRaised,
+                                onClick = {
+                                    onAddSongsToPlaylist(playlist.id, songs)
+                                    onDismiss()
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = playlist.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = SpatialTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${playlist.songs.size} canciones",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SpatialTextMuted
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        actions = {
+            if (showCreateField) {
+                TextButton(onClick = { showCreateField = false }) {
+                    Text("Atrás", color = SpatialTextSecondary)
+                }
+                SpatialActionButton(
+                    text = "Crear y agregar",
+                    enabled = newPlaylistName.isNotBlank() && songs.isNotEmpty(),
+                    onClick = {
+                        if (newPlaylistName.isNotBlank() && songs.isNotEmpty()) {
+                            onCreatePlaylistAndAddSongs(newPlaylistName.trim(), songs)
+                            onDismiss()
+                        }
+                    }
+                )
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text("Cerrar", color = SpatialTextSecondary)
+                }
+            }
+        }
+    )
+}

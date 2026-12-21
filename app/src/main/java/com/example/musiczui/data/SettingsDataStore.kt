@@ -12,6 +12,7 @@ import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.PlaybackOrigin
 import com.example.musiczui.model.PlaybackOriginKind
 import com.example.musiczui.model.Playlist
+import com.example.musiczui.model.SavedAlbum
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.TrackListeningStat
 import com.example.musiczui.model.YouTubeAlbumResult
@@ -265,6 +266,54 @@ class SettingsDataStore(private val context: Context) {
         artist: YouTubeArtistResult?,
         results: List<YouTubeSearchResult>
     ) = saveSearchStateByPrefix("last_sc", query, artist, results)
+
+    // --- ÁLBUMES / EPs GUARDADOS EN BIBLIOTECA ---
+
+    fun getSavedAlbumsSync(): List<SavedAlbum> {
+        val raw = uiPrefs.getString("saved_albums_json", null) ?: return emptyList()
+        val out = mutableListOf<SavedAlbum>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val url = obj.optString("url", "").takeIf { it.isNotBlank() } ?: continue
+                val title = obj.optString("title", "").takeIf { it.isNotBlank() } ?: continue
+                val source = runCatching {
+                    MusicSource.valueOf(obj.optString("source", MusicSource.YOUTUBE.name))
+                }.getOrDefault(MusicSource.YOUTUBE)
+                out.add(
+                    SavedAlbum(
+                        url = url,
+                        title = title,
+                        artist = obj.optString("artist", "Artista"),
+                        thumbnailUrl = obj.optNullableString("thumbnailUrl"),
+                        trackCountText = obj.optString("trackCountText", ""),
+                        source = source,
+                        isPinned = obj.optBoolean("isPinned", false),
+                        savedAtMs = obj.optLong("savedAtMs", 0L)
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    fun saveSavedAlbumsSync(albums: List<SavedAlbum>) {
+        val arr = JSONArray()
+        for (a in albums) {
+            arr.put(JSONObject().apply {
+                put("url", a.url)
+                put("title", a.title)
+                put("artist", a.artist)
+                put("thumbnailUrl", a.thumbnailUrl ?: "")
+                put("trackCountText", a.trackCountText)
+                put("source", a.source.name)
+                put("isPinned", a.isPinned)
+                put("savedAtMs", a.savedAtMs)
+            })
+        }
+        uiPrefs.edit().putString("saved_albums_json", arr.toString()).apply()
+    }
 
     fun getRecentSoundCloudSongsSync(): List<YouTubeSearchResult> =
         parseYouTubeResultsJson(uiPrefs.getString("sc_recent_songs_json", "") ?: "")
@@ -1068,6 +1117,8 @@ class SettingsDataStore(private val context: Context) {
                                 null
                             },
                             isDownloadedOffline = pObj.optBoolean("isDownloadedOffline", false),
+                            isPinned = pObj.optBoolean("isPinned", false),
+                            customArtworkPath = pObj.optNullableString("customArtworkPath"),
                             dismissedVideoIds = pObj.optJSONArray("dismissedVideoIds")?.let { arr ->
                                 buildSet(arr.length()) {
                                     for (k in 0 until arr.length()) {
@@ -1345,6 +1396,10 @@ class SettingsDataStore(private val context: Context) {
                         put("lastSyncedAt", p.lastSyncedAt)
                     }
                     put("isDownloadedOffline", p.isDownloadedOffline)
+                    put("isPinned", p.isPinned)
+                    if (!p.customArtworkPath.isNullOrBlank()) {
+                        put("customArtworkPath", p.customArtworkPath)
+                    }
                     if (p.dismissedVideoIds.isNotEmpty()) {
                         put("dismissedVideoIds", JSONArray(p.dismissedVideoIds.toList()))
                     }

@@ -24,6 +24,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -108,6 +111,7 @@ import com.example.musiczui.ui.components.SpatialSongRowCard
 import com.example.musiczui.ui.components.SpatialSquareMediaCard
 import com.example.musiczui.ui.components.SpatialThemePickerButton
 import com.example.musiczui.ui.components.spatialOuterGlow
+import com.example.musiczui.util.toSong
 import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.SpatialBorderLight
 import com.example.musiczui.ui.theme.SpatialBorderSubtle
@@ -278,6 +282,10 @@ fun SoundCloudSearchTab(
     playlists: List<Playlist> = emptyList(),
     onAddSongToPlaylist: (String, Song) -> Unit = { _, _ -> },
     onCreatePlaylistAndAdd: (String, Song) -> Unit = { _, _ -> },
+    savedAlbumUrls: Set<String> = emptySet(),
+    onToggleSaveAlbum: (YouTubeAlbumResult) -> Unit = {},
+    onAddSongsToPlaylist: (String, List<Song>) -> Unit = { _, _ -> },
+    onCreatePlaylistAndAddSongs: (String, List<Song>) -> Unit = { _, _ -> },
     isTabVisible: Boolean = true,
     bottomContentPadding: Dp = 156.dp
 ) {
@@ -285,6 +293,7 @@ fun SoundCloudSearchTab(
     val context = LocalContext.current
     var showHistoryDialog by remember { mutableStateOf(false) }
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
+    var showAddAlbumToPlaylist by remember { mutableStateOf(false) }
     var allArtistSongsFilter by remember(viewingArtist?.url, viewingAllArtistSongs) { mutableStateOf("") }
 
     val searchListState = rememberLazyListState()
@@ -467,6 +476,29 @@ fun SoundCloudSearchTab(
                                 }
                             }
                         )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        val isAlbumSaved = viewingAlbum.url in savedAlbumUrls
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SpatialPillChip(
+                                label = if (isAlbumSaved) "Guardado" else "Guardar",
+                                icon = if (isAlbumSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkAdd,
+                                selected = isAlbumSaved,
+                                accentColor = style.accentColor,
+                                onClick = { onToggleSaveAlbum(viewingAlbum) }
+                            )
+                            SpatialPillChip(
+                                label = "A playlist",
+                                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                selected = false,
+                                enabled = playableAlbumTracks.isNotEmpty(),
+                                onClick = { showAddAlbumToPlaylist = true }
+                            )
+                        }
 
                         if (unavailableCount > 0 && !isLoadingAlbumTracks) {
                             val note = when {
@@ -2255,5 +2287,21 @@ fun SoundCloudSearchTab(
             onAddToPlaylist = onAddSongToPlaylist,
             onCreatePlaylistAndAdd = onCreatePlaylistAndAdd
         )
+    }
+
+    if (showAddAlbumToPlaylist && viewingAlbum != null) {
+        val playableSongs = remember(albumTracks) {
+            albumTracks.filter { it.unavailableReason == null }.map { it.toSong() }
+        }
+        if (playableSongs.isNotEmpty()) {
+            AddAlbumToPlaylistDialog(
+                albumTitle = viewingAlbum.title,
+                songs = playableSongs,
+                playlists = playlists,
+                onDismiss = { showAddAlbumToPlaylist = false },
+                onAddSongsToPlaylist = onAddSongsToPlaylist,
+                onCreatePlaylistAndAddSongs = onCreatePlaylistAndAddSongs
+            )
+        }
     }
 }

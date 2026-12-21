@@ -2,6 +2,9 @@ package com.example.musiczui.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -12,7 +15,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -38,7 +43,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -48,10 +55,12 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistRemove
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
@@ -95,10 +104,13 @@ import coil.compose.AsyncImage
 import com.example.musiczui.PlaybackService
 import com.example.musiczui.YouTubeHelper
 import com.example.musiczui.data.NetworkClient
+import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.PlaylistDownloadState
+import com.example.musiczui.model.PlaylistSortMode
 import com.example.musiczui.model.PlaybackOrigin
 import com.example.musiczui.model.PlaybackOriginKind
+import com.example.musiczui.model.SavedAlbum
 import com.example.musiczui.model.Song
 import com.example.musiczui.util.SpatialToastManager
 import com.example.musiczui.ui.components.SpatialActionButton
@@ -138,8 +150,10 @@ const val FAVORITES_PLAYLIST_ID = "__favorites_special__"
 @Composable
 fun PlaylistTabScreen(
     playlists: List<Playlist>,
+    savedAlbums: List<SavedAlbum> = emptyList(),
     favoriteSongs: List<Song> = emptyList(),
     onToggleFavorite: (Song) -> Unit = {},
+    onRemoveFavoriteWithUndo: (Song) -> Unit = onToggleFavorite,
     currentPlayingSongId: Long?,
     activePlaybackOrigin: PlaybackOrigin? = null,
     onSongSelected: (Song, List<Song>) -> Unit,
@@ -149,6 +163,13 @@ fun PlaylistTabScreen(
     onCreatePlaylist: (String) -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
+    onTogglePinPlaylist: (String) -> Unit = {},
+    onSortPlaylist: (String, PlaylistSortMode) -> Unit = { _, _ -> },
+    onSetPlaylistCustomArtwork: (String, android.net.Uri) -> Unit = { _, _ -> },
+    onClearPlaylistCustomArtwork: (String) -> Unit = {},
+    onOpenSavedAlbum: (SavedAlbum) -> Unit = {},
+    onTogglePinSavedAlbum: (String) -> Unit = {},
+    onRemoveSavedAlbum: (String) -> Unit = {},
     onRemoveSongFromPlaylist: (String, Long) -> Unit,
     onMovePlaylistSong: (String, Int, Int) -> Unit = { _, _, _ -> },
     onImportYouTubePlaylist: (String, ((Boolean, String) -> Unit)?) -> Unit,
@@ -201,6 +222,16 @@ fun PlaylistTabScreen(
     var playlistToRemoveOffline by remember { mutableStateOf<Playlist?>(null) }
     var playlistSearchQuery by remember { mutableStateOf("") }
     var songSearchQuery by remember(activePlaylist?.id) { mutableStateOf("") }
+    var isEditMode by remember(activePlaylist?.id) { mutableStateOf(false) }
+
+    val coverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val plId = activePlaylist?.id
+        if (uri != null && plId != null && plId != FAVORITES_PLAYLIST_ID) {
+            onSetPlaylistCustomArtwork(plId, uri)
+        }
+    }
 
     // --- DIÁLOGO: CREAR PLAYLIST ---
     if (showCreateDialog) {
@@ -432,6 +463,10 @@ fun PlaylistTabScreen(
             }
         }
         val firstArt = activePlaylist.songs.firstOrNull { it.albumArtUri != null }?.albumArtUri
+        val customCoverFile = remember(activePlaylist.customArtworkPath) {
+            activePlaylist.customArtworkPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.exists() }
+        }
+        val displayedPlaylistArt: Any? = customCoverFile ?: firstArt
         val remoteCacheKeys = remember(isFavoritesSpecial, activePlaylist.id, activePlaylist.songs) {
             if (isFavoritesSpecial) emptyList()
             else activePlaylist.songs
@@ -501,6 +536,16 @@ fun PlaylistTabScreen(
                                 }
                             )
                         }
+                    }
+                    if (!isFavoritesSpecial && activePlaylist.songs.isNotEmpty()) {
+                        val editStyle = LocalSpatialStyle.current
+                        SpatialGlassIconButton(
+                            onClick = { isEditMode = !isEditMode },
+                            icon = if (isEditMode) Icons.Rounded.Check else Icons.Rounded.Edit,
+                            contentDescription = if (isEditMode) "Finalizar edición" else "Editar orden de playlist",
+                            selected = isEditMode,
+                            tint = if (isEditMode) editStyle.accentColor else SpatialFrostWhite
+                        )
                     }
                     if (hasRemoteTracks) {
                         val dlIcon = when {
@@ -581,18 +626,18 @@ fun PlaylistTabScreen(
                 val detailListState = rememberLazyListState()
                 var revealedSongKey by remember(activePlaylist.id) { mutableStateOf<String?>(null) }
                 var armedDeleteSongKey by remember(activePlaylist.id) { mutableStateOf<String?>(null) }
-                LaunchedEffect(detailListState.isScrollInProgress) {
-                    if (detailListState.isScrollInProgress && revealedSongKey != null) {
+                LaunchedEffect(detailListState.isScrollInProgress, isEditMode) {
+                    if ((detailListState.isScrollInProgress || isEditMode) && revealedSongKey != null) {
                         revealedSongKey = null
                         armedDeleteSongKey = null
                     }
                 }
+                val canReorder = isEditMode && !isFavoritesSpecial && songSearchQuery.isBlank() && activePlaylist.songs.size > 1
                 val reorderState = rememberSpatialDragReorderState(
                     detailListState,
                     activePlaylist.id,
-                    songSearchQuery.isBlank()
+                    canReorder
                 )
-                val canReorder = !isFavoritesSpecial && songSearchQuery.isBlank() && activePlaylist.songs.size > 1
 
                 val filteredPlaylistSongs = if (songSearchQuery.isBlank()) {
                     activePlaylist.songs
@@ -680,12 +725,35 @@ fun PlaylistTabScreen(
                                         tint = SpatialTextMuted,
                                         modifier = Modifier.size(48.dp)
                                     )
-                                    if (firstArt != null) {
+                                    if (displayedPlaylistArt != null) {
                                         AsyncImage(
-                                            model = firstArt,
+                                            model = displayedPlaylistArt,
                                             contentDescription = activePlaylist.name,
                                             modifier = Modifier.fillMaxSize(),
                                             contentScale = ContentScale.Crop
+                                        )
+                                    }
+                                    val coverStyle = LocalSpatialStyle.current
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(8.dp)
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(coverStyle.dockSurfaceColor)
+                                            .border(1.dp, SpatialBorderLight, CircleShape)
+                                            .clickable {
+                                                coverPickerLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Cambiar portada de playlist",
+                                            tint = SpatialFrostWhite,
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 }
@@ -760,7 +828,17 @@ fun PlaylistTabScreen(
                                 )
                             }
 
-                            if (hasRemoteTracks) {
+                            if (!isFavoritesSpecial && activePlaylist.songs.isNotEmpty()) {
+                        val editStyle = LocalSpatialStyle.current
+                        SpatialGlassIconButton(
+                            onClick = { isEditMode = !isEditMode },
+                            icon = if (isEditMode) Icons.Rounded.Check else Icons.Rounded.Edit,
+                            contentDescription = if (isEditMode) "Finalizar edición" else "Editar orden de playlist",
+                            selected = isEditMode,
+                            tint = if (isEditMode) editStyle.accentColor else SpatialFrostWhite
+                        )
+                    }
+                    if (hasRemoteTracks) {
                                 Spacer(modifier = Modifier.height(10.dp))
                                 when {
                                     isDownloadingThis -> {
@@ -895,6 +973,26 @@ fun PlaylistTabScreen(
                                 }
                             }
 
+                            if (isEditMode && !isFavoritesSpecial) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                val sortStyle = LocalSpatialStyle.current
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PlaylistSortMode.entries.forEach { mode ->
+                                        SpatialPillChip(
+                                            label = mode.label,
+                                            selected = false,
+                                            accentColor = sortStyle.accentColor,
+                                            onClick = { onSortPlaylist(activePlaylist.id, mode) }
+                                        )
+                                    }
+                                }
+                            }
+
                             Spacer(modifier = Modifier.height(12.dp))
 
                             SpatialSearchBar(
@@ -931,14 +1029,14 @@ fun PlaylistTabScreen(
                         val stableKey = detailSongKeys.getOrElse(index) { "pl_fallback_$index" }
                         val trackKey = YouTubeHelper.buildCacheKey(song.sourceUrl)
                         val isTrackOffline = trackKey != null && trackKey in offlineDownloadedKeys
-                        val isRevealed = revealedSongKey == stableKey && !isDragging
+                        val isRevealed = !isEditMode && revealedSongKey == stableKey && !isDragging
                         val isArmed = armedDeleteSongKey == stableKey && isRevealed
 
                         SwipeToDeletePlaylistRow(
                             itemKey = stableKey,
                             isRevealed = isRevealed,
                             isArmed = isArmed,
-                            dragEnabled = !isDragging,
+                            dragEnabled = !isEditMode && !isDragging,
                             modifier = Modifier.spatialReorderItemGraphics(isDragging, reorderState.dragOffsetY),
                             onRevealChange = { open ->
                                 if (open) {
@@ -958,7 +1056,7 @@ fun PlaylistTabScreen(
                                 revealedSongKey = null
                                 armedDeleteSongKey = null
                                 if (isFavoritesSpecial) {
-                                    onToggleFavorite(song)
+                                    onRemoveFavoriteWithUndo(song)
                                 } else {
                                     onRemoveSongFromPlaylist(activePlaylist.id, song.id)
                                 }
@@ -1022,7 +1120,7 @@ fun PlaylistTabScreen(
                                             revealedSongKey = null
                                             armedDeleteSongKey = null
                                             if (isFavoritesSpecial) {
-                                                onToggleFavorite(song)
+                                                onRemoveFavoriteWithUndo(song)
                                             } else {
                                                 onRemoveSongFromPlaylist(activePlaylist.id, song.id)
                                             }
@@ -1072,20 +1170,35 @@ fun PlaylistTabScreen(
                 }
             )
 
-            if (playlists.isNotEmpty()) {
+            if (playlists.isNotEmpty() || savedAlbums.isNotEmpty()) {
                 SpatialSearchBar(
                     query = playlistSearchQuery,
                     onQueryChange = { playlistSearchQuery = it },
-                    placeholder = "Buscar playlist...",
+                    placeholder = "Buscar en biblioteca...",
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
             }
 
+            val orderedPlaylists = remember(playlists) {
+                playlists.sortedByDescending { it.isPinned }
+            }
+            val orderedSavedAlbums = remember(savedAlbums) {
+                savedAlbums.sortedByDescending { it.isPinned }
+            }
             val filteredPlaylists = if (playlistSearchQuery.isBlank()) {
-                playlists
+                orderedPlaylists
             } else {
                 val q = playlistSearchQuery.trim()
-                playlists.filter { it.name.contains(q, ignoreCase = true) }
+                orderedPlaylists.filter { it.name.contains(q, ignoreCase = true) }
+            }
+            val filteredSavedAlbums = if (playlistSearchQuery.isBlank()) {
+                orderedSavedAlbums
+            } else {
+                val q = playlistSearchQuery.trim()
+                orderedSavedAlbums.filter {
+                    it.title.contains(q, ignoreCase = true) ||
+                        it.artist.contains(q, ignoreCase = true)
+                }
             }
             val showFavoritesBanner = playlistSearchQuery.isBlank() ||
                 "favoritos".contains(playlistSearchQuery.trim(), ignoreCase = true)
@@ -1321,6 +1434,10 @@ fun PlaylistTabScreen(
                     ) { playlist ->
                         var menuExpanded by remember { mutableStateOf(false) }
                         val firstArt = playlist.songs.firstOrNull { it.albumArtUri != null }?.albumArtUri
+                        val cardCustomCover = remember(playlist.customArtworkPath) {
+                            playlist.customArtworkPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.exists() }
+                        }
+                        val cardArtworkModel: Any? = cardCustomCover ?: firstArt
                         val isSyncingItem = syncingPlaylistIds.contains(playlist.id)
                         val isDlActive = downloadState.activePlaylistId == playlist.id
                         val isDlQueued = playlist.id in downloadState.queuedPlaylistIds
@@ -1352,11 +1469,28 @@ fun PlaylistTabScreen(
                                     isSyncingItem -> append(" • Sync...")
                                 }
                             },
-                            artworkModel = firstArt,
+                            artworkModel = cardArtworkModel,
                             fallbackIcon = Icons.AutoMirrored.Rounded.QueueMusic,
                             onClick = { onSelectPlaylistId(playlist.id) },
                             overlayBadge = {
-                                if (cardIsOfflineComplete || isDlActive) {
+                                if (playlist.isPinned) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(8.dp),
+                                        shape = CircleShape,
+                                        color = SpatialGlassRecessed
+                                    ) {
+                                        Box(modifier = Modifier.padding(5.dp)) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PushPin,
+                                                contentDescription = "Fijada",
+                                                tint = LocalSpatialStyle.current.accentColor,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                } else if (cardIsOfflineComplete || isDlActive) {
                                     Surface(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
@@ -1556,6 +1690,24 @@ fun PlaylistTabScreen(
                                             }
                                         }
                                         SpatialDropdownItem(
+                                            text = if (playlist.isPinned) "Desfijar" else "Fijar arriba",
+                                            icon = Icons.Rounded.PushPin,
+                                            onClick = {
+                                                menuExpanded = false
+                                                onTogglePinPlaylist(playlist.id)
+                                            }
+                                        )
+                                        if (!playlist.customArtworkPath.isNullOrBlank()) {
+                                            SpatialDropdownItem(
+                                                text = "Restablecer portada",
+                                                icon = Icons.Rounded.Image,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onClearPlaylistCustomArtwork(playlist.id)
+                                                }
+                                            )
+                                        }
+                                        SpatialDropdownItem(
                                             text = "Renombrar",
                                             icon = Icons.Rounded.Edit,
                                             onClick = {
@@ -1571,6 +1723,130 @@ fun PlaylistTabScreen(
                                             onClick = {
                                                 menuExpanded = false
                                                 onDeletePlaylist(playlist.id)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (filteredSavedAlbums.isNotEmpty()) {
+                    item(
+                        key = "saved_albums_header",
+                        span = { GridItemSpan(2) }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp, bottom = 2.dp, start = 2.dp, end = 2.dp)
+                        ) {
+                            Text(
+                                text = "Álbumes y EPs guardados",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = SpatialTextPrimary
+                            )
+                            Text(
+                                text = if (filteredSavedAlbums.size == 1) "1 lanzamiento guardado" else "${filteredSavedAlbums.size} lanzamientos guardados",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SpatialTextMuted
+                            )
+                        }
+                    }
+
+                    items(
+                        items = filteredSavedAlbums,
+                        key = { "saved_alb_${it.url}" }
+                    ) { savedAlbum ->
+                        var albumMenuExpanded by remember { mutableStateOf(false) }
+                        val isSavedAlbumActive = activePlaybackOrigin?.album?.url == savedAlbum.url &&
+                            (activePlaybackOrigin.kind == PlaybackOriginKind.YOUTUBE_ALBUM ||
+                                activePlaybackOrigin.kind == PlaybackOriginKind.SOUNDCLOUD_ALBUM)
+                        val isScAlbum = savedAlbum.source == MusicSource.SOUNDCLOUD
+
+                        SpatialSquareMediaCard(
+                            title = savedAlbum.title,
+                            subtitle = savedAlbum.artist,
+                            artworkModel = savedAlbum.thumbnailUrl,
+                            fallbackIcon = Icons.Rounded.Album,
+                            isActive = isSavedAlbumActive,
+                            onClick = { onOpenSavedAlbum(savedAlbum) },
+                            overlayBadge = {
+                                if (savedAlbum.isPinned) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(8.dp),
+                                        shape = CircleShape,
+                                        color = SpatialGlassRecessed
+                                    ) {
+                                        Box(modifier = Modifier.padding(5.dp)) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PushPin,
+                                                contentDescription = "Fijado",
+                                                tint = LocalSpatialStyle.current.accentColor,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(8.dp),
+                                    shape = CircleShape,
+                                    color = SpatialGlassRecessed
+                                ) {
+                                    Text(
+                                        text = if (isScAlbum) "SC" else "YT",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SpatialFrostWhite,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            },
+                            trailingControl = {
+                                Box {
+                                    IconButton(
+                                        onClick = { albumMenuExpanded = true },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Opciones del álbum",
+                                            tint = SpatialTextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    SpatialDropdownMenu(
+                                        expanded = albumMenuExpanded,
+                                        onDismissRequest = { albumMenuExpanded = false }
+                                    ) {
+                                        SpatialDropdownItem(
+                                            text = "Abrir álbum",
+                                            icon = Icons.Rounded.Album,
+                                            onClick = {
+                                                albumMenuExpanded = false
+                                                onOpenSavedAlbum(savedAlbum)
+                                            }
+                                        )
+                                        SpatialDropdownItem(
+                                            text = if (savedAlbum.isPinned) "Desfijar" else "Fijar arriba",
+                                            icon = Icons.Rounded.PushPin,
+                                            onClick = {
+                                                albumMenuExpanded = false
+                                                onTogglePinSavedAlbum(savedAlbum.url)
+                                            }
+                                        )
+                                        SpatialDropdownItem(
+                                            text = "Quitar de biblioteca",
+                                            icon = Icons.Rounded.DeleteOutline,
+                                            tint = SpatialDanger,
+                                            onClick = {
+                                                albumMenuExpanded = false
+                                                onRemoveSavedAlbum(savedAlbum.url)
                                             }
                                         )
                                     }

@@ -2029,8 +2029,30 @@ fun SpatialToastHost(modifier: Modifier = Modifier) {
                         fontWeight = FontWeight.Medium,
                         color = SpatialTextPrimary,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (!active.actionLabel.isNullOrBlank() && active.onAction != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(borderAccent.copy(alpha = 0.22f))
+                                .border(1.dp, borderAccent.copy(alpha = 0.50f), CircleShape)
+                                .clickable {
+                                    SpatialToastManager.dismiss(active.id)
+                                    active.onAction.invoke()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = active.actionLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = borderAccent,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

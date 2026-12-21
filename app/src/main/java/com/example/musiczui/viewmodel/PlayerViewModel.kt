@@ -41,6 +41,8 @@ import com.example.musiczui.model.PlaybackOrigin
 import com.example.musiczui.model.PlaybackOriginKind
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.PlaylistDownloadState
+import com.example.musiczui.model.PlaylistSortMode
+import com.example.musiczui.model.SavedAlbum
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
@@ -471,8 +473,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // --- RECIENTES DE YOUTUBE ---
     val recentYouTubeSongs = mutableStateListOf<YouTubeSearchResult>()
 
-    // --- PLAYLISTS LOCALES ---
+    // --- PLAYLISTS LOCALES Y ÁLBUMES GUARDADOS ---
     val playlists = mutableStateListOf<Playlist>()
+    val savedAlbums = mutableStateListOf<SavedAlbum>().apply {
+        addAll(settingsDataStore.getSavedAlbumsSync())
+    }
     var syncingPlaylistIds by mutableStateOf<Set<String>>(emptySet())
         private set
 
@@ -2375,6 +2380,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (mergedPlaylists > 0) persistPlaylistsSnapshot()
 
+                // Fusionar álbumes guardados sin duplicar
+                val existingAlbumUrls = savedAlbums.map { it.url }.toHashSet()
+                var mergedAlbums = 0
+                for (sa in parsed.savedAlbums) {
+                    if (existingAlbumUrls.add(sa.url)) {
+                        savedAlbums.add(sa)
+                        mergedAlbums++
+                    }
+                }
+                if (mergedAlbums > 0) persistSavedAlbums()
+
                 // Fusionar favoritos sin duplicar
                 val favKeys = favoriteSongs.map { "${it.id}|${it.sourceUrl.orEmpty()}" }.toHashSet()
                 var mergedFavs = 0
@@ -4124,8 +4140,41 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun removeFavoriteWithUndo(song: Song) {
+        viewModelScope.launch {
+            val prevIndex = favoriteSongs.indexOfFirst { it.isSameTrackAs(song) }
+            if (prevIndex < 0) return@launch
+            val removed = favoriteSongs[prevIndex]
+            val updatedList = favoriteSongs.filterNot { it.isSameTrackAs(song) }
+            settingsDataStore.saveFavorites(updatedList)
+            if (currentSong?.let { it.isSameTrackAs(song) } == true) {
+                isCurrentSongFavorite = false
+            }
+            SpatialToastManager.show(
+                message = "Quitada de Favoritos",
+                actionLabel = "Deshacer",
+                onAction = {
+                    viewModelScope.launch {
+                        if (favoriteSongs.none { it.isSameTrackAs(removed) }) {
+                            val restored = favoriteSongs.toMutableList()
+                            restored.add(prevIndex.coerceIn(0, restored.size), removed)
+                            settingsDataStore.saveFavorites(restored)
+                            if (currentSong?.let { it.isSameTrackAs(removed) } == true) {
+                                isCurrentSongFavorite = true
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    }
+
     fun deletePlaylist(id: String) {
-        val removedHadOffline = playlists.firstOrNull { it.id == id }?.isDownloadedOffline == true
+        val target = playlists.firstOrNull { it.id == id }
+        val removedHadOffline = target?.isDownloadedOffline == true
+        target?.customArtworkPath?.takeIf { it.isNotBlank() }?.let { path ->
+            runCatching { java.io.File(path).delete() }
+        }
         OfflineDownloadManager.cancelPlaylistDownload(id)
         playlists.removeAll { it.id == id }
         persistPlaylistsSnapshot()
@@ -4136,6 +4185,203 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         SpatialToastManager.show("Playlist eliminada")
+    }
+
+    fun togglePinPlaylist(playlistId: String) {
+        val idx = playlists.indexOfFirst { it.id == playlistId }
+        if (idx == -1) return
+        val current = playlists[idx]
+        val nextPinned = !current.isPinned
+        playlists[idx] = current.copy(isPinned = nextPinned)
+        persistPlaylistsSnapshot()
+        SpatialToastManager.show(if (nextPinned) "Playlist fijada arriba" else "Playlist desfijada")
+    }
+
+    fun sortPlaylist(playlistId: String, mode: PlaylistSortMode) {
+        val idx = playlists.indexOfFirst { it.id == playlistId }
+        if (idx == -1) return
+        val current = playlists[idx]
+        if (current.songs.size <= 1) return
+        val sorted = when (mode) {
+            PlaylistSortMode.TITLE_ASC -> current.songs.sortedBy { it.title.lowercase() }
+            PlaylistSortMode.TITLE_DESC -> current.songs.sortedByDescending { it.title.lowercase() }
+            PlaylistSortMode.ARTIST -> current.songs.sortedWith(
+                compareBy<Song> { cleanArtistDisplayName(it.artist).ifBlank { it.artist }.lowercase() }
+                    .thenBy { it.title.lowercase() }
+            )
+            PlaylistSortMode.REVERSE -> current.songs.reversed()
+        }
+        playlists[idx] = current.copy(songs = sorted)
+        persistPlaylistsSnapshot()
+        SpatialToastManager.show("Ordenado: ${mode.label}")
+    }
+
+    fun setPlaylistCustomArtwork(playlistId: String, sourceUri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val coversDir = java.io.File(context.filesDir, "playlist_covers").apply { mkdirs() }
+                val resolver = context.contentResolver
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                resolver.openInputStream(sourceUri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    withContext(Dispatchers.Main) { showToast("No se pudo leer la imagen") }
+                    return@launch
+                }
+                var sample = 1
+                val maxSource = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxSource / sample > 1280) {
+                    sample *= 2
+                }
+                val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = resolver.openInputStream(sourceUri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, decodeOpts)
+                }
+                if (decoded == null) {
+                    withContext(Dispatchers.Main) { showToast("No se pudo abrir la imagen") }
+                    return@launch
+                }
+                val side = minOf(decoded.width, decoded.height)
+                val x = (decoded.width - side) / 2
+                val y = (decoded.height - side) / 2
+                val squared = android.graphics.Bitmap.createBitmap(decoded, x, y, side, side)
+                val targetSide = side.coerceAtMost(640)
+                val finalBmp = if (squared.width > targetSide) {
+                    android.graphics.Bitmap.createScaledBitmap(squared, targetSide, targetSide, true)
+                } else {
+                    squared
+                }
+                val outFile = java.io.File(coversDir, "${playlistId}_${System.currentTimeMillis()}.jpg")
+                outFile.outputStream().use { fos ->
+                    finalBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 86, fos)
+                }
+                if (finalBmp !== squared) finalBmp.recycle()
+                if (squared !== decoded) squared.recycle()
+                decoded.recycle()
+
+                withContext(Dispatchers.Main) {
+                    val idx = playlists.indexOfFirst { it.id == playlistId }
+                    if (idx != -1) {
+                        val oldPath = playlists[idx].customArtworkPath
+                        if (!oldPath.isNullOrBlank() && oldPath != outFile.absolutePath) {
+                            runCatching { java.io.File(oldPath).delete() }
+                        }
+                        playlists[idx] = playlists[idx].copy(customArtworkPath = outFile.absolutePath)
+                        persistPlaylistsSnapshot()
+                        SpatialToastManager.show("Portada de playlist actualizada")
+                    } else {
+                        runCatching { outFile.delete() }
+                    }
+                }
+            } catch (_: Throwable) {
+                withContext(Dispatchers.Main) { showToast("Error al guardar la portada") }
+            }
+        }
+    }
+
+    fun clearPlaylistCustomArtwork(playlistId: String) {
+        val idx = playlists.indexOfFirst { it.id == playlistId }
+        if (idx == -1) return
+        val oldPath = playlists[idx].customArtworkPath
+        if (!oldPath.isNullOrBlank()) {
+            runCatching { java.io.File(oldPath).delete() }
+        }
+        playlists[idx] = playlists[idx].copy(customArtworkPath = null)
+        persistPlaylistsSnapshot()
+        SpatialToastManager.show("Portada restablecida")
+    }
+
+    fun addSongsToPlaylist(playlistId: String, songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val idx = playlists.indexOfFirst { it.id == playlistId }
+        if (idx == -1) return
+        val current = playlists[idx]
+        val toAdd = songs.filter { candidate -> current.songs.none { it.isSameTrackAs(candidate) } }
+        if (toAdd.isEmpty()) {
+            SpatialToastManager.show("Todas ya estaban en \"${current.name}\"")
+            return
+        }
+        val restoreKeys = toAdd.mapNotNull { trackDismissKey(it) }.toSet()
+        val updated = current.copy(
+            songs = current.songs + toAdd,
+            dismissedVideoIds = current.dismissedVideoIds - restoreKeys
+        )
+        playlists[idx] = updated
+        persistPlaylistsSnapshot()
+        SpatialToastManager.show("${toAdd.size} pistas agregadas a \"${current.name}\"")
+        if (updated.isDownloadedOffline && toAdd.any { !it.sourceUrl.isNullOrBlank() }) {
+            startPlaylistDownloadInternal(updated, autoSilent = true)
+        }
+    }
+
+    fun createPlaylistAndAddSongs(name: String, songs: List<Song>) {
+        val clean = name.trim()
+        if (clean.isBlank() || songs.isEmpty()) return
+        val newPlaylist = Playlist(name = clean, songs = songs)
+        playlists.add(0, newPlaylist)
+        persistPlaylistsSnapshot()
+        SpatialToastManager.show("Playlist \"$clean\" creada (${songs.size} pistas)")
+    }
+
+    // --- ÁLBUMES / EPs GUARDADOS EN BIBLIOTECA ---
+
+    private fun persistSavedAlbums() {
+        settingsDataStore.saveSavedAlbumsSync(savedAlbums.toList())
+    }
+
+    fun isAlbumSaved(url: String): Boolean = savedAlbums.any { it.url == url }
+
+    fun toggleSaveAlbum(album: YouTubeAlbumResult, source: MusicSource) {
+        val existingIdx = savedAlbums.indexOfFirst { it.url == album.url }
+        if (existingIdx >= 0) {
+            savedAlbums.removeAt(existingIdx)
+            persistSavedAlbums()
+            SpatialToastManager.show("Álbum quitado de biblioteca")
+        } else {
+            savedAlbums.add(
+                0,
+                SavedAlbum(
+                    url = album.url,
+                    title = album.title,
+                    artist = album.artist,
+                    thumbnailUrl = album.thumbnailUrl,
+                    trackCountText = album.trackCountText,
+                    source = source,
+                    isPinned = false,
+                    savedAtMs = System.currentTimeMillis()
+                )
+            )
+            persistSavedAlbums()
+            SpatialToastManager.show("Guardado en Biblioteca")
+        }
+    }
+
+    fun togglePinSavedAlbum(url: String) {
+        val idx = savedAlbums.indexOfFirst { it.url == url }
+        if (idx == -1) return
+        val current = savedAlbums[idx]
+        val nextPinned = !current.isPinned
+        savedAlbums[idx] = current.copy(isPinned = nextPinned)
+        persistSavedAlbums()
+        SpatialToastManager.show(if (nextPinned) "Álbum fijado arriba" else "Álbum desfijado")
+    }
+
+    fun removeSavedAlbum(url: String) {
+        val removed = savedAlbums.removeAll { it.url == url }
+        if (removed) {
+            persistSavedAlbums()
+            SpatialToastManager.show("Álbum quitado de biblioteca")
+        }
+    }
+
+    fun openSavedAlbum(saved: SavedAlbum) {
+        val albumResult = saved.toYouTubeAlbumResult()
+        if (saved.source == MusicSource.SOUNDCLOUD) {
+            updateSelectedTab(2)
+            openSoundCloudAlbum(albumResult)
+        } else {
+            updateSelectedTab(1)
+            openYouTubeAlbum(albumResult)
+        }
     }
 
     private fun trackDismissKey(song: Song): String? =
@@ -4181,8 +4427,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val idx = playlists.indexOfFirst { it.id == playlistId }
         if (idx != -1) {
             val current = playlists[idx]
-            val removedSong = current.songs.firstOrNull { it.id == songId }
+            val removedIndex = current.songs.indexOfFirst { it.id == songId }
+            val removedSong = if (removedIndex >= 0) current.songs[removedIndex] else null
             val dismissKey = removedSong?.let { trackDismissKey(it) }
+            val addedDismissKey = dismissKey != null && dismissKey !in current.dismissedVideoIds
             val updatedDismissed = if (dismissKey != null) {
                 current.dismissedVideoIds + dismissKey
             } else {
@@ -4199,6 +4447,32 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 OfflineDownloadManager.pruneAfterWait(context, { keepKeys }) {
                     viewModelScope.launch { refreshCacheSize() }
                 }
+            }
+            if (removedSong != null) {
+                SpatialToastManager.show(
+                    message = "Quitada de \"${current.name}\"",
+                    actionLabel = "Deshacer",
+                    onAction = {
+                        val restoreIdx = playlists.indexOfFirst { it.id == playlistId }
+                        if (restoreIdx != -1) {
+                            val targetPl = playlists[restoreIdx]
+                            if (targetPl.songs.none { it.isSameTrackAs(removedSong) }) {
+                                val nextSongs = targetPl.songs.toMutableList()
+                                nextSongs.add(removedIndex.coerceIn(0, nextSongs.size), removedSong)
+                                val nextDismissed = if (addedDismissKey && dismissKey != null) {
+                                    targetPl.dismissedVideoIds - dismissKey
+                                } else {
+                                    targetPl.dismissedVideoIds
+                                }
+                                playlists[restoreIdx] = targetPl.copy(
+                                    songs = nextSongs,
+                                    dismissedVideoIds = nextDismissed
+                                )
+                                persistPlaylistsSnapshot()
+                            }
+                        }
+                    }
+                )
             }
         }
     }

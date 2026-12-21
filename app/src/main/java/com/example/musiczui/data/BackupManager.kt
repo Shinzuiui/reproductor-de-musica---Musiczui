@@ -2,7 +2,9 @@ package com.example.musiczui.data
 
 import android.net.Uri
 import com.example.musiczui.model.AudioOutputRoute
+import com.example.musiczui.model.MusicSource
 import com.example.musiczui.model.Playlist
+import com.example.musiczui.model.SavedAlbum
 import com.example.musiczui.model.Song
 import com.example.musiczui.util.cleanArtistDisplayName
 import org.json.JSONArray
@@ -104,6 +106,7 @@ object BackupManager {
                         put("sourceUrl", p.sourceUrl ?: "")
                         p.lastSyncedAt?.let { put("lastSyncedAt", it) }
                         put("isDownloadedOffline", p.isDownloadedOffline)
+                        put("isPinned", p.isPinned)
                         if (p.dismissedVideoIds.isNotEmpty()) {
                             put("dismissedVideoIds", JSONArray(p.dismissedVideoIds.toList()))
                         }
@@ -166,12 +169,30 @@ object BackupManager {
             if (rawStats.isNotBlank()) {
                 runCatching { put("listeningStats", JSONObject(rawStats)) }
             }
+            val savedAlbums = settingsDataStore.getSavedAlbumsSync()
+            if (savedAlbums.isNotEmpty()) {
+                put("savedAlbums", JSONArray().apply {
+                    savedAlbums.forEach { a ->
+                        put(JSONObject().apply {
+                            put("url", a.url)
+                            put("title", a.title)
+                            put("artist", a.artist)
+                            put("thumbnailUrl", a.thumbnailUrl ?: "")
+                            put("trackCountText", a.trackCountText)
+                            put("source", a.source.name)
+                            put("isPinned", a.isPinned)
+                            put("savedAtMs", a.savedAtMs)
+                        })
+                    }
+                })
+            }
         }
         return root.toString(2)
     }
 
     data class ParsedBackup(
         val playlists: List<Playlist>,
+        val savedAlbums: List<SavedAlbum>,
         val favorites: List<Song>,
         val dsp: DspSettings?,
         val preAmpGainDb: Float?,
@@ -220,7 +241,32 @@ object BackupManager {
                         sourceUrl = pObj.optString("sourceUrl", "").takeIf { it.isNotBlank() && it != "null" },
                         lastSyncedAt = pObj.optLong("lastSyncedAt", 0L).takeIf { it > 0L },
                         isDownloadedOffline = pObj.optBoolean("isDownloadedOffline", false),
+                        isPinned = pObj.optBoolean("isPinned", false),
                         dismissedVideoIds = dismissed
+                    )
+                )
+            }
+        }
+
+        val savedAlbums = mutableListOf<SavedAlbum>()
+        root.optJSONArray("savedAlbums")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val aObj = arr.optJSONObject(i) ?: continue
+                val url = aObj.optString("url", "").takeIf { it.isNotBlank() } ?: continue
+                val title = aObj.optString("title", "").takeIf { it.isNotBlank() } ?: continue
+                val source = runCatching {
+                    MusicSource.valueOf(aObj.optString("source", MusicSource.YOUTUBE.name))
+                }.getOrDefault(MusicSource.YOUTUBE)
+                savedAlbums.add(
+                    SavedAlbum(
+                        url = url,
+                        title = title,
+                        artist = aObj.optString("artist", "Artista"),
+                        thumbnailUrl = aObj.optString("thumbnailUrl", "").takeIf { it.isNotBlank() && it != "null" },
+                        trackCountText = aObj.optString("trackCountText", ""),
+                        source = source,
+                        isPinned = aObj.optBoolean("isPinned", false),
+                        savedAtMs = aObj.optLong("savedAtMs", 0L)
                     )
                 )
             }
@@ -275,6 +321,7 @@ object BackupManager {
 
         ParsedBackup(
             playlists = playlists,
+            savedAlbums = savedAlbums,
             favorites = favorites,
             dsp = dsp,
             preAmpGainDb = if (root.has("preAmpGainDb")) root.optDouble("preAmpGainDb", 0.0).toFloat().coerceIn(-10f, 10f) else null,

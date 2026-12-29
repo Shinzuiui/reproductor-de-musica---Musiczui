@@ -1119,6 +1119,22 @@ class SettingsDataStore(private val context: Context) {
                             isDownloadedOffline = pObj.optBoolean("isDownloadedOffline", false),
                             isPinned = pObj.optBoolean("isPinned", false),
                             customArtworkPath = pObj.optNullableString("customArtworkPath"),
+                            customOrderKeys = pObj.optJSONArray("customOrderKeys")?.let { arr ->
+                                buildList(arr.length()) {
+                                    for (k in 0 until arr.length()) {
+                                        arr.optString(k).takeIf { it.isNotBlank() }?.let(::add)
+                                    }
+                                }
+                            } ?: emptyList(),
+                            songAddedAtMs = pObj.optJSONObject("songAddedAtMs")?.let { mapObj ->
+                                buildMap {
+                                    val keys = mapObj.keys()
+                                    while (keys.hasNext()) {
+                                        val key = keys.next()
+                                        put(key, mapObj.optLong(key, 0L))
+                                    }
+                                }
+                            } ?: emptyMap(),
                             dismissedVideoIds = pObj.optJSONArray("dismissedVideoIds")?.let { arr ->
                                 buildSet(arr.length()) {
                                     for (k in 0 until arr.length()) {
@@ -1399,6 +1415,14 @@ class SettingsDataStore(private val context: Context) {
                     put("isPinned", p.isPinned)
                     if (!p.customArtworkPath.isNullOrBlank()) {
                         put("customArtworkPath", p.customArtworkPath)
+                    }
+                    if (p.customOrderKeys.isNotEmpty()) {
+                        put("customOrderKeys", JSONArray(p.customOrderKeys))
+                    }
+                    if (p.songAddedAtMs.isNotEmpty()) {
+                        put("songAddedAtMs", JSONObject().apply {
+                            p.songAddedAtMs.forEach { (k, v) -> put(k, v) }
+                        })
                     }
                     if (p.dismissedVideoIds.isNotEmpty()) {
                         put("dismissedVideoIds", JSONArray(p.dismissedVideoIds.toList()))

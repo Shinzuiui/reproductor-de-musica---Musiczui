@@ -166,6 +166,9 @@ data class YouTubePlaylistResult(
     val tracks: List<YouTubeSearchResult>
 )
 
+fun Song.playlistOrderKey(): String =
+    sourceUrl?.takeIf { it.isNotBlank() }?.let { "u:$it" } ?: "id:$id"
+
 @Immutable
 data class Playlist(
     val id: String = java.util.UUID.randomUUID().toString(),
@@ -177,7 +180,9 @@ data class Playlist(
     val isDownloadedOffline: Boolean = false,
     val dismissedVideoIds: Set<String> = emptySet(),
     val isPinned: Boolean = false,
-    val customArtworkPath: String? = null
+    val customArtworkPath: String? = null,
+    val customOrderKeys: List<String> = emptyList(),
+    val songAddedAtMs: Map<String, Long> = emptyMap()
 )
 
 @Immutable
@@ -201,6 +206,8 @@ data class SavedAlbum(
 }
 
 enum class PlaylistSortMode(val label: String) {
+    CUSTOM("Personalizado"),
+    RECENT("Reciente"),
     TITLE_ASC("A-Z"),
     TITLE_DESC("Z-A"),
     ARTIST("Artista"),

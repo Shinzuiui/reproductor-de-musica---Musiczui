@@ -107,6 +107,14 @@ object BackupManager {
                         p.lastSyncedAt?.let { put("lastSyncedAt", it) }
                         put("isDownloadedOffline", p.isDownloadedOffline)
                         put("isPinned", p.isPinned)
+                        if (p.customOrderKeys.isNotEmpty()) {
+                            put("customOrderKeys", JSONArray(p.customOrderKeys))
+                        }
+                        if (p.songAddedAtMs.isNotEmpty()) {
+                            put("songAddedAtMs", JSONObject().apply {
+                                p.songAddedAtMs.forEach { (k, v) -> put(k, v) }
+                            })
+                        }
                         if (p.dismissedVideoIds.isNotEmpty()) {
                             put("dismissedVideoIds", JSONArray(p.dismissedVideoIds.toList()))
                         }
@@ -242,6 +250,22 @@ object BackupManager {
                         lastSyncedAt = pObj.optLong("lastSyncedAt", 0L).takeIf { it > 0L },
                         isDownloadedOffline = pObj.optBoolean("isDownloadedOffline", false),
                         isPinned = pObj.optBoolean("isPinned", false),
+                        customOrderKeys = pObj.optJSONArray("customOrderKeys")?.let { cArr ->
+                            buildList(cArr.length()) {
+                                for (k in 0 until cArr.length()) {
+                                    cArr.optString(k).takeIf { it.isNotBlank() }?.let(::add)
+                                }
+                            }
+                        } ?: emptyList(),
+                        songAddedAtMs = pObj.optJSONObject("songAddedAtMs")?.let { mapObj ->
+                            buildMap {
+                                val keys = mapObj.keys()
+                                while (keys.hasNext()) {
+                                    val key = keys.next()
+                                    put(key, mapObj.optLong(key, 0L))
+                                }
+                            }
+                        } ?: emptyMap(),
                         dismissedVideoIds = dismissed
                     )
                 )

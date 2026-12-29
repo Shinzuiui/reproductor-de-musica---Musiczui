@@ -44,6 +44,7 @@ import com.example.musiczui.model.PlaylistDownloadState
 import com.example.musiczui.model.PlaylistSortMode
 import com.example.musiczui.model.SavedAlbum
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.playlistOrderKey
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeBrowseEndpoint
@@ -4123,7 +4124,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun createPlaylistAndAddSong(name: String, song: Song) {
         val clean = name.trim()
         if (clean.isBlank()) return
-        val newPlaylist = Playlist(name = clean, songs = listOf(song))
+        val now = System.currentTimeMillis()
+        val key = song.playlistOrderKey()
+        val newPlaylist = Playlist(
+            name = clean,
+            songs = listOf(song),
+            customOrderKeys = listOf(key),
+            songAddedAtMs = mapOf(key to now)
+        )
         playlists.add(0, newPlaylist)
         persistPlaylistsSnapshot()
         SpatialToastManager.show("Playlist \"$clean\" creada y canción agregada")
@@ -4202,7 +4210,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (idx == -1) return
         val current = playlists[idx]
         if (current.songs.size <= 1) return
+
+        // Si aún no había orden personalizado guardado, preserva el orden inicial antes de reordenar
+        val savedCustomKeys = current.customOrderKeys.ifEmpty {
+            current.songs.map { it.playlistOrderKey() }
+        }
+        val customRank = HashMap<String, Int>(savedCustomKeys.size)
+        savedCustomKeys.forEachIndexed { index, key ->
+            customRank.putIfAbsent(key, index)
+        }
+
         val sorted = when (mode) {
+            PlaylistSortMode.CUSTOM -> current.songs
+                .mapIndexed { curIdx, song -> Triple(song, customRank[song.playlistOrderKey()] ?: Int.MAX_VALUE, curIdx) }
+                .sortedWith(compareBy<Triple<Song, Int, Int>> { it.second }.thenBy { it.third })
+                .map { it.first }
+            PlaylistSortMode.RECENT -> current.songs
+                .mapIndexed { curIdx, song ->
+                    val addedTs = current.songAddedAtMs[song.playlistOrderKey()] ?: 0L
+                    val fallbackRank = customRank[song.playlistOrderKey()] ?: curIdx
+                    Triple(song, addedTs, fallbackRank)
+                }
+                .sortedWith(compareByDescending<Triple<Song, Long, Int>> { it.second }.thenBy { it.third })
+                .map { it.first }
             PlaylistSortMode.TITLE_ASC -> current.songs.sortedBy { it.title.lowercase() }
             PlaylistSortMode.TITLE_DESC -> current.songs.sortedByDescending { it.title.lowercase() }
             PlaylistSortMode.ARTIST -> current.songs.sortedWith(
@@ -4211,7 +4241,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             )
             PlaylistSortMode.REVERSE -> current.songs.reversed()
         }
-        playlists[idx] = current.copy(songs = sorted)
+        playlists[idx] = current.copy(songs = sorted, customOrderKeys = savedCustomKeys)
         persistPlaylistsSnapshot()
         SpatialToastManager.show("Ordenado: ${mode.label}")
     }
@@ -4301,9 +4331,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val restoreKeys = toAdd.mapNotNull { trackDismissKey(it) }.toSet()
+        val now = System.currentTimeMillis()
+        val addedKeys = toAdd.map { it.playlistOrderKey() }
+        val updatedTimestamps = current.songAddedAtMs.toMutableMap().apply {
+            toAdd.forEachIndexed { offset, song ->
+                put(song.playlistOrderKey(), now + (toAdd.size - offset))
+            }
+        }
+        val updatedCustomKeys = if (current.customOrderKeys.isNotEmpty()) {
+            current.customOrderKeys + addedKeys.filter { it !in current.customOrderKeys }
+        } else {
+            emptyList()
+        }
         val updated = current.copy(
             songs = current.songs + toAdd,
-            dismissedVideoIds = current.dismissedVideoIds - restoreKeys
+            dismissedVideoIds = current.dismissedVideoIds - restoreKeys,
+            customOrderKeys = updatedCustomKeys,
+            songAddedAtMs = updatedTimestamps
         )
         playlists[idx] = updated
         persistPlaylistsSnapshot()
@@ -4316,7 +4360,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun createPlaylistAndAddSongs(name: String, songs: List<Song>) {
         val clean = name.trim()
         if (clean.isBlank() || songs.isEmpty()) return
-        val newPlaylist = Playlist(name = clean, songs = songs)
+        val now = System.currentTimeMillis()
+        val newPlaylist = Playlist(
+            name = clean,
+            songs = songs,
+            customOrderKeys = songs.map { it.playlistOrderKey() },
+            songAddedAtMs = songs.mapIndexed { offset, song ->
+                song.playlistOrderKey() to (now + (songs.size - offset))
+            }.toMap()
+        )
         playlists.add(0, newPlaylist)
         persistPlaylistsSnapshot()
         SpatialToastManager.show("Playlist \"$clean\" creada (${songs.size} pistas)")
@@ -4398,9 +4450,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     current.dismissedVideoIds
                 }
+                val now = System.currentTimeMillis()
+                val addedKey = song.playlistOrderKey()
+                val updatedTimestamps = current.songAddedAtMs.toMutableMap().apply {
+                    put(addedKey, now)
+                }
+                val updatedCustomKeys = if (current.customOrderKeys.isNotEmpty()) {
+                    listOf(addedKey) + current.customOrderKeys.filterNot { it == addedKey }
+                } else {
+                    emptyList()
+                }
                 val updated = current.copy(
                     songs = listOf(song) + current.songs,
-                    dismissedVideoIds = updatedDismissed
+                    dismissedVideoIds = updatedDismissed,
+                    customOrderKeys = updatedCustomKeys,
+                    songAddedAtMs = updatedTimestamps
                 )
                 playlists[idx] = updated
                 persistPlaylistsSnapshot()
@@ -4487,8 +4551,25 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val reordered = current.songs.toMutableList()
         val moved = reordered.removeAt(fromIndex)
         reordered.add(toIndex, moved)
-        playlists[idx] = current.copy(songs = reordered)
+        playlists[idx] = current.copy(
+            songs = reordered,
+            customOrderKeys = reordered.map { it.playlistOrderKey() }
+        )
         persistPlaylistsSnapshot(debounceMs = 300L)
+    }
+
+    fun restorePlaylistOrder(
+        playlistId: String,
+        originalSongs: List<Song>,
+        originalCustomOrderKeys: List<String> = emptyList()
+    ) {
+        val idx = playlists.indexOfFirst { it.id == playlistId }
+        if (idx == -1) return
+        playlists[idx] = playlists[idx].copy(
+            songs = originalSongs,
+            customOrderKeys = originalCustomOrderKeys
+        )
+        persistPlaylistsSnapshot()
     }
 
     // --- DESCARGAS PROTEGIDAS DE PLAYLISTS (OPCIÓN A) ---
@@ -4752,15 +4833,33 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         rawNewSongs
                     }
 
+                    val syncNow = System.currentTimeMillis()
                     val updatedSongs = if (orderedNewSongs.isNotEmpty()) {
                         orderedNewSongs + current.songs
                     } else {
                         current.songs
                     }
+                    val updatedTimestamps = if (orderedNewSongs.isNotEmpty()) {
+                        current.songAddedAtMs.toMutableMap().apply {
+                            orderedNewSongs.forEachIndexed { offset, song ->
+                                put(song.playlistOrderKey(), syncNow + (orderedNewSongs.size - offset))
+                            }
+                        }
+                    } else {
+                        current.songAddedAtMs
+                    }
+                    val updatedCustomKeys = if (orderedNewSongs.isNotEmpty() && current.customOrderKeys.isNotEmpty()) {
+                        val addedKeys = orderedNewSongs.map { it.playlistOrderKey() }
+                        addedKeys + current.customOrderKeys.filterNot { it in addedKeys }
+                    } else {
+                        current.customOrderKeys
+                    }
                     val updatedPlaylist = current.copy(
                         songs = updatedSongs,
                         sourceUrl = targetUrl,
-                        lastSyncedAt = System.currentTimeMillis()
+                        lastSyncedAt = syncNow,
+                        customOrderKeys = updatedCustomKeys,
+                        songAddedAtMs = updatedTimestamps
                     )
                     playlists[curIdx] = updatedPlaylist
                     playlistPendingNewCounts.remove(playlistId)

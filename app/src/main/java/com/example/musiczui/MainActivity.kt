@@ -899,6 +899,7 @@ private fun MainTabsHost(
                                 onDeletePlaylist = { viewModel.deletePlaylist(it) },
                                 onTogglePinPlaylist = viewModel::togglePinPlaylist,
                                 onSortPlaylist = viewModel::sortPlaylist,
+                                onRestorePlaylistOrder = viewModel::restorePlaylistOrder,
                                 onSetPlaylistCustomArtwork = viewModel::setPlaylistCustomArtwork,
                                 onClearPlaylistCustomArtwork = viewModel::clearPlaylistCustomArtwork,
                                 onOpenSavedAlbum = viewModel::openSavedAlbum,

@@ -13,6 +13,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 data class GitHubReleaseInfo(
     val tagName: String,
@@ -31,6 +32,14 @@ data class GitHubReleaseInfo(
 object GitHubUpdater {
     private const val REPO_LATEST_API =
         "https://api.github.com/repos/Shinzuiui/reproductor-de-musica---Musiczui/releases/latest"
+
+    private val downloadHttpClient by lazy {
+        NetworkClient.sharedHttpClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build()
+    }
 
     fun getCurrentVersionName(context: Context): String {
         return runCatching {
@@ -164,7 +173,7 @@ object GitHubUpdater {
                 .header("User-Agent", "Musiczui-Android-Updater")
                 .build()
 
-            NetworkClient.sharedHttpClient.newCall(req).execute().use { resp ->
+            downloadHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(IOException("Error descargando APK (HTTP ${resp.code})"))
                 }

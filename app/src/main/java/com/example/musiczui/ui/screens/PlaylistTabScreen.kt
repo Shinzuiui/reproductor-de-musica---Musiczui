@@ -81,6 +81,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -165,6 +167,7 @@ fun PlaylistTabScreen(
     onDeletePlaylist: (String) -> Unit,
     onTogglePinPlaylist: (String) -> Unit = {},
     onSortPlaylist: (String, PlaylistSortMode) -> Unit = { _, _ -> },
+    onRestorePlaylistOrder: (String, List<Song>, List<String>) -> Unit = { _, _, _ -> },
     onSetPlaylistCustomArtwork: (String, android.net.Uri) -> Unit = { _, _ -> },
     onClearPlaylistCustomArtwork: (String) -> Unit = {},
     onOpenSavedAlbum: (SavedAlbum) -> Unit = {},
@@ -202,8 +205,23 @@ fun PlaylistTabScreen(
         playlists.firstOrNull { it.id == selectedPlaylistId }
     }
 
+    var isEditMode by remember(activePlaylist?.id) { mutableStateOf(false) }
+    var editBackupSongs by remember(activePlaylist?.id) { mutableStateOf<List<Song>?>(null) }
+    var editBackupCustomKeys by remember(activePlaylist?.id) { mutableStateOf<List<String>?>(null) }
+
     BackHandler(enabled = isTabVisible && activePlaylist != null) {
-        onSelectPlaylistId(null)
+        if (isEditMode) {
+            editBackupSongs?.let { original ->
+                activePlaylist?.let {
+                    onRestorePlaylistOrder(it.id, original, editBackupCustomKeys.orEmpty())
+                }
+            }
+            editBackupSongs = null
+            editBackupCustomKeys = null
+            isEditMode = false
+        } else {
+            onSelectPlaylistId(null)
+        }
     }
 
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -222,7 +240,6 @@ fun PlaylistTabScreen(
     var playlistToRemoveOffline by remember { mutableStateOf<Playlist?>(null) }
     var playlistSearchQuery by remember { mutableStateOf("") }
     var songSearchQuery by remember(activePlaylist?.id) { mutableStateOf("") }
-    var isEditMode by remember(activePlaylist?.id) { mutableStateOf(false) }
 
     val coverPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -485,8 +502,22 @@ fun PlaylistTabScreen(
         val missingOfflineCount = (remoteCacheKeys.size - offlineDownloadedKeys.size).coerceAtLeast(0)
         val isAllRemoteOffline = hasRemoteTracks && missingOfflineCount == 0
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Barra superior de regreso + acciones de YouTube / Offline
+        val editScrimAlpha by animateFloatAsState(
+            targetValue = if (isEditMode) 0.44f else 0f,
+            animationSpec = tween(durationMillis = 220),
+            label = "playlistEditScrim"
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    if (editScrimAlpha > 0.005f) {
+                        drawRect(color = Color.Black, alpha = editScrimAlpha)
+                    }
+                }
+        ) {
+            // Barra superior: en modo edición muestra solo ✕ (cancelar) y ✓ (guardar)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -494,92 +525,128 @@ fun PlaylistTabScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SpatialPillChip(
-                    label = "Playlists",
-                    icon = Icons.Rounded.ArrowBackIosNew,
-                    selected = false,
-                    onClick = { onSelectPlaylistId(null) }
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (YouTubeHelper.isYouTubeSupported && !isFavoritesSpecial) {
-                        val isScActive = NetworkClient.isSoundCloudUrl(activePlaylist.sourceUrl)
-                        if (!activePlaylist.sourceUrl.isNullOrBlank()) {
-                            SpatialPillChip(
-                                label = when {
-                                    isSyncingActive -> "Sincronizando..."
-                                    pendingNewActive > 0 -> "+$pendingNewActive nueva(s)"
-                                    isScActive -> "Sincronizar SC"
-                                    else -> "Sincronizar YT"
-                                },
-                                icon = Icons.Rounded.Sync,
-                                selected = isSyncingActive || pendingNewActive > 0,
-                                accentColor = if (pendingNewActive > 0) SpatialIce else SpatialFrostWhite,
-                                enabled = !isSyncingActive,
-                                onClick = {
-                                    onSyncYouTubePlaylist(activePlaylist.id, null, false) { _, msg ->
-                                        SpatialToastManager.show(msg)
-                                    }
-                                }
-                            )
-                        } else {
-                            SpatialPillChip(
-                                label = "Vincular",
-                                icon = Icons.Rounded.Link,
-                                selected = false,
-                                onClick = {
-                                    linkUrlValue = ""
-                                    playlistToLinkUrl = activePlaylist
-                                }
-                            )
-                        }
-                    }
-                    if (!isFavoritesSpecial && activePlaylist.songs.isNotEmpty()) {
-                        val editStyle = LocalSpatialStyle.current
-                        SpatialGlassIconButton(
-                            onClick = { isEditMode = !isEditMode },
-                            icon = if (isEditMode) Icons.Rounded.Check else Icons.Rounded.Edit,
-                            contentDescription = if (isEditMode) "Finalizar edición" else "Editar orden de playlist",
-                            selected = isEditMode,
-                            tint = if (isEditMode) editStyle.accentColor else SpatialFrostWhite
-                        )
-                    }
-                    if (hasRemoteTracks) {
-                        val dlIcon = when {
-                            isDownloadingThis || isQueuedThis -> Icons.Rounded.Close
-                            activePlaylist.isDownloadedOffline && isAllRemoteOffline -> Icons.Rounded.DownloadDone
-                            else -> Icons.Rounded.Download
-                        }
-                        val dlTint = when {
-                            isDownloadingThis || isQueuedThis -> SpatialRose
-                            activePlaylist.isDownloadedOffline -> SpatialIce
-                            else -> SpatialFrostWhite
-                        }
-                        SpatialGlassIconButton(
-                            onClick = {
-                                when {
-                                    isDownloadingThis || isQueuedThis -> onCancelDownload(activePlaylist.id)
-                                    activePlaylist.isDownloadedOffline && isAllRemoteOffline -> {
-                                        playlistToRemoveOffline = activePlaylist
-                                    }
-                                    else -> onDownloadPlaylist(activePlaylist.id)
-                                }
-                            },
-                            icon = dlIcon,
-                            contentDescription = "Descarga sin conexión",
-                            selected = activePlaylist.isDownloadedOffline || isDownloadingThis,
-                            tint = dlTint,
-                            size = 38.dp,
-                            iconSize = 19.dp
-                        )
-                    }
-                    SpatialThemePickerButton(
-                        selectedTheme = selectedThemeMode,
-                        onSelectTheme = onSelectThemeMode
+                if (isEditMode) {
+                    val editStyle = LocalSpatialStyle.current
+                    SpatialGlassIconButton(
+                        onClick = {
+                            editBackupSongs?.let { original ->
+                                onRestorePlaylistOrder(activePlaylist.id, original, editBackupCustomKeys.orEmpty())
+                            }
+                            editBackupSongs = null
+                            editBackupCustomKeys = null
+                            isEditMode = false
+                        },
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Cancelar edición",
+                        tint = SpatialFrostWhite,
+                        size = 40.dp,
+                        iconSize = 20.dp
                     )
+                    SpatialGlassIconButton(
+                        onClick = {
+                            editBackupSongs = null
+                            editBackupCustomKeys = null
+                            isEditMode = false
+                        },
+                        icon = Icons.Rounded.Check,
+                        contentDescription = "Guardar orden",
+                        selected = true,
+                        tint = editStyle.accentColor,
+                        size = 40.dp,
+                        iconSize = 20.dp
+                    )
+                } else {
+                    SpatialPillChip(
+                        label = "Playlists",
+                        icon = Icons.Rounded.ArrowBackIosNew,
+                        selected = false,
+                        onClick = { onSelectPlaylistId(null) }
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (YouTubeHelper.isYouTubeSupported && !isFavoritesSpecial) {
+                            val isScActive = NetworkClient.isSoundCloudUrl(activePlaylist.sourceUrl)
+                            if (!activePlaylist.sourceUrl.isNullOrBlank()) {
+                                SpatialPillChip(
+                                    label = when {
+                                        isSyncingActive -> "Sincronizando..."
+                                        pendingNewActive > 0 -> "+$pendingNewActive nueva(s)"
+                                        isScActive -> "Sincronizar SC"
+                                        else -> "Sincronizar YT"
+                                    },
+                                    icon = Icons.Rounded.Sync,
+                                    selected = isSyncingActive || pendingNewActive > 0,
+                                    accentColor = if (pendingNewActive > 0) SpatialIce else SpatialFrostWhite,
+                                    enabled = !isSyncingActive,
+                                    onClick = {
+                                        onSyncYouTubePlaylist(activePlaylist.id, null, false) { _, msg ->
+                                            SpatialToastManager.show(msg)
+                                        }
+                                    }
+                                )
+                            } else {
+                                SpatialPillChip(
+                                    label = "Vincular",
+                                    icon = Icons.Rounded.Link,
+                                    selected = false,
+                                    onClick = {
+                                        linkUrlValue = ""
+                                        playlistToLinkUrl = activePlaylist
+                                    }
+                                )
+                            }
+                        }
+                        if (!isFavoritesSpecial && activePlaylist.songs.isNotEmpty()) {
+                            SpatialGlassIconButton(
+                                onClick = {
+                                    editBackupSongs = activePlaylist.songs.toList()
+                                    editBackupCustomKeys = activePlaylist.customOrderKeys.toList()
+                                    isEditMode = true
+                                },
+                                icon = Icons.Rounded.Edit,
+                                contentDescription = "Editar orden de playlist",
+                                tint = SpatialFrostWhite,
+                                size = 38.dp,
+                                iconSize = 18.dp
+                            )
+                        }
+                        if (hasRemoteTracks) {
+                            val dlIcon = when {
+                                isDownloadingThis || isQueuedThis -> Icons.Rounded.Close
+                                activePlaylist.isDownloadedOffline && isAllRemoteOffline -> Icons.Rounded.DownloadDone
+                                else -> Icons.Rounded.Download
+                            }
+                            val dlTint = when {
+                                isDownloadingThis || isQueuedThis -> SpatialRose
+                                activePlaylist.isDownloadedOffline -> SpatialIce
+                                else -> SpatialFrostWhite
+                            }
+                            SpatialGlassIconButton(
+                                onClick = {
+                                    when {
+                                        isDownloadingThis || isQueuedThis -> onCancelDownload(activePlaylist.id)
+                                        activePlaylist.isDownloadedOffline && isAllRemoteOffline -> {
+                                            playlistToRemoveOffline = activePlaylist
+                                        }
+                                        else -> onDownloadPlaylist(activePlaylist.id)
+                                    }
+                                },
+                                icon = dlIcon,
+                                contentDescription = "Descarga sin conexión",
+                                selected = activePlaylist.isDownloadedOffline || isDownloadingThis,
+                                tint = dlTint,
+                                size = 38.dp,
+                                iconSize = 19.dp
+                            )
+                        }
+                        SpatialThemePickerButton(
+                            selectedTheme = selectedThemeMode,
+                            onSelectTheme = onSelectThemeMode
+                        )
+                    }
                 }
             }
 
@@ -828,146 +895,83 @@ fun PlaylistTabScreen(
                                 )
                             }
 
-                            if (!isFavoritesSpecial && activePlaylist.songs.isNotEmpty()) {
-                        val editStyle = LocalSpatialStyle.current
-                        SpatialGlassIconButton(
-                            onClick = { isEditMode = !isEditMode },
-                            icon = if (isEditMode) Icons.Rounded.Check else Icons.Rounded.Edit,
-                            contentDescription = if (isEditMode) "Finalizar edición" else "Editar orden de playlist",
-                            selected = isEditMode,
-                            tint = if (isEditMode) editStyle.accentColor else SpatialFrostWhite
-                        )
-                    }
-                    if (hasRemoteTracks) {
+                            if (hasRemoteTracks && (isDownloadingThis || isQueuedThis)) {
                                 Spacer(modifier = Modifier.height(10.dp))
-                                when {
-                                    isDownloadingThis -> {
-                                        SpatialGlassSurface(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(16.dp),
-                                            containerColor = SpatialGlassSurfaceRaised
+                                if (isDownloadingThis) {
+                                    SpatialGlassSurface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp),
+                                        containerColor = SpatialGlassSurfaceRaised
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 10.dp)
                                         ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "Descargando sin conexión (${downloadState.completedTracks}/${downloadState.totalTracks})",
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            color = SpatialFrostWhite
-                                                        )
-                                                        if (downloadState.currentTrackTitle.isNotBlank()) {
-                                                            Text(
-                                                                text = downloadState.currentTrackTitle,
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                color = SpatialTextSecondary,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    SpatialPillChip(
-                                                        label = "Cancelar",
-                                                        icon = Icons.Rounded.Close,
-                                                        selected = false,
-                                                        onClick = { onCancelDownload(activePlaylist.id) }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Descargando sin conexión (${downloadState.completedTracks}/${downloadState.totalTracks})",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = SpatialFrostWhite
                                                     )
+                                                    if (downloadState.currentTrackTitle.isNotBlank()) {
+                                                        Text(
+                                                            text = downloadState.currentTrackTitle,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = SpatialTextSecondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                 }
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                val total = downloadState.totalTracks.coerceAtLeast(1).toFloat()
-                                                val progress = ((downloadState.completedTracks + downloadState.currentTrackProgress) / total)
-                                                    .coerceIn(0f, 1f)
-                                                LinearProgressIndicator(
-                                                    progress = { progress },
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(5.dp)
-                                                        .clip(CircleShape),
-                                                    color = SpatialIce,
-                                                    trackColor = Color.White.copy(alpha = 0.14f),
-                                                    gapSize = 0.dp,
-                                                    drawStopIndicator = {}
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                SpatialPillChip(
+                                                    label = "Cancelar",
+                                                    icon = Icons.Rounded.Close,
+                                                    selected = false,
+                                                    onClick = { onCancelDownload(activePlaylist.id) }
                                                 )
                                             }
-                                        }
-                                    }
-
-                                    isQueuedThis -> {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            SpatialPillChip(
-                                                label = "En cola (${remoteCacheKeys.size} pistas)",
-                                                icon = Icons.Rounded.Download,
-                                                selected = true,
-                                                accentColor = SpatialIce,
-                                                onClick = {}
-                                            )
-                                            SpatialPillChip(
-                                                label = "Cancelar",
-                                                icon = Icons.Rounded.Close,
-                                                selected = false,
-                                                onClick = { onCancelDownload(activePlaylist.id) }
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            val total = downloadState.totalTracks.coerceAtLeast(1).toFloat()
+                                            val progress = ((downloadState.completedTracks + downloadState.currentTrackProgress) / total)
+                                                .coerceIn(0f, 1f)
+                                            LinearProgressIndicator(
+                                                progress = { progress },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(5.dp)
+                                                    .clip(CircleShape),
+                                                color = SpatialIce,
+                                                trackColor = Color.White.copy(alpha = 0.14f),
+                                                gapSize = 0.dp,
+                                                drawStopIndicator = {}
                                             )
                                         }
                                     }
-
-                                    activePlaylist.isDownloadedOffline && missingOfflineCount > 0 -> {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            SpatialPillChip(
-                                                label = "${offlineDownloadedKeys.size}/${remoteCacheKeys.size} • Descargar faltantes",
-                                                icon = Icons.Rounded.Download,
-                                                selected = true,
-                                                accentColor = SpatialIce,
-                                                modifier = Modifier.weight(1f),
-                                                onClick = { onDownloadPlaylist(activePlaylist.id) }
-                                            )
-                                            SpatialPillChip(
-                                                label = "Quitar",
-                                                icon = Icons.Rounded.DeleteOutline,
-                                                selected = false,
-                                                onClick = { playlistToRemoveOffline = activePlaylist }
-                                            )
-                                        }
-                                    }
-
-                                    activePlaylist.isDownloadedOffline && isAllRemoteOffline -> {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            SpatialPillChip(
-                                                label = "Disponible sin conexión (${remoteCacheKeys.size})",
-                                                icon = Icons.Rounded.DownloadDone,
-                                                selected = true,
-                                                accentColor = SpatialIce,
-                                                onClick = { playlistToRemoveOffline = activePlaylist }
-                                            )
-                                        }
-                                    }
-
-                                    else -> {
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         SpatialPillChip(
-                                            label = "Descargar playlist sin conexión (${remoteCacheKeys.size})",
+                                            label = "En cola (${remoteCacheKeys.size} pistas)",
                                             icon = Icons.Rounded.Download,
+                                            selected = true,
+                                            accentColor = SpatialIce,
+                                            onClick = {}
+                                        )
+                                        SpatialPillChip(
+                                            label = "Cancelar",
+                                            icon = Icons.Rounded.Close,
                                             selected = false,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            onClick = { onDownloadPlaylist(activePlaylist.id) }
+                                            onClick = { onCancelDownload(activePlaylist.id) }
                                         )
                                     }
                                 }
@@ -1877,6 +1881,7 @@ private fun SwipeToDeletePlaylistRow(
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val revealWidthPx = with(density) { 68.dp.toPx() }
+    val gapPx = with(density) { 8.dp.toPx() }
     val offsetX = remember(itemKey) { Animatable(0f) }
 
     LaunchedEffect(isRevealed) {
@@ -1910,14 +1915,29 @@ private fun SwipeToDeletePlaylistRow(
         label = "swipeTrashScale"
     )
 
-    Box(modifier = modifier.fillMaxWidth()) {
-        if (isRevealed || offsetX.value < -1f) {
+    val drag = (-offsetX.value).coerceAtLeast(0f)
+    val progress = (drag / revealWidthPx).coerceIn(0f, 1f)
+    val eased = progress * progress * (3f - 2f * progress)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clipToBounds()
+    ) {
+        if (isRevealed || drag > 0.5f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 2.dp, top = 3.5.dp, bottom = 3.5.dp)
                     .size(56.dp)
-                    .scale(buttonScale)
+                    .graphicsLayer {
+                        alpha = eased
+                        val s = (0.72f + 0.28f * eased) * buttonScale
+                        scaleX = s
+                        scaleY = s
+                        // Se mantiene siempre estrictamente a la derecha de la fila (nunca detrás del vidrio)
+                        translationX = (revealWidthPx - drag).coerceAtLeast(0f) + gapPx * (1f - eased)
+                    }
                     .clip(RoundedCornerShape(18.dp))
                     .background(buttonBg)
                     .border(
@@ -1925,7 +1945,7 @@ private fun SwipeToDeletePlaylistRow(
                         color = buttonBorder,
                         shape = RoundedCornerShape(18.dp)
                     )
-                    .clickable {
+                    .clickable(enabled = progress > 0.35f) {
                         if (isArmed) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onConfirmDelete()
@@ -1948,7 +1968,7 @@ private fun SwipeToDeletePlaylistRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(x = offsetX.value.roundToInt(), y = 0) }
+                .offset { IntOffset(x = -drag.roundToInt(), y = 0) }
                 .then(
                     if (dragEnabled) {
                         Modifier.pointerInput(itemKey, revealWidthPx) {

@@ -2,14 +2,13 @@ package com.example.musiczui.viewmodel
 
 import android.app.Application
 import android.content.ComponentName
+import android.net.Uri
 import android.util.Log
-import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
@@ -17,21 +16,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.media3.common.PlaybackException
 import com.example.musiczui.PlaybackService
 import com.example.musiczui.SoundCloudClient
 import com.example.musiczui.YouTubeHelper
-import com.example.musiczui.data.BackupManager
 import com.example.musiczui.data.CustomDspPreset
-import com.example.musiczui.data.DspSettings
 import com.example.musiczui.data.GitHubReleaseInfo
-import com.example.musiczui.data.GitHubUpdater
 import com.example.musiczui.data.NetworkClient
-import com.example.musiczui.data.OfflineDownloadManager
-import com.example.musiczui.data.RouteDspProfile
+import com.example.musiczui.data.SettingsDataStore
 import com.example.musiczui.model.ArtistNewRelease
 import com.example.musiczui.model.AudioOutputRoute
 import com.example.musiczui.model.GlobalHistoryEntry
@@ -45,7 +40,6 @@ import com.example.musiczui.model.PlaylistSortMode
 import com.example.musiczui.model.SavedAlbum
 import com.example.musiczui.model.Song
 import com.example.musiczui.model.WaveformData
-import com.example.musiczui.model.playlistOrderKey
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
 import com.example.musiczui.model.YouTubeBrowseEndpoint
@@ -61,23 +55,25 @@ import com.example.musiczui.util.extractPrimaryArtistName
 import com.example.musiczui.util.isSameTrackAs
 import com.example.musiczui.util.toMediaItem
 import com.example.musiczui.util.toSong
-import com.example.musiczui.data.SettingsDataStore
+import com.example.musiczui.viewmodel.controllers.AppMaintenanceController
+import com.example.musiczui.viewmodel.controllers.DiscoverySearchSnapshot
+import com.example.musiczui.viewmodel.controllers.DspAndEqController
+import com.example.musiczui.viewmodel.controllers.LibraryController
+import com.example.musiczui.viewmodel.controllers.extractCleanSeedArtist
+import com.example.musiczui.viewmodel.controllers.recordAffinityForSong
+import com.example.musiczui.viewmodel.controllers.resolveSongSource
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
-import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
-import kotlin.math.log2
-import kotlin.math.pow
-import kotlinx.coroutines.Job
-import android.net.Uri
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.first
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -85,11 +81,43 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val context get() = getApplication<Application>()
 
+    // Controladores de dominio (@Stable)
+    val dsp: DspAndEqController = DspAndEqController(
+        scope = viewModelScope,
+        settingsDataStore = settingsDataStore,
+        mediaControllerProvider = { mediaController },
+        isAbLoopActiveProvider = { isLoopActive && loopA != null && loopB != null }
+    )
+    val maintenance: AppMaintenanceController = AppMaintenanceController(
+        context = context,
+        scope = viewModelScope,
+        settingsDataStore = settingsDataStore,
+        dspController = dsp,
+        libraryProvider = { library },
+        onPlayerSheetOpenChanged = { refreshTickerAndMetering() }
+    )
+    val library: LibraryController = LibraryController(
+        context = context,
+        scope = viewModelScope,
+        settingsDataStore = settingsDataStore,
+        currentSongProvider = { currentSong },
+        onRefreshCacheSize = { maintenance.refreshCacheSize() },
+        onOpenSavedAlbum = { saved ->
+            val albumResult = saved.toYouTubeAlbumResult()
+            if (saved.source == MusicSource.SOUNDCLOUD) {
+                updateSelectedTab(2)
+                openSoundCloudAlbum(albumResult)
+            } else {
+                updateSelectedTab(1)
+                openYouTubeAlbum(albumResult)
+            }
+        }
+    )
+
     // Controlador Media3 y token
     private var mediaController: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
-    private var activeToast: Toast? = null
     private var unshuffledQueue: List<Song> = emptyList()
     private var pendingPrefetchFailures = 0
     private var queueEpoch: Long = 0L
@@ -108,10 +136,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private var sleepTimerJob: Job? = null
     private var persistQueueJob: Job? = null
-    private var syncSpeedJob: Job? = null
-    private var persistDspJob: Job? = null
-    private var persistPlaylistsJob: Job? = null
-    private var refreshCacheJob: Job? = null
     private var hasSyncedFromLiveController = false
 
     // Estados reactivos de reproducción
@@ -149,58 +173,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val isPlayButtonLoading: Boolean
         get() = isPlaybackBuffering || isLoadingDirectTrack || ytIsExtractingStream || scIsExtractingStream
 
-    // Efectos DSP nativos (RubberBand / Freeverb)
-    var speed by mutableFloatStateOf(1f)
-        private set
-
-    var pitchSemiTones by mutableFloatStateOf(0f)
-        private set
-
-    var reverbWet by mutableFloatStateOf(0f)
-        private set
-
-    var isVinylLinked by mutableStateOf(false)
-        private set
-
-    var isFormantPreserved by mutableStateOf(false)
-        private set
-
-    var transientMode by mutableIntStateOf(1) // 0: Crisp (Short Window), 1: Balanced, 2: Smooth
-        private set
-
-    var reverbRoomSize by mutableFloatStateOf(0.55f)
-        private set
-
-    var reverbLowCutHz by mutableFloatStateOf(150f)
-        private set
-
-    var reverbHighCutHz by mutableFloatStateOf(6500f)
-        private set
-
-    var reverbPreDelayMs by mutableFloatStateOf(18f)
-        private set
-
-    var spatialMode by mutableIntStateOf(0) // 0: Off, 1: Estudio, 2: Sala 3D, 3: HRTF, 4: 8D Orbital
-        private set
-
-    var spatialIntensity by mutableFloatStateOf(0.65f)
-        private set
-
-    var normalizationEnabled by mutableStateOf(true)
-        private set
-
-    var crossfadeSeconds by mutableIntStateOf(0)
-        private set
-
-    var autoRouteProfilesEnabled by mutableStateOf(false)
-        private set
-
-    var currentOutputRoute by mutableStateOf(PlaybackService.outputRouteFlow.value)
-        private set
-
-    val customDspPresets = mutableStateListOf<CustomDspPreset>()
-
-    private var hasInitializedOutputRoute = false
+    // --- DELEGADOS TEMPORALES DSP / EQ (eliminados en Etapa 8) ---
+    val speed: Float get() = dsp.speed
+    val pitchSemiTones: Float get() = dsp.pitchSemiTones
+    val reverbWet: Float get() = dsp.reverbWet
+    val isVinylLinked: Boolean get() = dsp.isVinylLinked
+    val isFormantPreserved: Boolean get() = dsp.isFormantPreserved
+    val transientMode: Int get() = dsp.transientMode
+    val reverbRoomSize: Float get() = dsp.reverbRoomSize
+    val reverbLowCutHz: Float get() = dsp.reverbLowCutHz
+    val reverbHighCutHz: Float get() = dsp.reverbHighCutHz
+    val reverbPreDelayMs: Float get() = dsp.reverbPreDelayMs
+    val spatialMode: Int get() = dsp.spatialMode
+    val spatialIntensity: Float get() = dsp.spatialIntensity
+    val normalizationEnabled: Boolean get() = dsp.normalizationEnabled
+    val crossfadeSeconds: Int get() = dsp.crossfadeSeconds
+    val autoRouteProfilesEnabled: Boolean get() = dsp.autoRouteProfilesEnabled
+    val currentOutputRoute: AudioOutputRoute get() = dsp.currentOutputRoute
+    val customDspPresets get() = dsp.customDspPresets
 
     private var isUiForeground: Boolean = true
     private val tickerActiveFlow = MutableStateFlow(false)
@@ -215,50 +205,30 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     var isLoopActive by mutableStateOf(false)
         private set
 
-    // Caché de color de carátulas (primario + secundario para degradados espaciales)
-    val paletteCache = mutableStateMapOf<Long, Color>()
-    val secondaryPaletteCache = mutableStateMapOf<Long, Color>()
-
-    // --- ESTADO PERSISTENTE DE NAVEGACIÓN, TEMA Y BÚSQUEDA ---
-    var selectedTab by mutableIntStateOf(settingsDataStore.getSavedTabSync())
-        private set
-
-    var isPlayerSheetOpen by mutableStateOf(settingsDataStore.getSavedPlayerSheetOpenSync())
-        private set
-
-    var selectedThemeMode by mutableStateOf(SpatialThemeMode.fromId(settingsDataStore.getSavedThemeIdSync()))
-        private set
-
-    var waveformZoomLevel by mutableFloatStateOf(settingsDataStore.getSavedWaveformZoomLevelSync())
-        private set
-
-    var artworkEffect by mutableStateOf(ArtworkEffect.fromId(settingsDataStore.getSavedArtworkEffectIdSync()))
-        private set
+    // --- DELEGADOS TEMPORALES MANTENIMIENTO / UI (eliminados en Etapa 8) ---
+    val paletteCache get() = maintenance.paletteCache
+    val secondaryPaletteCache get() = maintenance.secondaryPaletteCache
+    val selectedTab: Int get() = maintenance.selectedTab
+    val isPlayerSheetOpen: Boolean get() = maintenance.isPlayerSheetOpen
+    val selectedThemeMode: SpatialThemeMode get() = maintenance.selectedThemeMode
+    val waveformZoomLevel: Float get() = maintenance.waveformZoomLevel
+    val artworkEffect: ArtworkEffect get() = maintenance.artworkEffect
 
     var liveAudioLevel by mutableFloatStateOf(0f)
         private set
 
-    var selectedPlaylistId by mutableStateOf<String?>(null)
-        private set
+    val selectedPlaylistId: String? get() = library.selectedPlaylistId
 
     var playbackOrigin by mutableStateOf<PlaybackOrigin?>(settingsDataStore.getSavedPlaybackOriginSync())
         private set
 
-    val playlistPendingNewCounts = mutableStateMapOf<String, Int>()
-    private val playlistLastNewCheckMs = HashMap<String, Long>()
-    private val playlistCheckJobs = HashMap<String, Job>()
-
-    private data class YtSearchSnapshot(
-        val query: String,
-        val artist: YouTubeArtistResult?,
-        val results: List<YouTubeSearchResult>
-    )
+    val playlistPendingNewCounts get() = library.playlistPendingNewCounts
 
     // Estado persistente de la pestaña YouTube (sobrevive cambios de tab y segundo plano)
     var ytQuery by mutableStateOf(settingsDataStore.getSavedYtQuerySync())
         private set
     private var lastCompletedYtQuery: String = ytQuery
-    private val ytSearchHistoryStack = mutableStateListOf<YtSearchSnapshot>()
+    private val ytSearchHistoryStack = mutableStateListOf<DiscoverySearchSnapshot>()
     val canGoBackInYouTubeSearch: Boolean
         get() = ytSearchHistoryStack.isNotEmpty() ||
             ytSearchResults.isNotEmpty() ||
@@ -336,7 +306,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     var scQuery by mutableStateOf(settingsDataStore.getSavedScQuerySync())
         private set
     private var lastCompletedScQuery: String = scQuery
-    private val scSearchHistoryStack = mutableStateListOf<YtSearchSnapshot>()
+    private val scSearchHistoryStack = mutableStateListOf<DiscoverySearchSnapshot>()
     val canGoBackInSoundCloudSearch: Boolean
         get() = scSearchHistoryStack.isNotEmpty() ||
             scSearchResults.isNotEmpty() ||
@@ -411,21 +381,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val recentSoundCloudSongs = mutableStateListOf<YouTubeSearchResult>().apply {
         addAll(settingsDataStore.getRecentSoundCloudSongsSync())
     }
-    val globalHistory = mutableStateListOf<GlobalHistoryEntry>().apply {
-        addAll(settingsDataStore.getGlobalHistorySync())
-    }
-    var listeningStats by mutableStateOf(settingsDataStore.getListeningStatsSync())
-        private set
-    var isCheckingUpdate by mutableStateOf(false)
-        private set
-    var updateError by mutableStateOf<String?>(null)
-        private set
-    var latestRelease by mutableStateOf<GitHubReleaseInfo?>(null)
-        private set
-    var isDownloadingUpdate by mutableStateOf(false)
-        private set
-    var updateDownloadProgress by mutableFloatStateOf(0f)
-        private set
+    val globalHistory get() = maintenance.globalHistory
+    val listeningStats: ListeningStats get() = maintenance.listeningStats
+    val isCheckingUpdate: Boolean get() = maintenance.isCheckingUpdate
+    val updateError: String? get() = maintenance.updateError
+    val latestRelease: GitHubReleaseInfo? get() = maintenance.latestRelease
+    val isDownloadingUpdate: Boolean get() = maintenance.isDownloadingUpdate
+    val updateDownloadProgress: Float get() = maintenance.updateDownloadProgress
 
     private var scArtistLoadJob: Job? = null
     private var scAlbumLoadJob: Job? = null
@@ -433,60 +395,36 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var scAllAlbumsLoadJob: Job? = null
     private var scHomeFeedJob: Job? = null
 
-    // --- ESTADOS DEL ECUALIZADOR NATIVO ---
-    var isEqEnabled by mutableStateOf(false)
-        private set
+    // --- DELEGADOS TEMPORALES EQ / BIBLIOTECA / CACHÉ (eliminados en Etapa 8) ---
+    val isEqEnabled: Boolean get() = dsp.isEqEnabled
+    val eqBandFrequencies get() = dsp.eqBandFrequencies
+    val eqBandLevels get() = dsp.eqBandLevels
+    val eqMinLevel: Int get() = dsp.eqMinLevel
+    val eqMaxLevel: Int get() = dsp.eqMaxLevel
+    val bassBoostStrength: Float get() = dsp.bassBoostStrength
+    val eqPresets get() = dsp.eqPresets
+    val preAmpGainDb: Float get() = dsp.preAmpGainDb
 
-    var eqBandFrequencies = mutableStateListOf<Int>() // Frecuencias en Hz (ej: 60, 230, 910, 3600, 14000)
-    var eqBandLevels = mutableStateListOf<Int>()      // Niveles en mB (-1500 a 1500)
-    var eqMinLevel by mutableIntStateOf(-1500)
-    var eqMaxLevel by mutableIntStateOf(1500)
+    val favoriteSongs get() = library.favoriteSongs
+    val isCurrentSongFavorite: Boolean get() = library.isCurrentSongFavorite
 
-    var bassBoostStrength by mutableFloatStateOf(0f)  // 0.0 a 1.0 (0% a 100%)
-        private set
-
-    var eqPresets = mutableStateListOf<String>()
-        private set
-
-    var preAmpGainDb by mutableFloatStateOf(0f)
-        private set
-
-    // --- FAVORITOS REACTIVOS ---
-    val favoriteSongs = mutableStateListOf<Song>()
-    var isCurrentSongFavorite by mutableStateOf(false)
-        private set
-
-    // --- GESTIÓN DE CACHÉ DE YOUTUBE ---
-    var cacheSizeFormatted by mutableStateOf("0.0 MB")
-        private set
-
-    var cacheMaxMb by mutableIntStateOf(500)
-        private set
-
-    var cacheUsedMb by mutableFloatStateOf(0f)
-        private set
-
-    var offlineUsedMb by mutableFloatStateOf(0f)
-        private set
-
-    var downloadState by mutableStateOf(PlaylistDownloadState())
-        private set
+    val cacheSizeFormatted: String get() = maintenance.cacheSizeFormatted
+    val cacheMaxMb: Int get() = maintenance.cacheMaxMb
+    val cacheUsedMb: Float get() = maintenance.cacheUsedMb
+    val offlineUsedMb: Float get() = maintenance.offlineUsedMb
+    val downloadState: PlaylistDownloadState get() = library.downloadState
 
     // --- RECIENTES DE YOUTUBE ---
     val recentYouTubeSongs = mutableStateListOf<YouTubeSearchResult>()
 
     // --- PLAYLISTS LOCALES Y ÁLBUMES GUARDADOS ---
-    val playlists = mutableStateListOf<Playlist>()
-    val savedAlbums = mutableStateListOf<SavedAlbum>().apply {
-        addAll(settingsDataStore.getSavedAlbumsSync())
-    }
-    var syncingPlaylistIds by mutableStateOf<Set<String>>(emptySet())
-        private set
+    val playlists get() = library.playlists
+    val savedAlbums get() = library.savedAlbums
+    val syncingPlaylistIds: Set<String> get() = library.syncingPlaylistIds
 
     private var lastSavedTickerSec = 0L
 
     private fun showToast(message: String) {
-        activeToast?.cancel()
         SpatialToastManager.show(message)
     }
 
@@ -502,9 +440,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
             if (prevSong != null) {
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                    recordAffinityForSong(prevSong, deltaScore = 2.5)
+                    recordAffinityForSong(settingsDataStore, prevSong, deltaScore = 2.5)
                 } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && prevPositionMs in 1_000L..25_000L) {
-                    recordAffinityForSong(prevSong, deltaScore = -1.5, isSkip = true)
+                    recordAffinityForSong(settingsDataStore, prevSong, deltaScore = -1.5, isSkip = true)
                 }
             }
 
@@ -545,10 +483,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 currentSong = resolvedSong
                 loadWaveformForSong(resolvedSong)
                 settingsDataStore.updateLastPosition(resolvedSong.id, 0L)
-                isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(resolvedSong) }
+                library.refreshCurrentSongFavorite(resolvedSong)
                 clearLoop()
                 if (!stopForSleepTimer) {
-                    recordAffinityForSong(resolvedSong, deltaScore = 1.0, isPlay = true)
+                    recordAffinityForSong(settingsDataStore, resolvedSong, deltaScore = 1.0, isPlay = true)
                     recordGlobalHistory(resolvedSong)
                     resolvedSong.sourceUrl?.let { url ->
                         recordRecentRemoteSong(
@@ -603,86 +541,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     init {
-        loadSavedDspSettings()
+        dsp.start()
+        loadSavedPlaybackModes()
         connectMediaController()
         startProgressTicker()
-        observeFavorites()
-        observePlaylists()
+        library.start()
         observeRecentYouTubeSongs()
-        observeCacheSettings()
-        observeOfflineDownloads()
+        maintenance.start()
         restoreLastSession()
-        refreshCacheSize()
-        viewModelScope.launch {
-            delay(500L)
-            syncEqualizerFromHardware()
-        }
     }
 
-    private fun loadSavedDspSettings() {
+    private fun loadSavedPlaybackModes() {
         viewModelScope.launch {
-            val saved = settingsDataStore.dspSettingsFlow.first()
-            speed = saved.speed
-            pitchSemiTones = saved.pitchSemiTones
-            reverbWet = saved.reverbWet
-            isVinylLinked = saved.isVinylLinked
-            isFormantPreserved = saved.isFormantPreserved
-            transientMode = saved.transientMode
-            reverbRoomSize = saved.reverbRoomSize
-            reverbLowCutHz = saved.reverbLowCutHz
-            reverbHighCutHz = saved.reverbHighCutHz
-            reverbPreDelayMs = saved.reverbPreDelayMs
-            spatialMode = saved.spatialMode
-            spatialIntensity = saved.spatialIntensity
-            normalizationEnabled = saved.normalizationEnabled
-
-            val savedPreamp = settingsDataStore.preAmpGainFlow.first()
-            preAmpGainDb = savedPreamp
-
-            crossfadeSeconds = settingsDataStore.crossfadeSecondsFlow.first()
-            PlaybackService.setCrossfadeSeconds(crossfadeSeconds)
-
-            autoRouteProfilesEnabled = settingsDataStore.autoRouteProfilesFlow.first()
-            customDspPresets.clear()
-            customDspPresets.addAll(settingsDataStore.getCustomDspPresetsSync())
-
-            PlaybackService.isAbLoopActiveProvider = { isLoopActive && loopA != null && loopB != null }
-            applyCurrentDspToHardware()
-            PlaybackService.preAmpProcessor?.setGain(savedPreamp)
-            PlaybackService.preAmpProcessor?.setNormalizationEnabled(normalizationEnabled)
-
             val savedShuffle = settingsDataStore.shuffleEnabledFlow.first()
             val savedRepeat = settingsDataStore.repeatModeFlow.first()
             isShuffleEnabled = savedShuffle
             repeatMode = savedRepeat
             mediaController?.let { controller ->
                 syncControllerRepeatMode(controller)
-            }
-
-            viewModelScope.launch {
-                PlaybackService.outputRouteFlow.collect { newRoute ->
-                    val prevRoute = currentOutputRoute
-                    if (!hasInitializedOutputRoute) {
-                        hasInitializedOutputRoute = true
-                        currentOutputRoute = newRoute
-                        return@collect
-                    }
-                    if (newRoute == prevRoute) return@collect
-                    if (autoRouteProfilesEnabled) {
-                        settingsDataStore.saveRouteProfileSync(prevRoute, buildCurrentRouteProfile())
-                        currentOutputRoute = newRoute
-                        val targetProfile = settingsDataStore.getRouteProfileSync(newRoute)
-                        if (targetProfile != null) {
-                            applyRouteProfile(targetProfile)
-                            showToast("Perfil DSP cambiado a ${newRoute.label}")
-                        } else {
-                            settingsDataStore.saveRouteProfileSync(newRoute, buildCurrentRouteProfile())
-                            showToast("Perfil ${newRoute.label} inicializado")
-                        }
-                    } else {
-                        currentOutputRoute = newRoute
-                    }
-                }
             }
         }
     }
@@ -694,102 +570,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             repeatMode
         }
-    }
-
-    private fun persistDspSettings() {
-        persistDspJob?.cancel()
-        persistDspJob = viewModelScope.launch {
-            delay(250L)
-            settingsDataStore.saveDspSettings(
-                speed = speed,
-                pitch = pitchSemiTones,
-                reverb = reverbWet,
-                vinyl = isVinylLinked,
-                formant = isFormantPreserved,
-                transientMode = transientMode,
-                reverbRoomSize = reverbRoomSize,
-                reverbLowCutHz = reverbLowCutHz,
-                reverbHighCutHz = reverbHighCutHz,
-                reverbPreDelayMs = reverbPreDelayMs,
-                spatialMode = spatialMode,
-                spatialIntensity = spatialIntensity,
-                normalizationEnabled = normalizationEnabled
-            )
-            if (autoRouteProfilesEnabled) {
-                settingsDataStore.saveRouteProfileSync(currentOutputRoute, buildCurrentRouteProfile())
-            }
-        }
-    }
-
-    private fun buildCurrentDspSettings(): DspSettings = DspSettings(
-        speed = speed,
-        pitchSemiTones = pitchSemiTones,
-        reverbWet = reverbWet,
-        isVinylLinked = isVinylLinked,
-        isFormantPreserved = isFormantPreserved,
-        transientMode = transientMode,
-        reverbRoomSize = reverbRoomSize,
-        reverbLowCutHz = reverbLowCutHz,
-        reverbHighCutHz = reverbHighCutHz,
-        reverbPreDelayMs = reverbPreDelayMs,
-        spatialMode = spatialMode,
-        spatialIntensity = spatialIntensity,
-        normalizationEnabled = normalizationEnabled
-    )
-
-    private fun buildCurrentRouteProfile(): RouteDspProfile = RouteDspProfile(
-        dsp = buildCurrentDspSettings(),
-        preAmpGainDb = preAmpGainDb,
-        eqEnabled = isEqEnabled,
-        eqBands = eqBandLevels.toList(),
-        bassBoost = bassBoostStrength
-    )
-
-    private fun applyDspSnapshot(dsp: DspSettings, newPreAmpGainDb: Float) {
-        speed = dsp.speed
-        pitchSemiTones = dsp.pitchSemiTones
-        reverbWet = dsp.reverbWet
-        isVinylLinked = dsp.isVinylLinked
-        isFormantPreserved = dsp.isFormantPreserved
-        transientMode = dsp.transientMode
-        reverbRoomSize = dsp.reverbRoomSize
-        reverbLowCutHz = dsp.reverbLowCutHz
-        reverbHighCutHz = dsp.reverbHighCutHz
-        reverbPreDelayMs = dsp.reverbPreDelayMs
-        spatialMode = dsp.spatialMode
-        spatialIntensity = dsp.spatialIntensity
-        normalizationEnabled = dsp.normalizationEnabled
-        preAmpGainDb = newPreAmpGainDb
-        applyCurrentDspToHardware()
-        viewModelScope.launch {
-            settingsDataStore.savePreAmpGain(newPreAmpGainDb)
-        }
-    }
-
-    private fun applyRouteProfile(profile: RouteDspProfile) {
-        applyDspSnapshot(profile.dsp, profile.preAmpGainDb)
-        isEqEnabled = profile.eqEnabled
-        bassBoostStrength = profile.bassBoost
-        try {
-            val eq = PlaybackService.equalizer
-            if (eq != null && profile.eqBands.size == eq.numberOfBands.toInt()) {
-                eqBandLevels.clear()
-                for (i in profile.eqBands.indices) {
-                    val lvl = profile.eqBands[i]
-                    eqBandLevels.add(lvl)
-                    eq.setBandLevel(i.toShort(), lvl.toShort())
-                }
-            }
-            eq?.enabled = profile.eqEnabled
-            PlaybackService.bassBoost?.apply {
-                setStrength((profile.bassBoost * 1000f).toInt().coerceIn(0, 1000).toShort())
-                enabled = profile.eqEnabled && profile.bassBoost > 0f
-            }
-        } catch (e: Exception) {
-            Log.w("Musiczui", "Fallo al aplicar perfil EQ de salida", e)
-        }
-        persistEqSettings()
-        persistDspSettings()
     }
 
     private fun persistQueue() {
@@ -833,7 +613,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         queueList.addAll(activeQueue)
 
         currentSong = queueList.getOrNull(currentQueueIndex) ?: controller.currentMediaItem?.toSong()
-        isCurrentSongFavorite = currentSong?.let { song -> favoriteSongs.any { it.isSameTrackAs(song) } } ?: false
+        library.refreshCurrentSongFavorite(currentSong)
         refreshTickerAndMetering()
     }
 
@@ -975,18 +755,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun observeFavorites() {
-        viewModelScope.launch {
-            settingsDataStore.favoritesFlow.collectLatest { list ->
-                favoriteSongs.clear()
-                favoriteSongs.addAll(list)
-                currentSong?.let { current ->
-                    isCurrentSongFavorite = list.any { it.isSameTrackAs(current) }
-                }
-            }
-        }
-    }
-
     private fun restoreLastSession() {
         viewModelScope.launch {
             val savedQueue = settingsDataStore.queueFlow.first()
@@ -1011,9 +779,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 pendingYouTubeQueue.clear()
                 pendingYouTubeQueue.addAll(savedPendingYt)
 
-                currentSong?.let { song ->
-                    isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(song) }
-                }
+                library.refreshCurrentSongFavorite(currentSong)
             } else if (lastTrack != null) {
                 val restoredSong = Song(
                     id = lastTrack.id,
@@ -1027,7 +793,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 currentPosition = lastTrack.positionMs
                 queueList.clear()
                 queueList.add(restoredSong)
-                isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(restoredSong) }
+                library.refreshCurrentSongFavorite(restoredSong)
             }
 
             // Precarga en ExoPlayer si el MediaController ya conectó
@@ -1036,189 +802,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updatePreAmpGain(newGainDb: Float) {
-        preAmpGainDb = newGainDb
-        PlaybackService.preAmpProcessor?.setGain(newGainDb)
-        viewModelScope.launch {
-            settingsDataStore.savePreAmpGain(newGainDb)
-            if (autoRouteProfilesEnabled) {
-                settingsDataStore.saveRouteProfileSync(currentOutputRoute, buildCurrentRouteProfile())
-            }
-        }
-    }
+    fun updatePreAmpGain(newGainDb: Float) = dsp.updatePreAmpGain(newGainDb)
 
-    fun toggleNormalization() {
-        normalizationEnabled = !normalizationEnabled
-        PlaybackService.preAmpProcessor?.setNormalizationEnabled(normalizationEnabled)
-        persistDspSettings()
-    }
+    fun toggleNormalization() = dsp.toggleNormalization()
 
-    fun updateCrossfadeSeconds(seconds: Int) {
-        val clamped = seconds.coerceIn(0, 8)
-        crossfadeSeconds = clamped
-        PlaybackService.setCrossfadeSeconds(clamped)
-        viewModelScope.launch {
-            settingsDataStore.saveCrossfadeSeconds(clamped)
-        }
-    }
+    fun updateCrossfadeSeconds(seconds: Int) = dsp.updateCrossfadeSeconds(seconds)
 
-    fun toggleAutoRouteProfiles() {
-        val next = !autoRouteProfilesEnabled
-        autoRouteProfilesEnabled = next
-        if (next) {
-            settingsDataStore.saveRouteProfileSync(currentOutputRoute, buildCurrentRouteProfile())
-            showToast("Perfil automático activo para ${currentOutputRoute.label}")
-        }
-        viewModelScope.launch {
-            settingsDataStore.saveAutoRouteProfiles(next)
-        }
-    }
+    fun toggleAutoRouteProfiles() = dsp.toggleAutoRouteProfiles()
 
-    fun saveCustomDspPreset(rawName: String) {
-        val name = rawName.trim().take(28)
-        if (name.isBlank()) return
-        val preset = CustomDspPreset(
-            id = java.util.UUID.randomUUID().toString(),
-            name = name,
-            dsp = buildCurrentDspSettings(),
-            preAmpGainDb = preAmpGainDb
-        )
-        customDspPresets.add(0, preset)
-        while (customDspPresets.size > 16) {
-            customDspPresets.removeAt(customDspPresets.lastIndex)
-        }
-        settingsDataStore.saveCustomDspPresetsSync(customDspPresets.toList())
-        showToast("Preset \"$name\" guardado")
-    }
+    fun saveCustomDspPreset(rawName: String) = dsp.saveCustomDspPreset(rawName)
 
-    fun applyCustomDspPreset(preset: CustomDspPreset) {
-        applyDspSnapshot(preset.dsp, preset.preAmpGainDb)
-        persistDspSettings()
-        showToast("Preset \"${preset.name}\" aplicado")
-    }
+    fun applyCustomDspPreset(preset: CustomDspPreset) = dsp.applyCustomDspPreset(preset)
 
-    fun deleteCustomDspPreset(presetId: String) {
-        customDspPresets.removeAll { it.id == presetId }
-        settingsDataStore.saveCustomDspPresetsSync(customDspPresets.toList())
-    }
+    fun deleteCustomDspPreset(presetId: String) = dsp.deleteCustomDspPreset(presetId)
 
-    fun syncEqualizerFromHardware() {
-        val eq = PlaybackService.equalizer ?: return
-        val bb = PlaybackService.bassBoost
+    fun syncEqualizerFromHardware() = dsp.syncEqualizerFromHardware()
 
-        viewModelScope.launch {
-            try {
-                val numBands = eq.numberOfBands.toInt()
-                val range = eq.bandLevelRange
-                if (range.size >= 2) {
-                    eqMinLevel = range[0].toInt()
-                    eqMaxLevel = range[1].toInt()
-                }
+    fun setEqualizerEnabled(enabled: Boolean) = dsp.setEqualizerEnabled(enabled)
 
-                // Carga frecuencias si aún no están inicializadas
-                if (eqBandFrequencies.isEmpty()) {
-                    for (i in 0 until numBands) {
-                        eqBandFrequencies.add(eq.getCenterFreq(i.toShort()) / 1000)
-                        eqBandLevels.add(eq.getBandLevel(i.toShort()).toInt())
-                    }
+    fun setBandLevel(bandIndex: Int, level: Int) = dsp.setBandLevel(bandIndex, level)
 
-                    // Presets nativos (Rock, Pop, Jazz, etc.)
-                    val presetCount = eq.numberOfPresets.toInt()
-                    eqPresets.clear()
-                    for (p in 0 until presetCount) {
-                        eqPresets.add(eq.getPresetName(p.toShort()))
-                    }
-                }
+    fun setBassBoost(strength: Float) = dsp.setBassBoost(strength)
 
-                // Carga valores guardados en DataStore si existen
-                val savedEnabled = settingsDataStore.eqEnabledFlow.first()
-                val savedBands = settingsDataStore.eqBandsFlow.first()
-                val savedBass = settingsDataStore.bassBoostFlow.first()
-
-                isEqEnabled = savedEnabled
-                eq.enabled = savedEnabled
-
-                if (savedBands.size == numBands) {
-                    for (i in 0 until numBands) {
-                        eqBandLevels[i] = savedBands[i]
-                        eq.setBandLevel(i.toShort(), savedBands[i].toShort())
-                    }
-                }
-
-                bassBoostStrength = savedBass
-                bb?.enabled = savedEnabled && savedBass > 0f
-                bb?.setStrength((savedBass * 1000f).toInt().coerceIn(0, 1000).toShort())
-            } catch (e: Exception) {
-                Log.e("Musiczui", "Error sincronizando Equalizer nativo", e)
-            }
-        }
-    }
-
-    fun setEqualizerEnabled(enabled: Boolean) {
-        isEqEnabled = enabled
-        try {
-            PlaybackService.equalizer?.enabled = enabled
-            PlaybackService.bassBoost?.enabled = enabled && bassBoostStrength > 0f
-        } catch (e: Exception) {
-            Log.w("Musiczui", "Fallo al alternar Equalizer/BassBoost nativo", e)
-        }
-        persistEqSettings()
-    }
-
-    fun setBandLevel(bandIndex: Int, level: Int) {
-        if (bandIndex in eqBandLevels.indices) {
-            eqBandLevels[bandIndex] = level
-            try {
-                PlaybackService.equalizer?.setBandLevel(bandIndex.toShort(), level.toShort())
-            } catch (e: Exception) {
-                Log.w("Musiczui", "Fallo al ajustar banda $bandIndex del Equalizer", e)
-            }
-            persistEqSettings()
-        }
-    }
-
-    fun setBassBoost(strength: Float) {
-        bassBoostStrength = strength
-        try {
-            PlaybackService.bassBoost?.apply {
-                enabled = isEqEnabled && strength > 0f
-                setStrength((strength * 1000f).toInt().coerceIn(0, 1000).toShort())
-            }
-        } catch (e: Exception) {
-            Log.w("Musiczui", "Fallo al ajustar BassBoost nativo", e)
-        }
-        persistEqSettings()
-    }
-
-    fun applyEqPreset(presetIndex: Int) {
-        val eq = PlaybackService.equalizer ?: return
-        try {
-            if (presetIndex in 0 until eq.numberOfPresets.toInt()) {
-                eq.usePreset(presetIndex.toShort())
-                for (i in 0 until eq.numberOfBands.toInt()) {
-                    if (i in eqBandLevels.indices) {
-                        eqBandLevels[i] = eq.getBandLevel(i.toShort()).toInt()
-                    }
-                }
-                persistEqSettings()
-            }
-        } catch (e: Exception) {
-            Log.w("Musiczui", "Fallo al aplicar preset $presetIndex del Equalizer", e)
-        }
-    }
-
-    private fun persistEqSettings() {
-        viewModelScope.launch {
-            settingsDataStore.saveEqSettings(
-                enabled = isEqEnabled,
-                bands = eqBandLevels.toList(),
-                bassBoost = bassBoostStrength
-            )
-            if (autoRouteProfilesEnabled) {
-                settingsDataStore.saveRouteProfileSync(currentOutputRoute, buildCurrentRouteProfile())
-            }
-        }
-    }
+    fun applyEqPreset(presetIndex: Int) = dsp.applyEqPreset(presetIndex)
 
     // --- ACCIONES DE REPRODUCCIÓN Y COLA ---
 
@@ -1360,7 +966,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 positionMs = 0L
             )
         }
-        isCurrentSongFavorite = favoriteSongs.any { it.isSameTrackAs(selectedSong) }
+        library.refreshCurrentSongFavorite(selectedSong)
         recordGlobalHistory(selectedSong)
 
         selectedSong.sourceUrl?.let { url ->
@@ -1802,37 +1408,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateSelectedTab(index: Int) {
-        val clamped = index.coerceIn(0, 3)
-        selectedTab = clamped
-        settingsDataStore.saveSelectedTabSync(clamped)
-    }
+    fun updateSelectedTab(index: Int): Unit = maintenance.updateSelectedTab(index)
 
-    fun updatePlayerSheetOpen(open: Boolean) {
-        isPlayerSheetOpen = open
-        settingsDataStore.savePlayerSheetOpenSync(open)
-        refreshTickerAndMetering()
-    }
+    fun updatePlayerSheetOpen(open: Boolean): Unit = maintenance.updatePlayerSheetOpen(open)
 
-    fun updateSpatialThemeMode(mode: SpatialThemeMode) {
-        selectedThemeMode = mode
-        settingsDataStore.saveThemeIdSync(mode.id)
-    }
+    fun updateSpatialThemeMode(mode: SpatialThemeMode): Unit = maintenance.updateSpatialThemeMode(mode)
 
-    fun updateArtworkEffect(effect: ArtworkEffect) {
-        artworkEffect = effect
-        settingsDataStore.saveArtworkEffectIdSync(effect.id)
-    }
+    fun updateArtworkEffect(effect: ArtworkEffect): Unit = maintenance.updateArtworkEffect(effect)
 
-    fun updateWaveformZoomLevel(zoomLevel: Float) {
-        val clamped = zoomLevel.coerceIn(0f, 1f)
-        waveformZoomLevel = clamped
-        settingsDataStore.saveWaveformZoomLevelSync(clamped)
-    }
+    fun updateWaveformZoomLevel(zoomLevel: Float): Unit = maintenance.updateWaveformZoomLevel(zoomLevel)
 
-    fun updateSelectedPlaylistId(id: String?) {
-        selectedPlaylistId = id
-    }
+    fun updateSelectedPlaylistId(id: String?): Unit = library.updateSelectedPlaylistId(id)
 
     fun updateYtQuery(newQuery: String) {
         ytQuery = newQuery
@@ -1842,22 +1428,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissYtSearchError() {
         ytSearchError = null
-    }
-
-    private fun extractCleanSeedArtist(raw: String): String? {
-        val cleaned = raw
-            .replace(Regex("(?i)\\s*-\\s*topic$"), "")
-            .replace(Regex("(?i)\\s*vevo$"), "")
-            .split(Regex("""\s*(?:,|&|\by\b|\band\b|\bfeat\.?\b|\bft\.?\b)\s*"""))
-            .firstOrNull()
-            ?.trim()
-            .orEmpty()
-        if (cleaned.length < 2) return null
-        val lower = cleaned.lowercase()
-        if (lower in setOf("varios", "desconocido", "unknown", "artista", "youtube music", "youtube", "audio de youtube")) {
-            return null
-        }
-        return cleaned
     }
 
     fun loadYouTubeHomeFeedIfNeeded(forceRefresh: Boolean = false) {
@@ -2056,7 +1626,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     ytSearchHistoryStack.removeAt(0)
                 }
                 ytSearchHistoryStack.add(
-                    YtSearchSnapshot(
+                    DiscoverySearchSnapshot(
                         query = lastCompletedYtQuery,
                         artist = prevArtist,
                         results = prevResults
@@ -2267,231 +1837,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun resolveSongSource(song: Song): MusicSource = when {
-        NetworkClient.isSoundCloudUrl(song.sourceUrl) -> MusicSource.SOUNDCLOUD
-        !song.sourceUrl.isNullOrBlank() -> MusicSource.YOUTUBE
-        else -> MusicSource.LOCAL
-    }
+    fun recordGlobalHistory(song: Song) = maintenance.recordGlobalHistory(song)
 
-    fun recordGlobalHistory(song: Song) {
-        val source = resolveSongSource(song)
-        viewModelScope.launch(Dispatchers.IO) {
-            val updated = settingsDataStore.addGlobalHistoryEntrySync(song, source)
-            settingsDataStore.recordListeningDeltaSync(
-                song = song,
-                source = source,
-                deltaMs = 0L,
-                incrementPlayCount = true
-            )
-            withContext(Dispatchers.Main) {
-                globalHistory.clear()
-                globalHistory.addAll(updated)
-            }
-        }
-    }
+    fun clearGlobalHistory() = maintenance.clearGlobalHistory()
 
-    fun clearGlobalHistory() {
-        settingsDataStore.clearGlobalHistorySync()
-        globalHistory.clear()
-    }
+    fun refreshListeningStats() = maintenance.refreshListeningStats()
 
-    fun refreshListeningStats() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val loaded = settingsDataStore.getListeningStatsSync()
-            withContext(Dispatchers.Main) {
-                listeningStats = loaded
-            }
-        }
-    }
+    fun resetListeningStats() = maintenance.resetListeningStats()
 
-    fun resetListeningStats() {
-        settingsDataStore.clearListeningStatsSync()
-        listeningStats = ListeningStats()
-        showToast("Estadísticas reiniciadas")
-    }
+    fun exportBackupToUri(uri: Uri) = maintenance.exportBackupToUri(uri)
 
-    fun exportBackupToUri(uri: android.net.Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = runCatching {
-                val json = BackupManager.exportJson(
-                    settingsDataStore = settingsDataStore,
-                    playlists = playlists.toList(),
-                    favorites = favoriteSongs.toList(),
-                    dspSettings = buildCurrentDspSettings(),
-                    preAmpGainDb = preAmpGainDb,
-                    crossfadeSeconds = crossfadeSeconds,
-                    autoRouteProfilesEnabled = autoRouteProfilesEnabled,
-                    eqEnabled = isEqEnabled,
-                    eqBands = eqBandLevels.toList(),
-                    bassBoost = bassBoostStrength
-                )
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(json.toByteArray(Charsets.UTF_8))
-                } ?: throw IllegalStateException("No se pudo abrir el archivo de destino")
-            }
-            withContext(Dispatchers.Main) {
-                res.onSuccess {
-                    showToast("Backup JSON exportado correctamente")
-                }.onFailure { err ->
-                    showToast("Error exportando backup: ${err.message ?: "desconocido"}")
-                }
-            }
-        }
-    }
+    fun importBackupFromUri(uri: Uri) = maintenance.importBackupFromUri(uri)
 
-    fun importBackupFromUri(uri: android.net.Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val raw = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                    ?: throw IllegalStateException("No se pudo leer el archivo")
-            }.getOrElse { err ->
-                withContext(Dispatchers.Main) {
-                    showToast("Error leyendo backup: ${err.message ?: "desconocido"}")
-                }
-                return@launch
-            }
-            val parsed = BackupManager.parseBackup(raw).getOrElse {
-                withContext(Dispatchers.Main) {
-                    showToast("El archivo no es un backup válido de Musiczui")
-                }
-                return@launch
-            }
+    fun checkForGitHubUpdate() = maintenance.checkForGitHubUpdate()
 
-            parsed.rawHistoryJson?.let { settingsDataStore.saveRawGlobalHistoryJsonSync(it) }
-            parsed.rawStatsJson?.let { settingsDataStore.saveListeningStatsRawJsonSync(it) }
-            parsed.themeId?.let { settingsDataStore.saveThemeIdSync(it) }
-            parsed.artworkEffectId?.let { settingsDataStore.saveArtworkEffectIdSync(it) }
-            parsed.waveformZoomLevel?.let { settingsDataStore.saveWaveformZoomLevelSync(it) }
-            parsed.routeProfiles.forEach { (route, profile) ->
-                settingsDataStore.saveRouteProfileSync(route, profile)
-            }
+    fun downloadAndInstallUpdate(release: GitHubReleaseInfo) = maintenance.downloadAndInstallUpdate(release)
 
-            val updatedHistory = settingsDataStore.getGlobalHistorySync()
-            val updatedStats = settingsDataStore.getListeningStatsSync()
-
-            withContext(Dispatchers.Main) {
-                // Fusionar playlists sin perder las existentes
-                val existingIds = playlists.map { it.id }.toHashSet()
-                var mergedPlaylists = 0
-                for (bp in parsed.playlists) {
-                    if (bp.id !in existingIds) {
-                        playlists.add(bp)
-                        existingIds.add(bp.id)
-                        mergedPlaylists++
-                    }
-                }
-                if (mergedPlaylists > 0) persistPlaylistsSnapshot()
-
-                // Fusionar álbumes guardados sin duplicar
-                val existingAlbumUrls = savedAlbums.map { it.url }.toHashSet()
-                var mergedAlbums = 0
-                for (sa in parsed.savedAlbums) {
-                    if (existingAlbumUrls.add(sa.url)) {
-                        savedAlbums.add(sa)
-                        mergedAlbums++
-                    }
-                }
-                if (mergedAlbums > 0) persistSavedAlbums()
-
-                // Fusionar favoritos sin duplicar
-                val favKeys = favoriteSongs.map { "${it.id}|${it.sourceUrl.orEmpty()}" }.toHashSet()
-                var mergedFavs = 0
-                for (fs in parsed.favorites) {
-                    if (favKeys.add("${fs.id}|${fs.sourceUrl.orEmpty()}")) {
-                        favoriteSongs.add(fs)
-                        mergedFavs++
-                    }
-                }
-                if (mergedFavs > 0) {
-                    val snapshot = favoriteSongs.toList()
-                    viewModelScope.launch { settingsDataStore.saveFavorites(snapshot) }
-                }
-
-                // Fusionar presets personalizados
-                val presetIds = customDspPresets.map { it.id }.toHashSet()
-                var mergedPresets = 0
-                for (cp in parsed.customPresets) {
-                    if (cp.id !in presetIds) {
-                        customDspPresets.add(cp)
-                        presetIds.add(cp.id)
-                        mergedPresets++
-                    }
-                }
-                if (mergedPresets > 0) {
-                    settingsDataStore.saveCustomDspPresetsSync(customDspPresets.toList())
-                }
-
-                parsed.dsp?.let { dsp ->
-                    applyDspSnapshot(dsp, parsed.preAmpGainDb ?: preAmpGainDb)
-                    persistDspSettings()
-                }
-                parsed.crossfadeSeconds?.let { updateCrossfadeSeconds(it) }
-                parsed.autoRouteProfilesEnabled?.let { enabled ->
-                    autoRouteProfilesEnabled = enabled
-                    viewModelScope.launch { settingsDataStore.saveAutoRouteProfiles(enabled) }
-                }
-                if (parsed.eqEnabled != null && parsed.eqBands != null && parsed.bassBoost != null) {
-                    isEqEnabled = parsed.eqEnabled
-                    bassBoostStrength = parsed.bassBoost
-                    if (parsed.eqBands.size == eqBandLevels.size && parsed.eqBands.isNotEmpty()) {
-                        eqBandLevels.clear()
-                        eqBandLevels.addAll(parsed.eqBands)
-                    }
-                    persistEqSettings()
-                }
-
-                globalHistory.clear()
-                globalHistory.addAll(updatedHistory)
-                listeningStats = updatedStats
-
-                showToast("Backup restaurado: +$mergedPlaylists playlists, +$mergedFavs favoritos, +$mergedPresets presets")
-            }
-        }
-    }
-
-    fun checkForGitHubUpdate() {
-        if (!YouTubeHelper.isYouTubeSupported) return
-        if (isCheckingUpdate) return
-        isCheckingUpdate = true
-        updateError = null
-        latestRelease = null
-        viewModelScope.launch {
-            val res = GitHubUpdater.checkLatestRelease(context)
-            res.onSuccess { info ->
-                latestRelease = info
-            }.onFailure { err ->
-                updateError = err.message ?: "No se pudo consultar GitHub Releases"
-            }
-            isCheckingUpdate = false
-        }
-    }
-
-    fun downloadAndInstallUpdate(release: GitHubReleaseInfo) {
-        val dlUrl = release.apkDownloadUrl ?: return
-        if (isDownloadingUpdate) return
-        isDownloadingUpdate = true
-        updateDownloadProgress = 0f
-        viewModelScope.launch {
-            val res = GitHubUpdater.downloadApk(context, dlUrl) { progress ->
-                updateDownloadProgress = progress
-            }
-            isDownloadingUpdate = false
-            res.onSuccess { file ->
-                val launched = runCatching { GitHubUpdater.launchApkInstall(context, file) }.getOrNull()
-                when (launched) {
-                    true -> showToast("Abriendo instalador de actualización...")
-                    false -> showToast("Activa 'Instalar apps desconocidas' para completar la actualización")
-                    null -> showToast("Descargado en caché, pero no se pudo abrir el instalador")
-                }
-            }.onFailure { err ->
-                showToast("Error descargando actualización: ${err.message ?: "desconocido"}")
-            }
-        }
-    }
-
-    fun openReleasePage(url: String) {
-        runCatching { GitHubUpdater.openReleasePage(context, url) }
-    }
+    fun openReleasePage(url: String) = maintenance.openReleasePage(url)
 
     fun resetYouTubeToHome() {
         ytArtistLoadJob?.cancel()
@@ -2543,33 +1905,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         scFoundArtist = null
         scSearchResults = emptyList()
         settingsDataStore.saveSoundCloudSearchStateSync("", null, emptyList())
-    }
-
-    private fun recordAffinityForSong(
-        song: Song,
-        deltaScore: Double,
-        isPlay: Boolean = false,
-        isSkip: Boolean = false
-    ) {
-        if (NetworkClient.isSoundCloudUrl(song.sourceUrl)) {
-            settingsDataStore.recordSoundCloudAffinitySignal(
-                artistRaw = song.artist,
-                trackUrl = song.sourceUrl,
-                trackTitle = song.title,
-                deltaScore = deltaScore,
-                isPlay = isPlay,
-                isSkip = isSkip
-            )
-        } else {
-            settingsDataStore.recordAffinitySignal(
-                artistRaw = song.artist,
-                videoId = YouTubeHelper.extractVideoId(song.sourceUrl),
-                trackTitle = song.title,
-                deltaScore = deltaScore,
-                isPlay = isPlay,
-                isSkip = isSkip
-            )
-        }
     }
 
     private fun recordRecentRemoteSong(item: YouTubeSearchResult) {
@@ -2695,7 +2030,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     scSearchHistoryStack.removeAt(0)
                 }
                 scSearchHistoryStack.add(
-                    YtSearchSnapshot(
+                    DiscoverySearchSnapshot(
                         query = lastCompletedScQuery,
                         artist = prevArtist,
                         results = prevResults
@@ -3387,75 +2722,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun checkLinkedPlaylistForNewTracks(playlistId: String, force: Boolean = false) {
-        val target = playlists.firstOrNull { it.id == playlistId } ?: return
-        val sourceUrl = target.sourceUrl?.takeIf { it.isNotBlank() } ?: return
-        if (!YouTubeHelper.isYouTubeSupported || !YouTubeHelper.isNetworkAvailable(context)) return
-        if (syncingPlaylistIds.contains(playlistId)) return
-
-        val now = System.currentTimeMillis()
-        val lastCheck = playlistLastNewCheckMs[playlistId] ?: 0L
-        if (!force && (now - lastCheck) < 30L * 60L * 1000L) return
-        if (playlistCheckJobs[playlistId]?.isActive == true) return
-
-        playlistLastNewCheckMs[playlistId] = now
-        playlistCheckJobs[playlistId] = viewModelScope.launch {
-            try {
-                val cleanUrl = normalizePlaylistUrl(sourceUrl)
-                val isSoundCloud = NetworkClient.isSoundCloudUrl(cleanUrl)
-                val res = if (isSoundCloud) {
-                    SoundCloudClient.extractPlaylistOrLikes(cleanUrl)
-                } else {
-                    YouTubeHelper.extractPlaylist(cleanUrl)
-                }
-                res.onSuccess { remotePlaylist ->
-                    val current = playlists.firstOrNull { it.id == playlistId } ?: return@onSuccess
-                    val existingVideoIds = current.songs
-                        .mapNotNull { YouTubeHelper.extractVideoId(it.sourceUrl) }
-                        .toHashSet()
-                    val existingCacheKeys = current.songs
-                        .mapNotNull { NetworkClient.buildCacheKey(it.sourceUrl) }
-                        .toHashSet()
-                    val existingUrls = current.songs.mapNotNull { it.sourceUrl }.toHashSet()
-                    val existingIds = current.songs.map { it.id }.toHashSet()
-                    val dismissed = current.dismissedVideoIds
-                    val dismissedCanonical = dismissed
-                        .filter { NetworkClient.isSoundCloudUrl(it) }
-                        .map { NetworkClient.canonicalizeSoundCloudUrl(it) }
-                        .toHashSet()
-
-                    val seenNewKeys = HashSet<String>()
-                    for (track in remotePlaylist.tracks) {
-                        val vid = if (isSoundCloud) null else YouTubeHelper.extractVideoId(track.url)
-                        val cKey = NetworkClient.buildCacheKey(track.url)
-                        val dedupKey = if (isSoundCloud) (cKey ?: track.url) else (vid ?: track.url)
-                        val songId = YouTubeHelper.buildStableSongId(track.url)
-                        val alreadyExists = (vid != null && vid in existingVideoIds) ||
-                            (cKey != null && cKey in existingCacheKeys) ||
-                            track.url in existingUrls ||
-                            songId in existingIds ||
-                            track.url.hashCode().toLong() in existingIds
-                        val isDismissed = (vid != null && vid in dismissed) ||
-                            track.url in dismissed ||
-                            (isSoundCloud && NetworkClient.canonicalizeSoundCloudUrl(track.url) in dismissedCanonical)
-                        if (!alreadyExists && !isDismissed) {
-                            seenNewKeys.add(dedupKey)
-                        }
-                    }
-                    val count = seenNewKeys.size
-                    if (count > 0) {
-                        playlistPendingNewCounts[playlistId] = count
-                    } else {
-                        playlistPendingNewCounts.remove(playlistId)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Verificación discreta: nunca molesta con toast si falla en segundo plano
-            }
-        }
-    }
+    fun checkLinkedPlaylistForNewTracks(playlistId: String, force: Boolean = false) =
+        library.checkLinkedPlaylistForNewTracks(playlistId, force)
 
     fun openAllArtistSongs() {
         val artist = ytViewingArtist ?: return
@@ -3736,92 +3004,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         syncControllerRepeatMode()
     }
 
-    // --- ACCIONES DSP ---
+    // --- ACCIONES DSP (delegadas en DspAndEqController) ---
 
-    private fun syncPlaybackSpeedToAudioEngine(
-        targetSpeed: Float,
-        immediateControllerSync: Boolean = false
-    ) {
-        val clamped = targetSpeed.coerceIn(0.25f, 4.0f)
-        // Aplica el tempo directo en RubberBand junto al pitch para cambios instantáneos y sin pausas
-        PlaybackService.rubberBandProcessor?.setTempo(clamped)
-        val controller = mediaController ?: return
-        syncSpeedJob?.cancel()
-        if (abs(controller.playbackParameters.speed - clamped) <= 0.001f) {
-            return
-        }
-        if (immediateControllerSync) {
-            controller.setPlaybackSpeed(clamped)
-        } else {
-            syncSpeedJob = viewModelScope.launch {
-                delay(90L)
-                mediaController?.let { live ->
-                    val latest = speed.coerceIn(0.25f, 4.0f)
-                    if (abs(live.playbackParameters.speed - latest) > 0.001f) {
-                        live.setPlaybackSpeed(latest)
-                    }
-                }
-            }
-        }
-    }
+    fun applyCurrentDspToHardware() = dsp.applyCurrentDspToHardware()
 
-    fun applyCurrentDspToHardware() {
-        PlaybackService.rubberBandProcessor?.let { dsp ->
-            dsp.setVinylLinked(isVinylLinked)
-            dsp.setPitchSemiTones(pitchSemiTones)
-            dsp.setFormantPreserved(isFormantPreserved)
-            dsp.setTransientMode(transientMode)
-            dsp.updateReverbAdvanced(
-                roomSize = reverbRoomSize,
-                damp = 0.25f,
-                wet = reverbWet,
-                lowCutHz = reverbLowCutHz,
-                highCutHz = reverbHighCutHz,
-                preDelayMs = reverbPreDelayMs
-            )
-            dsp.updateSpatial3D(spatialMode, spatialIntensity)
-        }
-        syncPlaybackSpeedToAudioEngine(speed, immediateControllerSync = true)
-        PlaybackService.preAmpProcessor?.apply {
-            setGain(preAmpGainDb)
-            setNormalizationEnabled(normalizationEnabled)
-        }
-    }
+    fun updateTransientMode(mode: Int) = dsp.updateTransientMode(mode)
 
-    fun updateTransientMode(mode: Int) {
-        transientMode = mode
-        PlaybackService.rubberBandProcessor?.setTransientMode(mode)
-        persistDspSettings()
-    }
-    fun updateSpeed(newSpeed: Float) {
-        speed = newSpeed
-        if (isVinylLinked) {
-            pitchSemiTones = (12.0 * log2(newSpeed.toDouble())).toFloat()
-            PlaybackService.rubberBandProcessor?.setPitchSemiTones(pitchSemiTones)
-        }
-        syncPlaybackSpeedToAudioEngine(newSpeed)
-        persistDspSettings()
-    }
+    fun updateSpeed(newSpeed: Float) = dsp.updateSpeed(newSpeed)
 
-    fun updatePitch(newPitch: Float) {
-        pitchSemiTones = newPitch
-        if (isVinylLinked) {
-            speed = (2.0.pow(newPitch.toDouble() / 12.0)).toFloat().coerceIn(0.5f, 2.0f)
-            syncPlaybackSpeedToAudioEngine(speed)
-        }
-        PlaybackService.rubberBandProcessor?.setPitchSemiTones(newPitch)
-        persistDspSettings()
-    }
+    fun updatePitch(newPitch: Float) = dsp.updatePitch(newPitch)
 
-    fun updateReverb(newReverb: Float) {
-        updateReverbAdvanced(
-            wet = newReverb,
-            roomSize = reverbRoomSize,
-            lowCutHz = reverbLowCutHz,
-            highCutHz = reverbHighCutHz,
-            preDelayMs = reverbPreDelayMs
-        )
-    }
+    fun updateReverb(newReverb: Float) = dsp.updateReverb(newReverb)
 
     fun updateReverbAdvanced(
         wet: Float = reverbWet,
@@ -3829,22 +3022,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         lowCutHz: Float = reverbLowCutHz,
         highCutHz: Float = reverbHighCutHz,
         preDelayMs: Float = reverbPreDelayMs
-    ) {
-        reverbWet = wet.coerceIn(0f, 1f)
-        reverbRoomSize = roomSize.coerceIn(0.15f, 0.92f)
-        reverbLowCutHz = lowCutHz.coerceIn(20f, 500f)
-        reverbHighCutHz = highCutHz.coerceIn(1500f, 16000f)
-        reverbPreDelayMs = preDelayMs.coerceIn(0f, 80f)
-        PlaybackService.rubberBandProcessor?.updateReverbAdvanced(
-            roomSize = reverbRoomSize,
-            damp = 0.25f,
-            wet = reverbWet,
-            lowCutHz = reverbLowCutHz,
-            highCutHz = reverbHighCutHz,
-            preDelayMs = reverbPreDelayMs
-        )
-        persistDspSettings()
-    }
+    ) = dsp.updateReverbAdvanced(
+        wet = wet,
+        roomSize = roomSize,
+        lowCutHz = lowCutHz,
+        highCutHz = highCutHz,
+        preDelayMs = preDelayMs
+    )
 
     fun applyReverbPreset(
         roomSize: Float,
@@ -3852,58 +3036,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         highCutHz: Float,
         preDelayMs: Float,
         wet: Float = reverbWet.takeIf { it > 0.05f } ?: 0.35f
-    ) {
-        updateReverbAdvanced(
-            wet = wet,
-            roomSize = roomSize,
-            lowCutHz = lowCutHz,
-            highCutHz = highCutHz,
-            preDelayMs = preDelayMs
-        )
-    }
+    ) = dsp.applyReverbPreset(
+        roomSize = roomSize,
+        lowCutHz = lowCutHz,
+        highCutHz = highCutHz,
+        preDelayMs = preDelayMs,
+        wet = wet
+    )
 
-    fun updateSpatialMode(mode: Int) {
-        spatialMode = mode.coerceIn(0, 4)
-        PlaybackService.rubberBandProcessor?.updateSpatial3D(spatialMode, spatialIntensity)
-        persistDspSettings()
-    }
+    fun updateSpatialMode(mode: Int) = dsp.updateSpatialMode(mode)
 
-    fun updateSpatialIntensity(intensity: Float) {
-        spatialIntensity = intensity.coerceIn(0f, 1f)
-        PlaybackService.rubberBandProcessor?.updateSpatial3D(spatialMode, spatialIntensity)
-        persistDspSettings()
-    }
+    fun updateSpatialIntensity(intensity: Float) = dsp.updateSpatialIntensity(intensity)
 
-    fun toggleVinylLinked() {
-        isVinylLinked = !isVinylLinked
-        PlaybackService.rubberBandProcessor?.setVinylLinked(isVinylLinked)
-        persistDspSettings()
-    }
+    fun toggleVinylLinked() = dsp.toggleVinylLinked()
 
-    fun toggleFormant() {
-        isFormantPreserved = !isFormantPreserved
-        PlaybackService.rubberBandProcessor?.setFormantPreserved(isFormantPreserved)
-        persistDspSettings()
-    }
+    fun toggleFormant() = dsp.toggleFormant()
 
-    fun applyPreset(newSpeed: Float, newPitch: Float, newReverb: Float) {
-        speed = newSpeed
-        pitchSemiTones = newPitch
-        reverbWet = newReverb
-        isVinylLinked = false
-        PlaybackService.rubberBandProcessor?.setVinylLinked(false)
-        syncPlaybackSpeedToAudioEngine(newSpeed, immediateControllerSync = true)
-        PlaybackService.rubberBandProcessor?.setPitchSemiTones(newPitch)
-        PlaybackService.rubberBandProcessor?.updateReverbAdvanced(
-            roomSize = reverbRoomSize,
-            damp = 0.25f,
-            wet = newReverb,
-            lowCutHz = reverbLowCutHz,
-            highCutHz = reverbHighCutHz,
-            preDelayMs = reverbPreDelayMs
-        )
-        persistDspSettings()
-    }
+    fun applyPreset(newSpeed: Float, newPitch: Float, newReverb: Float) =
+        dsp.applyPreset(newSpeed, newPitch, newReverb)
 
     // --- ACCIONES LOOPER A-B ---
 
@@ -3982,118 +3132,25 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         mediaController?.volume = 1.0f
     }
 
-    // --- ACCIONES DE FAVORITOS ---
+    // --- ACCIONES DE FAVORITOS (delegadas en LibraryController) ---
 
-    fun toggleFavorite(song: Song) {
-        viewModelScope.launch {
-            val exists = favoriteSongs.any { it.isSameTrackAs(song) }
-            val updatedList = if (exists) {
-                favoriteSongs.filterNot { it.isSameTrackAs(song) }
-            } else {
-                favoriteSongs + song
-            }
-            settingsDataStore.saveFavorites(updatedList)
-            recordAffinityForSong(song, deltaScore = if (!exists) 4.0 else -2.0)
-            if (currentSong?.let { it.isSameTrackAs(song) } == true) {
-                isCurrentSongFavorite = !exists
-            }
-        }
-    }
+    fun toggleFavorite(song: Song) = library.toggleFavorite(song)
 
-    // --- ACCIONES DE CACHÉ DE YOUTUBE ---
+    // --- ACCIONES DE CACHÉ DE YOUTUBE (delegadas en AppMaintenanceController) ---
 
-    fun refreshCacheSize() {
-        refreshCacheJob?.cancel()
-        refreshCacheJob = viewModelScope.launch {
-            val (tempBytes, offlineBytes) = withContext(Dispatchers.IO) {
-                PlaybackService.getCacheSizeBytes(context) to
-                    PlaybackService.getOfflineCacheSizeBytes(context)
-            }
-            val mb = (tempBytes / (1024.0 * 1024.0)).toFloat()
-            val offlineMb = (offlineBytes / (1024.0 * 1024.0)).toFloat()
-            cacheUsedMb = mb
-            offlineUsedMb = offlineMb
-            cacheSizeFormatted = "%.1f MB / %d MB".format(mb, cacheMaxMb)
-        }
-    }
+    fun refreshCacheSize() = maintenance.refreshCacheSize()
 
-    private fun observeOfflineDownloads() {
-        viewModelScope.launch {
-            var lastVersion = OfflineDownloadManager.state.value.offlineVersion
-            OfflineDownloadManager.state.collectLatest { dlState ->
-                downloadState = dlState
-                if (dlState.offlineVersion != lastVersion) {
-                    lastVersion = dlState.offlineVersion
-                    refreshCacheSize()
-                }
-            }
-        }
-    }
+    fun updateCacheMaxMb(mb: Int) = maintenance.updateCacheMaxMb(mb)
 
-    fun updateCacheMaxMb(mb: Int) {
-        cacheMaxMb = mb
-        viewModelScope.launch {
-            settingsDataStore.saveCacheMaxMb(mb)
-            withContext(Dispatchers.IO) {
-                PlaybackService.reconfigureCacheLimit(context, mb)
-            }
-            refreshCacheSize()
-        }
-    }
+    fun clearYouTubeCache() = maintenance.clearYouTubeCache()
 
-    fun clearYouTubeCache() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                PlaybackService.clearCache(context)
-            }
-            refreshCacheSize()
-            SpatialToastManager.show("Caché temporal de YouTube vaciado")
-        }
-    }
-
-    fun clearAllOfflineDownloads() {
-        var changed = false
-        for (i in playlists.indices) {
-            if (playlists[i].isDownloadedOffline) {
-                playlists[i] = playlists[i].copy(isDownloadedOffline = false)
-                changed = true
-            }
-        }
-        val snapshot = playlists.toList()
-        if (changed) {
-            viewModelScope.launch { settingsDataStore.savePlaylists(snapshot) }
-        }
-        OfflineDownloadManager.clearAllAndReset(context) {
-            viewModelScope.launch {
-                refreshCacheSize()
-                showToast("Descargas internas eliminadas")
-            }
-        }
-    }
-
-    private fun observePlaylists() {
-        viewModelScope.launch {
-            settingsDataStore.playlistsFlow.collectLatest { list ->
-                playlists.clear()
-                playlists.addAll(list)
-            }
-        }
-    }
+    fun clearAllOfflineDownloads() = library.clearAllOfflineDownloads()
 
     private fun observeRecentYouTubeSongs() {
         viewModelScope.launch {
             settingsDataStore.recentYouTubeSongsFlow.collectLatest { list ->
                 recentYouTubeSongs.clear()
                 recentYouTubeSongs.addAll(list)
-            }
-        }
-    }
-
-    private fun observeCacheSettings() {
-        viewModelScope.launch {
-            settingsDataStore.cacheMaxMbFlow.collectLatest { mb ->
-                cacheMaxMb = mb
-                refreshCacheSize()
             }
         }
     }
@@ -4111,800 +3168,72 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- GESTIÓN DE PLAYLISTS LOCALES ---
+    // --- GESTIÓN DE PLAYLISTS LOCALES Y ÁLBUMES GUARDADOS (delegadas en LibraryController) ---
 
-    fun createPlaylist(name: String) {
-        val clean = name.trim()
-        if (clean.isBlank()) return
-        val newPlaylist = Playlist(name = clean)
-        playlists.add(0, newPlaylist)
-        persistPlaylistsSnapshot()
-        SpatialToastManager.show("Playlist \"$clean\" creada")
-    }
+    fun createPlaylist(name: String) = library.createPlaylist(name)
 
-    fun createPlaylistAndAddSong(name: String, song: Song) {
-        val clean = name.trim()
-        if (clean.isBlank()) return
-        val now = System.currentTimeMillis()
-        val key = song.playlistOrderKey()
-        val newPlaylist = Playlist(
-            name = clean,
-            songs = listOf(song),
-            customOrderKeys = listOf(key),
-            songAddedAtMs = mapOf(key to now)
-        )
-        playlists.add(0, newPlaylist)
-        persistPlaylistsSnapshot()
-        SpatialToastManager.show("Playlist \"$clean\" creada y canción agregada")
-    }
+    fun createPlaylistAndAddSong(name: String, song: Song) = library.createPlaylistAndAddSong(name, song)
 
-    fun renamePlaylist(id: String, newName: String) {
-        val clean = newName.trim()
-        if (clean.isBlank()) return
-        val idx = playlists.indexOfFirst { it.id == id }
-        if (idx != -1) {
-            playlists[idx] = playlists[idx].copy(name = clean)
-            persistPlaylistsSnapshot()
-            SpatialToastManager.show("Playlist renombrada")
-        }
-    }
+    fun renamePlaylist(id: String, newName: String) = library.renamePlaylist(id, newName)
 
-    fun removeFavoriteWithUndo(song: Song) {
-        viewModelScope.launch {
-            val prevIndex = favoriteSongs.indexOfFirst { it.isSameTrackAs(song) }
-            if (prevIndex < 0) return@launch
-            val removed = favoriteSongs[prevIndex]
-            val updatedList = favoriteSongs.filterNot { it.isSameTrackAs(song) }
-            settingsDataStore.saveFavorites(updatedList)
-            if (currentSong?.let { it.isSameTrackAs(song) } == true) {
-                isCurrentSongFavorite = false
-            }
-            SpatialToastManager.show(
-                message = "Quitada de Favoritos",
-                actionLabel = "Deshacer",
-                onAction = {
-                    viewModelScope.launch {
-                        if (favoriteSongs.none { it.isSameTrackAs(removed) }) {
-                            val restored = favoriteSongs.toMutableList()
-                            restored.add(prevIndex.coerceIn(0, restored.size), removed)
-                            settingsDataStore.saveFavorites(restored)
-                            if (currentSong?.let { it.isSameTrackAs(removed) } == true) {
-                                isCurrentSongFavorite = true
-                            }
-                        }
-                    }
-                }
-            )
-        }
-    }
+    fun removeFavoriteWithUndo(song: Song) = library.removeFavoriteWithUndo(song)
 
-    fun deletePlaylist(id: String) {
-        val target = playlists.firstOrNull { it.id == id }
-        val removedHadOffline = target?.isDownloadedOffline == true
-        target?.customArtworkPath?.takeIf { it.isNotBlank() }?.let { path ->
-            runCatching { java.io.File(path).delete() }
-        }
-        OfflineDownloadManager.cancelPlaylistDownload(id)
-        playlists.removeAll { it.id == id }
-        persistPlaylistsSnapshot()
-        if (removedHadOffline) {
-            val keepKeys = collectActiveOfflineKeys()
-            OfflineDownloadManager.pruneAfterWait(context, { keepKeys }) {
-                viewModelScope.launch { refreshCacheSize() }
-            }
-        }
-        SpatialToastManager.show("Playlist eliminada")
-    }
+    fun deletePlaylist(id: String) = library.deletePlaylist(id)
 
-    fun togglePinPlaylist(playlistId: String) {
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx == -1) return
-        val current = playlists[idx]
-        val nextPinned = !current.isPinned
-        playlists[idx] = current.copy(isPinned = nextPinned)
-        persistPlaylistsSnapshot()
-        SpatialToastManager.show(if (nextPinned) "Playlist fijada arriba" else "Playlist desfijada")
-    }
+    fun togglePinPlaylist(playlistId: String) = library.togglePinPlaylist(playlistId)
 
-    fun sortPlaylist(playlistId: String, mode: PlaylistSortMode) {
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx == -1) return
-        val current = playlists[idx]
-        if (current.songs.size <= 1) return
+    fun sortPlaylist(playlistId: String, mode: PlaylistSortMode) = library.sortPlaylist(playlistId, mode)
 
-        // Si aún no había orden personalizado guardado, preserva el orden inicial antes de reordenar
-        val savedCustomKeys = current.customOrderKeys.ifEmpty {
-            current.songs.map { it.playlistOrderKey() }
-        }
-        val customRank = HashMap<String, Int>(savedCustomKeys.size)
-        savedCustomKeys.forEachIndexed { index, key ->
-            customRank.putIfAbsent(key, index)
-        }
+    fun setPlaylistCustomArtwork(playlistId: String, sourceUri: Uri) =
+        library.setPlaylistCustomArtwork(playlistId, sourceUri)
 
-        val sorted = when (mode) {
-            PlaylistSortMode.CUSTOM -> current.songs
-                .mapIndexed { curIdx, song -> Triple(song, customRank[song.playlistOrderKey()] ?: Int.MAX_VALUE, curIdx) }
-                .sortedWith(compareBy<Triple<Song, Int, Int>> { it.second }.thenBy { it.third })
-                .map { it.first }
-            PlaylistSortMode.RECENT -> current.songs
-                .mapIndexed { curIdx, song ->
-                    val addedTs = current.songAddedAtMs[song.playlistOrderKey()] ?: 0L
-                    val fallbackRank = customRank[song.playlistOrderKey()] ?: curIdx
-                    Triple(song, addedTs, fallbackRank)
-                }
-                .sortedWith(compareByDescending<Triple<Song, Long, Int>> { it.second }.thenBy { it.third })
-                .map { it.first }
-            PlaylistSortMode.TITLE_ASC -> current.songs.sortedBy { it.title.lowercase() }
-            PlaylistSortMode.TITLE_DESC -> current.songs.sortedByDescending { it.title.lowercase() }
-            PlaylistSortMode.ARTIST -> current.songs.sortedWith(
-                compareBy<Song> { cleanArtistDisplayName(it.artist).ifBlank { it.artist }.lowercase() }
-                    .thenBy { it.title.lowercase() }
-            )
-            PlaylistSortMode.REVERSE -> current.songs.reversed()
-        }
-        playlists[idx] = current.copy(songs = sorted, customOrderKeys = savedCustomKeys)
-        persistPlaylistsSnapshot()
-        SpatialToastManager.show("Ordenado: ${mode.label}")
-    }
+    fun clearPlaylistCustomArtwork(playlistId: String) = library.clearPlaylistCustomArtwork(playlistId)
 
-    fun setPlaylistCustomArtwork(playlistId: String, sourceUri: android.net.Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val coversDir = java.io.File(context.filesDir, "playlist_covers").apply { mkdirs() }
-                val resolver = context.contentResolver
-                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                resolver.openInputStream(sourceUri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                    withContext(Dispatchers.Main) { showToast("No se pudo leer la imagen") }
-                    return@launch
-                }
-                var sample = 1
-                val maxSource = maxOf(bounds.outWidth, bounds.outHeight)
-                while (maxSource / sample > 1280) {
-                    sample *= 2
-                }
-                val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-                val decoded = resolver.openInputStream(sourceUri)?.use {
-                    android.graphics.BitmapFactory.decodeStream(it, null, decodeOpts)
-                }
-                if (decoded == null) {
-                    withContext(Dispatchers.Main) { showToast("No se pudo abrir la imagen") }
-                    return@launch
-                }
-                val side = minOf(decoded.width, decoded.height)
-                val x = (decoded.width - side) / 2
-                val y = (decoded.height - side) / 2
-                val squared = android.graphics.Bitmap.createBitmap(decoded, x, y, side, side)
-                val targetSide = side.coerceAtMost(640)
-                val finalBmp = if (squared.width > targetSide) {
-                    android.graphics.Bitmap.createScaledBitmap(squared, targetSide, targetSide, true)
-                } else {
-                    squared
-                }
-                val outFile = java.io.File(coversDir, "${playlistId}_${System.currentTimeMillis()}.jpg")
-                outFile.outputStream().use { fos ->
-                    finalBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 86, fos)
-                }
-                if (finalBmp !== squared) finalBmp.recycle()
-                if (squared !== decoded) squared.recycle()
-                decoded.recycle()
+    fun addSongsToPlaylist(playlistId: String, songs: List<Song>) =
+        library.addSongsToPlaylist(playlistId, songs)
 
-                withContext(Dispatchers.Main) {
-                    val idx = playlists.indexOfFirst { it.id == playlistId }
-                    if (idx != -1) {
-                        val oldPath = playlists[idx].customArtworkPath
-                        if (!oldPath.isNullOrBlank() && oldPath != outFile.absolutePath) {
-                            runCatching { java.io.File(oldPath).delete() }
-                        }
-                        playlists[idx] = playlists[idx].copy(customArtworkPath = outFile.absolutePath)
-                        persistPlaylistsSnapshot()
-                        SpatialToastManager.show("Portada de playlist actualizada")
-                    } else {
-                        runCatching { outFile.delete() }
-                    }
-                }
-            } catch (_: Throwable) {
-                withContext(Dispatchers.Main) { showToast("Error al guardar la portada") }
-            }
-        }
-    }
+    fun createPlaylistAndAddSongs(name: String, songs: List<Song>) =
+        library.createPlaylistAndAddSongs(name, songs)
 
-    fun clearPlaylistCustomArtwork(playlistId: String) {
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx == -1) return
-        val oldPath = playlists[idx].customArtworkPath
-        if (!oldPath.isNullOrBlank()) {
-            runCatching { java.io.File(oldPath).delete() }
-        }
-        playlists[idx] = playlists[idx].copy(customArtworkPath = null)
-        persistPlaylistsSnapshot()
-        SpatialToastManager.show("Portada restablecida")
-    }
+    fun isAlbumSaved(url: String): Boolean = library.isAlbumSaved(url)
 
-    fun addSongsToPlaylist(playlistId: String, songs: List<Song>) {
-        if (songs.isEmpty()) return
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx == -1) return
-        val current = playlists[idx]
-        val toAdd = songs.filter { candidate -> current.songs.none { it.isSameTrackAs(candidate) } }
-        if (toAdd.isEmpty()) {
-            SpatialToastManager.show("Todas ya estaban en \"${current.name}\"")
-            return
-        }
-        val restoreKeys = toAdd.mapNotNull { trackDismissKey(it) }.toSet()
-        val now = System.currentTimeMillis()
-        val addedKeys = toAdd.map { it.playlistOrderKey() }
-        val updatedTimestamps = current.songAddedAtMs.toMutableMap().apply {
-            toAdd.forEachIndexed { offset, song ->
-                put(song.playlistOrderKey(), now + (toAdd.size - offset))
-            }
-        }
-        val updatedCustomKeys = if (current.customOrderKeys.isNotEmpty()) {
-            current.customOrderKeys + addedKeys.filter { it !in current.customOrderKeys }
-        } else {
-            emptyList()
-        }
-        val updated = current.copy(
-            songs = current.songs + toAdd,
-            dismissedVideoIds = current.dismissedVideoIds - restoreKeys,
-            customOrderKeys = updatedCustomKeys,
-            songAddedAtMs = updatedTimestamps
-        )
-        playlists[idx] = updated
-        persistPlaylistsSnapshot()
-        SpatialToastManager.show("${toAdd.size} pistas agregadas a \"${current.name}\"")
-        if (updated.isDownloadedOffline && toAdd.any { !it.sourceUrl.isNullOrBlank() }) {
-            startPlaylistDownloadInternal(updated, autoSilent = true)
-        }
-    }
+    fun toggleSaveAlbum(album: YouTubeAlbumResult, source: MusicSource) =
+        library.toggleSaveAlbum(album, source)
 
-    fun createPlaylistAndAddSongs(name: String, songs: List<Song>) {
-        val clean = name.trim()
-        if (clean.isBlank() || songs.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val newPlaylist = Playlist(
-            name = clean,
-            songs = songs,
-            customOrderKeys = songs.map { it.playlistOrderKey() },
-            songAddedAtMs = songs.mapIndexed { offset, song ->
-                song.playlistOrderKey() to (now + (songs.size - offset))
-            }.toMap()
-        )
-        playlists.add(0, newPlaylist)
-        persistPlaylistsSnapshot()
-        SpatialToastManager.show("Playlist \"$clean\" creada (${songs.size} pistas)")
-    }
+    fun togglePinSavedAlbum(url: String) = library.togglePinSavedAlbum(url)
 
-    // --- ÁLBUMES / EPs GUARDADOS EN BIBLIOTECA ---
+    fun removeSavedAlbum(url: String) = library.removeSavedAlbum(url)
 
-    private fun persistSavedAlbums() {
-        settingsDataStore.saveSavedAlbumsSync(savedAlbums.toList())
-    }
+    fun openSavedAlbum(saved: SavedAlbum) = library.openSavedAlbum(saved)
 
-    fun isAlbumSaved(url: String): Boolean = savedAlbums.any { it.url == url }
+    fun addSongToPlaylist(playlistId: String, song: Song) = library.addSongToPlaylist(playlistId, song)
 
-    fun toggleSaveAlbum(album: YouTubeAlbumResult, source: MusicSource) {
-        val existingIdx = savedAlbums.indexOfFirst { it.url == album.url }
-        if (existingIdx >= 0) {
-            savedAlbums.removeAt(existingIdx)
-            persistSavedAlbums()
-            SpatialToastManager.show("Álbum quitado de biblioteca")
-        } else {
-            savedAlbums.add(
-                0,
-                SavedAlbum(
-                    url = album.url,
-                    title = album.title,
-                    artist = album.artist,
-                    thumbnailUrl = album.thumbnailUrl,
-                    trackCountText = album.trackCountText,
-                    source = source,
-                    isPinned = false,
-                    savedAtMs = System.currentTimeMillis()
-                )
-            )
-            persistSavedAlbums()
-            SpatialToastManager.show("Guardado en Biblioteca")
-        }
-    }
+    fun removeSongFromPlaylist(playlistId: String, songId: Long) =
+        library.removeSongFromPlaylist(playlistId, songId)
 
-    fun togglePinSavedAlbum(url: String) {
-        val idx = savedAlbums.indexOfFirst { it.url == url }
-        if (idx == -1) return
-        val current = savedAlbums[idx]
-        val nextPinned = !current.isPinned
-        savedAlbums[idx] = current.copy(isPinned = nextPinned)
-        persistSavedAlbums()
-        SpatialToastManager.show(if (nextPinned) "Álbum fijado arriba" else "Álbum desfijado")
-    }
-
-    fun removeSavedAlbum(url: String) {
-        val removed = savedAlbums.removeAll { it.url == url }
-        if (removed) {
-            persistSavedAlbums()
-            SpatialToastManager.show("Álbum quitado de biblioteca")
-        }
-    }
-
-    fun openSavedAlbum(saved: SavedAlbum) {
-        val albumResult = saved.toYouTubeAlbumResult()
-        if (saved.source == MusicSource.SOUNDCLOUD) {
-            updateSelectedTab(2)
-            openSoundCloudAlbum(albumResult)
-        } else {
-            updateSelectedTab(1)
-            openYouTubeAlbum(albumResult)
-        }
-    }
-
-    private fun trackDismissKey(song: Song): String? =
-        YouTubeHelper.extractVideoId(song.sourceUrl) ?: song.sourceUrl?.takeIf { it.isNotBlank() }
-
-    fun addSongToPlaylist(playlistId: String, song: Song) {
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx != -1) {
-            val current = playlists[idx]
-            if (current.songs.none { it.isSameTrackAs(song) }) {
-                val restoreKey = trackDismissKey(song)
-                val updatedDismissed = if (restoreKey != null && restoreKey in current.dismissedVideoIds) {
-                    current.dismissedVideoIds - restoreKey
-                } else {
-                    current.dismissedVideoIds
-                }
-                val now = System.currentTimeMillis()
-                val addedKey = song.playlistOrderKey()
-                val updatedTimestamps = current.songAddedAtMs.toMutableMap().apply {
-                    put(addedKey, now)
-                }
-                val updatedCustomKeys = if (current.customOrderKeys.isNotEmpty()) {
-                    listOf(addedKey) + current.customOrderKeys.filterNot { it == addedKey }
-                } else {
-                    emptyList()
-                }
-                val updated = current.copy(
-                    songs = listOf(song) + current.songs,
-                    dismissedVideoIds = updatedDismissed,
-                    customOrderKeys = updatedCustomKeys,
-                    songAddedAtMs = updatedTimestamps
-                )
-                playlists[idx] = updated
-                persistPlaylistsSnapshot()
-                SpatialToastManager.show("Agregada a \"${current.name}\"")
-                if (updated.isDownloadedOffline && !song.sourceUrl.isNullOrBlank()) {
-                    startPlaylistDownloadInternal(updated, autoSilent = true)
-                }
-            } else {
-                SpatialToastManager.show("Ya está en \"${current.name}\"")
-            }
-        }
-    }
-
-    private fun persistPlaylistsSnapshot(debounceMs: Long = 0L) {
-        persistPlaylistsJob?.cancel()
-        val snapshot = playlists.toList()
-        persistPlaylistsJob = viewModelScope.launch {
-            if (debounceMs > 0L) delay(debounceMs)
-            settingsDataStore.savePlaylists(snapshot)
-        }
-    }
-
-    fun removeSongFromPlaylist(playlistId: String, songId: Long) {
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx != -1) {
-            val current = playlists[idx]
-            val removedIndex = current.songs.indexOfFirst { it.id == songId }
-            val removedSong = if (removedIndex >= 0) current.songs[removedIndex] else null
-            val dismissKey = removedSong?.let { trackDismissKey(it) }
-            val addedDismissKey = dismissKey != null && dismissKey !in current.dismissedVideoIds
-            val updatedDismissed = if (dismissKey != null) {
-                current.dismissedVideoIds + dismissKey
-            } else {
-                current.dismissedVideoIds
-            }
-            val updated = current.copy(
-                songs = current.songs.filter { it.id != songId },
-                dismissedVideoIds = updatedDismissed
-            )
-            playlists[idx] = updated
-            persistPlaylistsSnapshot()
-            if (current.isDownloadedOffline && !removedSong?.sourceUrl.isNullOrBlank()) {
-                val keepKeys = collectActiveOfflineKeys()
-                OfflineDownloadManager.pruneAfterWait(context, { keepKeys }) {
-                    viewModelScope.launch { refreshCacheSize() }
-                }
-            }
-            if (removedSong != null) {
-                SpatialToastManager.show(
-                    message = "Quitada de \"${current.name}\"",
-                    actionLabel = "Deshacer",
-                    onAction = {
-                        val restoreIdx = playlists.indexOfFirst { it.id == playlistId }
-                        if (restoreIdx != -1) {
-                            val targetPl = playlists[restoreIdx]
-                            if (targetPl.songs.none { it.isSameTrackAs(removedSong) }) {
-                                val nextSongs = targetPl.songs.toMutableList()
-                                nextSongs.add(removedIndex.coerceIn(0, nextSongs.size), removedSong)
-                                val nextDismissed = if (addedDismissKey && dismissKey != null) {
-                                    targetPl.dismissedVideoIds - dismissKey
-                                } else {
-                                    targetPl.dismissedVideoIds
-                                }
-                                playlists[restoreIdx] = targetPl.copy(
-                                    songs = nextSongs,
-                                    dismissedVideoIds = nextDismissed
-                                )
-                                persistPlaylistsSnapshot()
-                            }
-                        }
-                    }
-                )
-            }
-        }
-    }
-
-    fun movePlaylistSong(playlistId: String, fromIndex: Int, toIndex: Int) {
-        if (fromIndex == toIndex) return
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx == -1) return
-        val current = playlists[idx]
-        if (fromIndex !in current.songs.indices || toIndex !in current.songs.indices) return
-
-        val reordered = current.songs.toMutableList()
-        val moved = reordered.removeAt(fromIndex)
-        reordered.add(toIndex, moved)
-        playlists[idx] = current.copy(
-            songs = reordered,
-            customOrderKeys = reordered.map { it.playlistOrderKey() }
-        )
-        persistPlaylistsSnapshot(debounceMs = 300L)
-    }
+    fun movePlaylistSong(playlistId: String, fromIndex: Int, toIndex: Int) =
+        library.movePlaylistSong(playlistId, fromIndex, toIndex)
 
     fun restorePlaylistOrder(
         playlistId: String,
         originalSongs: List<Song>,
         originalCustomOrderKeys: List<String> = emptyList()
-    ) {
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx == -1) return
-        playlists[idx] = playlists[idx].copy(
-            songs = originalSongs,
-            customOrderKeys = originalCustomOrderKeys
-        )
-        persistPlaylistsSnapshot()
-    }
+    ) = library.restorePlaylistOrder(playlistId, originalSongs, originalCustomOrderKeys)
 
-    // --- DESCARGAS PROTEGIDAS DE PLAYLISTS (OPCIÓN A) ---
+    fun downloadPlaylistOffline(playlistId: String) = library.downloadPlaylistOffline(playlistId)
 
-    private fun collectActiveOfflineKeys(): Set<String> {
-        return playlists
-            .asSequence()
-            .filter { it.isDownloadedOffline }
-            .flatMap { it.songs.asSequence() }
-            .mapNotNull { YouTubeHelper.buildCacheKey(it.sourceUrl) }
-            .toHashSet()
-    }
+    fun cancelPlaylistDownload(playlistId: String) = library.cancelPlaylistDownload(playlistId)
 
-    fun downloadPlaylistOffline(playlistId: String) {
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx == -1) return
-        val current = playlists[idx]
-        if (downloadState.activePlaylistId == playlistId || playlistId in downloadState.queuedPlaylistIds) {
-            return
-        }
+    fun removePlaylistOfflineDownload(playlistId: String) =
+        library.removePlaylistOfflineDownload(playlistId)
 
-        val remoteTracks = current.songs.filter { !it.sourceUrl.isNullOrBlank() }
-        if (remoteTracks.isEmpty()) {
-            showToast("Esta playlist solo tiene canciones locales (ya disponibles sin conexión)")
-            return
-        }
-
-        val missingCount = remoteTracks.count {
-            !PlaybackService.isTrackOfflineDownloaded(context, it.sourceUrl)
-        }
-        val alreadyCount = remoteTracks.size - missingCount
-
-        if (missingCount > 0 && alreadyCount == 0 && !YouTubeHelper.isNetworkAvailable(context)) {
-            showToast("Sin conexión a internet para iniciar la descarga")
-            return
-        }
-
-        val target = if (!current.isDownloadedOffline) {
-            current.copy(isDownloadedOffline = true).also { updated ->
-                playlists[idx] = updated
-                val snapshot = playlists.toList()
-                viewModelScope.launch { settingsDataStore.savePlaylists(snapshot) }
-            }
-        } else {
-            current
-        }
-
-        if (missingCount == 0) {
-            OfflineDownloadManager.bumpOfflineVersion()
-            showToast("\"${target.name}\" ya está disponible sin conexión")
-            return
-        }
-
-        startPlaylistDownloadInternal(target, autoSilent = false)
-    }
-
-    fun cancelPlaylistDownload(playlistId: String) {
-        OfflineDownloadManager.cancelPlaylistDownload(playlistId)
-        showToast("Cancelando descarga...")
-    }
-
-    fun removePlaylistOfflineDownload(playlistId: String) {
-        OfflineDownloadManager.cancelPlaylistDownload(playlistId)
-        val idx = playlists.indexOfFirst { it.id == playlistId }
-        if (idx != -1 && playlists[idx].isDownloadedOffline) {
-            playlists[idx] = playlists[idx].copy(isDownloadedOffline = false)
-            persistPlaylistsSnapshot()
-        }
-        val keepKeys = collectActiveOfflineKeys()
-        OfflineDownloadManager.pruneAfterWait(context, { keepKeys }) {
-            viewModelScope.launch { refreshCacheSize() }
-        }
-        showToast("Descarga sin conexión eliminada")
-    }
-
-    private fun startPlaylistDownloadInternal(target: Playlist, autoSilent: Boolean) {
-        val remoteTracks = target.songs.filter { !it.sourceUrl.isNullOrBlank() }
-        if (remoteTracks.isEmpty()) return
-
-        val missingCount = remoteTracks.count {
-            !PlaybackService.isTrackOfflineDownloaded(context, it.sourceUrl)
-        }
-        if (missingCount == 0) return
-
-        if (!YouTubeHelper.isNetworkAvailable(context)) {
-            if (!autoSilent) {
-                showToast("Sin conexión a internet para descargar $missingCount pistas")
-            }
-            return
-        }
-
-        if (!autoSilent) {
-            showToast("Descargando \"${target.name}\" ($missingCount pistas)...")
-        }
-
-        OfflineDownloadManager.enqueuePlaylist(context, target) { summary ->
-            viewModelScope.launch {
-                if (summary.canceled && summary.alreadyDownloaded == 0 && summary.newlyDownloaded == 0) {
-                    val curIdx = playlists.indexOfFirst { it.id == summary.playlistId }
-                    if (curIdx != -1 && playlists[curIdx].isDownloadedOffline) {
-                        playlists[curIdx] = playlists[curIdx].copy(isDownloadedOffline = false)
-                        settingsDataStore.savePlaylists(playlists.toList())
-                    }
-                }
-                refreshCacheSize()
-                if (!autoSilent) {
-                    val msg = when {
-                        summary.canceled -> "Descarga cancelada (${summary.newlyDownloaded} guardadas)"
-                        summary.offlineAborted -> "Sin conexión: ${summary.newlyDownloaded} guardadas"
-                        summary.failed > 0 -> "\"${summary.playlistName}\": ${summary.alreadyDownloaded + summary.newlyDownloaded} listas (${summary.failed} con error)"
-                        else -> "\"${summary.playlistName}\" disponible sin conexión"
-                    }
-                    showToast(msg)
-                }
-            }
-        }
-    }
-
-    private fun normalizePlaylistUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
-        if (NetworkClient.isSoundCloudUrl(trimmed)) {
-            return trimmed.substringBefore('#').trimEnd('/')
-        }
-        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return trimmed
-        val listId = parsed.getQueryParameter("list")?.takeIf { it.isNotBlank() }
-        return if (listId != null && !trimmed.contains("/playlist", ignoreCase = true)) {
-            "https://music.youtube.com/playlist?list=$listId"
-        } else {
-            trimmed
-        }
-    }
-
-    fun importYouTubePlaylist(url: String, onComplete: ((Boolean, String) -> Unit)? = null) {
-        val cleanUrl = normalizePlaylistUrl(url)
-        if (cleanUrl.isBlank()) {
-            onComplete?.invoke(false, "El enlace está vacío")
-            return
-        }
-        val isSoundCloud = NetworkClient.isSoundCloudUrl(cleanUrl)
-        viewModelScope.launch {
-            SpatialToastManager.show(
-                if (isSoundCloud) "Extrayendo desde SoundCloud..." else "Extrayendo playlist de YouTube..."
-            )
-            try {
-                val res = if (isSoundCloud) {
-                    SoundCloudClient.extractPlaylistOrLikes(cleanUrl)
-                } else {
-                    YouTubeHelper.extractPlaylist(cleanUrl)
-                }
-                res.onSuccess { remotePlaylist ->
-                    val playlistSongs = remotePlaylist.tracks
-                        .distinctBy {
-                            if (isSoundCloud) {
-                                NetworkClient.buildCacheKey(it.url) ?: it.url
-                            } else {
-                                YouTubeHelper.extractVideoId(it.url) ?: it.url
-                            }
-                        }
-                        .map { it.toSong() }
-                    val newPlaylist = Playlist(
-                        name = remotePlaylist.title.takeIf { it.isNotBlank() }
-                            ?: if (isSoundCloud) "SoundCloud Playlist" else "YouTube Playlist",
-                        songs = playlistSongs,
-                        sourceUrl = cleanUrl,
-                        lastSyncedAt = System.currentTimeMillis()
-                    )
-                    playlists.add(0, newPlaylist)
-                    settingsDataStore.savePlaylists(playlists.toList())
-                    onComplete?.invoke(true, "Playlist \"${newPlaylist.name}\" importada con ${playlistSongs.size} canciones")
-                }.onFailure { err ->
-                    onComplete?.invoke(false, YouTubeHelper.getFriendlyErrorMessage(err, context))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                onComplete?.invoke(false, YouTubeHelper.getFriendlyErrorMessage(t, context))
-            }
-        }
-    }
+    fun importYouTubePlaylist(url: String, onComplete: ((Boolean, String) -> Unit)? = null) =
+        library.importYouTubePlaylist(url, onComplete)
 
     fun syncYouTubePlaylist(
         playlistId: String,
         overrideSourceUrl: String? = null,
         silent: Boolean = false,
         onComplete: ((Boolean, String) -> Unit)? = null
-    ) {
-        val existing = playlists.firstOrNull { it.id == playlistId } ?: run {
-            onComplete?.invoke(false, "Playlist no encontrada")
-            return
-        }
-        val rawTarget = overrideSourceUrl ?: existing.sourceUrl
-        if (rawTarget.isNullOrBlank()) {
-            onComplete?.invoke(false, "Esta playlist no tiene un enlace vinculado")
-            return
-        }
-        val targetUrl = normalizePlaylistUrl(rawTarget)
-        val isSoundCloud = NetworkClient.isSoundCloudUrl(targetUrl)
-        if (!isSoundCloud && !targetUrl.contains("list=")) {
-            onComplete?.invoke(false, "Pega una playlist de YouTube o un perfil/set de SoundCloud")
-            return
-        }
-        if (syncingPlaylistIds.contains(playlistId)) return
-
-        syncingPlaylistIds = syncingPlaylistIds + playlistId
-        viewModelScope.launch {
-            try {
-                val res = if (isSoundCloud) {
-                    SoundCloudClient.extractPlaylistOrLikes(targetUrl)
-                } else {
-                    YouTubeHelper.extractPlaylist(targetUrl)
-                }
-                res.onSuccess { remotePlaylist ->
-                    val curIdx = playlists.indexOfFirst { it.id == playlistId }
-                    if (curIdx == -1) return@onSuccess
-
-                    val current = playlists[curIdx]
-                    val existingVideoIds = current.songs
-                        .mapNotNull { YouTubeHelper.extractVideoId(it.sourceUrl) }
-                        .toHashSet()
-                    val existingCacheKeys = current.songs
-                        .mapNotNull { NetworkClient.buildCacheKey(it.sourceUrl) }
-                        .toHashSet()
-                    val existingUrls = current.songs.mapNotNull { it.sourceUrl }.toHashSet()
-                    val existingIds = current.songs.map { it.id }.toHashSet()
-                    val dismissed = current.dismissedVideoIds
-                    val dismissedCanonical = dismissed
-                        .filter { NetworkClient.isSoundCloudUrl(it) }
-                        .map { NetworkClient.canonicalizeSoundCloudUrl(it) }
-                        .toHashSet()
-
-                    val seenNewKeys = HashSet<String>()
-                    var firstExistingIdx = -1
-                    var firstNewIdx = -1
-                    val rawNewSongs = mutableListOf<Song>()
-                    remotePlaylist.tracks.forEachIndexed { trackIdx, track ->
-                        val vid = if (isSoundCloud) null else YouTubeHelper.extractVideoId(track.url)
-                        val cKey = NetworkClient.buildCacheKey(track.url)
-                        val dedupKey = if (isSoundCloud) (cKey ?: track.url) else (vid ?: track.url)
-                        val songId = YouTubeHelper.buildStableSongId(track.url)
-                        val legacyHashId = track.url.hashCode().toLong()
-                        val alreadyExists = (vid != null && vid in existingVideoIds) ||
-                            (cKey != null && cKey in existingCacheKeys) ||
-                            track.url in existingUrls ||
-                            songId in existingIds ||
-                            legacyHashId in existingIds
-                        val isDismissed = (vid != null && vid in dismissed) ||
-                            track.url in dismissed ||
-                            (isSoundCloud && NetworkClient.canonicalizeSoundCloudUrl(track.url) in dismissedCanonical)
-                        if (alreadyExists) {
-                            if (firstExistingIdx == -1) firstExistingIdx = trackIdx
-                        } else if (!isDismissed && seenNewKeys.add(dedupKey)) {
-                            if (firstNewIdx == -1) firstNewIdx = trackIdx
-                            rawNewSongs.add(track.toSong())
-                        }
-                    }
-
-                    // Si las canciones nuevas se agregan al final (YouTube / sets), invertir para dejar la más reciente en #1
-                    val orderedNewSongs = if (rawNewSongs.size > 1 && firstExistingIdx != -1 && firstNewIdx > firstExistingIdx) {
-                        rawNewSongs.asReversed()
-                    } else {
-                        rawNewSongs
-                    }
-
-                    val syncNow = System.currentTimeMillis()
-                    val updatedSongs = if (orderedNewSongs.isNotEmpty()) {
-                        orderedNewSongs + current.songs
-                    } else {
-                        current.songs
-                    }
-                    val updatedTimestamps = if (orderedNewSongs.isNotEmpty()) {
-                        current.songAddedAtMs.toMutableMap().apply {
-                            orderedNewSongs.forEachIndexed { offset, song ->
-                                put(song.playlistOrderKey(), syncNow + (orderedNewSongs.size - offset))
-                            }
-                        }
-                    } else {
-                        current.songAddedAtMs
-                    }
-                    val updatedCustomKeys = if (orderedNewSongs.isNotEmpty() && current.customOrderKeys.isNotEmpty()) {
-                        val addedKeys = orderedNewSongs.map { it.playlistOrderKey() }
-                        addedKeys + current.customOrderKeys.filterNot { it in addedKeys }
-                    } else {
-                        current.customOrderKeys
-                    }
-                    val updatedPlaylist = current.copy(
-                        songs = updatedSongs,
-                        sourceUrl = targetUrl,
-                        lastSyncedAt = syncNow,
-                        customOrderKeys = updatedCustomKeys,
-                        songAddedAtMs = updatedTimestamps
-                    )
-                    playlists[curIdx] = updatedPlaylist
-                    playlistPendingNewCounts.remove(playlistId)
-                    persistPlaylistsSnapshot()
-                    if (updatedPlaylist.isDownloadedOffline &&
-                        orderedNewSongs.any { !it.sourceUrl.isNullOrBlank() }
-                    ) {
-                        startPlaylistDownloadInternal(updatedPlaylist, autoSilent = true)
-                    }
-
-                    val msg = if (orderedNewSongs.isEmpty()) {
-                        "\"${current.name}\" ya está al día"
-                    } else {
-                        "🔄 +${orderedNewSongs.size} nuevas canciones en \"${current.name}\""
-                    }
-                    if (onComplete != null) {
-                        onComplete.invoke(true, msg)
-                    } else if (!silent || orderedNewSongs.isNotEmpty()) {
-                        showToast(msg)
-                    }
-                }.onFailure { err ->
-                    val errMsg = YouTubeHelper.getFriendlyErrorMessage(err, context)
-                    if (onComplete != null) {
-                        onComplete.invoke(false, errMsg)
-                    } else if (!silent) {
-                        showToast(errMsg)
-                    } else {
-                        Log.w("Musiczui", "Sync silencioso de playlist falló: ${err.message}")
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                val errMsg = YouTubeHelper.getFriendlyErrorMessage(t, context)
-                if (onComplete != null) {
-                    onComplete.invoke(false, errMsg)
-                } else if (!silent) {
-                    showToast(errMsg)
-                } else {
-                    Log.w("Musiczui", "Sync silencioso de playlist falló: ${t.message}")
-                }
-            } finally {
-                syncingPlaylistIds = syncingPlaylistIds - playlistId
-            }
-        }
-    }
+    ) = library.syncYouTubePlaylist(playlistId, overrideSourceUrl, silent, onComplete)
 }

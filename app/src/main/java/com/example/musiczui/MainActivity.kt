@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -284,7 +285,10 @@ fun MusicPlayerContainer(
     }
 
     val density = LocalDensity.current
-    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val isKeyboardOpen by remember(density, imeInsets) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
     val bottomReservedPadding = when {
         isKeyboardOpen -> 16.dp
         currentSong != null -> 164.dp
@@ -303,17 +307,24 @@ fun MusicPlayerContainer(
     }
 
     val waveformZoomLevel = viewModel.waveformZoomLevel
+    val waveformConfig = remember(waveformZoomLevel, viewModel) {
+        SpatialWaveformConfig(
+            zoomLevel = waveformZoomLevel,
+            onSelectZoomLevel = viewModel::updateWaveformZoomLevel
+        )
+    }
+    val artworkEffect = viewModel.artworkEffect
+    val artworkEffectConfig = remember(artworkEffect, viewModel) {
+        SpatialArtworkEffectConfig(
+            effect = artworkEffect,
+            onSelectEffect = viewModel::updateArtworkEffect
+        )
+    }
 
     CompositionLocalProvider(
         LocalSpatialStyle provides resolvedStyle,
-        LocalSpatialWaveformConfig provides SpatialWaveformConfig(
-            zoomLevel = waveformZoomLevel,
-            onSelectZoomLevel = viewModel::updateWaveformZoomLevel
-        ),
-        LocalSpatialArtworkEffectConfig provides SpatialArtworkEffectConfig(
-            effect = viewModel.artworkEffect,
-            onSelectEffect = viewModel::updateArtworkEffect
-        )
+        LocalSpatialWaveformConfig provides waveformConfig,
+        LocalSpatialArtworkEffectConfig provides artworkEffectConfig
     ) {
         SpatialAmbientBackdrop(
             dominantColor = resolvedStyle.topGlow,
@@ -396,14 +407,17 @@ fun MusicPlayerContainer(
 
             val isPlayerOverlayVisible = showPlayerSheet && currentSong != null
             var lastDisplayedPlayerSong by remember { mutableStateOf(currentSong) }
+            var lastDisplayedPrimaryGlow by remember { mutableStateOf(primaryGlow) }
             if (currentSong != null) {
                 lastDisplayedPlayerSong = currentSong
+                lastDisplayedPrimaryGlow = primaryGlow
             }
 
             LivePlayerSheetOverlay(
                 viewModel = viewModel,
                 isVisible = isPlayerOverlayVisible,
                 lastDisplayedPlayerSong = lastDisplayedPlayerSong,
+                extractedPrimaryColor = lastDisplayedPrimaryGlow,
                 onOpenSleepTimer = { showSleepTimerSheet = true },
                 onOpenEqualizer = {
                     viewModel.syncEqualizerFromHardware()
@@ -620,9 +634,6 @@ private fun MainTabsHost(
         }
     }
 
-    val currentPlayingId = viewModel.currentSong?.id
-    val selectedThemeMode = viewModel.selectedThemeMode
-
     Box(modifier = modifier.fillMaxSize()) {
         for (tabIndex in activeTabs) {
             val isSelected = normalizedTab == tabIndex
@@ -630,333 +641,405 @@ private fun MainTabsHost(
                 CachedTabSlot(isSelected = isSelected) {
                     when (tabIndex) {
                         1 -> if (YouTubeHelper.isYouTubeSupported) {
-                            YouTubeSearchTab(
-                            ytQuery = viewModel.ytQuery,
-                            onYtQueryChange = viewModel::updateYtQuery,
-                            isSearching = viewModel.ytIsSearching,
-                            isExtractingStream = viewModel.ytIsExtractingStream,
-                            searchError = viewModel.ytSearchError,
-                            onDismissSearchError = viewModel::dismissYtSearchError,
-                            searchResults = viewModel.ytSearchResults,
-                            foundArtist = viewModel.ytFoundArtist,
-                            viewingArtist = viewModel.ytViewingArtist,
-                            artistTracks = viewModel.ytArtistTracks,
-                            artistAlbums = viewModel.ytArtistAlbums,
-                            artistSingles = viewModel.ytArtistSingles,
-                            artistNewRelease = viewModel.ytArtistNewRelease,
-                            isLoadingArtistDetails = viewModel.ytIsLoadingArtistDetails,
-                            viewingAllArtistSongs = viewModel.ytViewingAllArtistSongs,
-                            allArtistSongs = viewModel.ytAllArtistSongs,
-                            isLoadingAllArtistSongs = viewModel.ytIsLoadingAllArtistSongs,
-                            viewingAllArtistAlbums = viewModel.ytViewingAllArtistAlbums,
-                            allArtistAlbums = viewModel.ytAllArtistAlbums,
-                            isLoadingAllArtistAlbums = viewModel.ytIsLoadingAllArtistAlbums,
-                            viewingAlbum = viewModel.ytViewingAlbum,
-                            albumTracks = viewModel.ytAlbumTracks,
-                            isLoadingAlbumTracks = viewModel.ytIsLoadingAlbumTracks,
-                            onPerformSearchOrExtract = {
-                                viewModel.submitYouTubeSearchOrUrl { song, pending ->
-                                    viewModel.playYouTubeWithQueue(song, pending)
-                                    viewModel.updatePlayerSheetOpen(true)
-                                }
-                            },
-                            canGoBackSearch = viewModel.canGoBackInYouTubeSearch,
-                            onGoBackSearch = viewModel::goBackInYouTubeSearch,
-                            onExtractItem = viewModel::launchYouTubeItemExtraction,
-                            onOpenArtist = viewModel::openYouTubeArtist,
-                            onCloseArtist = viewModel::closeYouTubeArtist,
-                            onOpenAllArtistSongs = viewModel::openAllArtistSongs,
-                            onCloseAllArtistSongs = viewModel::closeAllArtistSongs,
-                            onOpenAllArtistAlbums = viewModel::openAllArtistAlbums,
-                            onCloseAllArtistAlbums = viewModel::closeAllArtistAlbums,
-                            onOpenAlbum = viewModel::openYouTubeAlbum,
-                            onCloseAlbum = viewModel::closeYouTubeAlbum,
-                            selectedThemeMode = selectedThemeMode,
-                            onSelectThemeMode = viewModel::updateSpatialThemeMode,
-                            onPlayYouTubeWithQueue = { song, pending ->
-                                val origin = when {
-                                    viewModel.ytViewingAlbum != null -> PlaybackOrigin(
-                                        PlaybackOriginKind.YOUTUBE_ALBUM,
-                                        viewModel.ytViewingAlbum!!.title,
-                                        album = viewModel.ytViewingAlbum
-                                    )
-                                    viewModel.ytViewingArtist != null -> PlaybackOrigin(
-                                        PlaybackOriginKind.YOUTUBE_ARTIST,
-                                        viewModel.ytViewingArtist!!.name,
-                                        artist = viewModel.ytViewingArtist
-                                    )
-                                    viewModel.ytSearchResults.isNotEmpty() || viewModel.ytQuery.isNotBlank() ->
-                                        PlaybackOrigin(PlaybackOriginKind.YOUTUBE_SEARCH, "YouTube")
-                                    else -> PlaybackOrigin(PlaybackOriginKind.YOUTUBE_HOME, "YouTube Music")
-                                }
-                                viewModel.updatePlaybackOrigin(origin)
-                                viewModel.playYouTubeWithQueue(song, pending)
-                                viewModel.updatePlayerSheetOpen(true)
-                            },
-                            onPlayAlbumTrackWithQueue = { song, nextTracks, previousTracks ->
-                                val origin = when {
-                                    viewModel.ytViewingAlbum != null -> PlaybackOrigin(
-                                        PlaybackOriginKind.YOUTUBE_ALBUM,
-                                        viewModel.ytViewingAlbum!!.title,
-                                        album = viewModel.ytViewingAlbum
-                                    )
-                                    else -> PlaybackOrigin(PlaybackOriginKind.YOUTUBE_SEARCH, "YouTube")
-                                }
-                                viewModel.updatePlaybackOrigin(origin)
-                                viewModel.playYouTubeWithQueue(
-                                    firstSong = song,
-                                    pendingTracks = nextTracks,
-                                    previousTracks = previousTracks,
-                                    shuffleAlbum = viewModel.isShuffleEnabled
-                                )
-                                viewModel.updatePlayerSheetOpen(true)
-                            },
-                            isLoadingMoreSearch = viewModel.ytIsLoadingMoreSearch,
-                            searchReachedEnd = viewModel.ytSearchReachedEnd,
-                            onLoadMoreSearchResults = viewModel::loadMoreYouTubeSearchResults,
-                            currentPlayingSongUrl = viewModel.currentSong?.sourceUrl,
-                            activePlaybackOrigin = viewModel.playbackOrigin,
-                            onPlayNext = { viewModel.playNextInQueue(it) },
-                            onAddToQueue = { viewModel.addToEndOfQueue(it) },
-                            recentSongs = viewModel.recentYouTubeSongs,
-                            homeFeed = viewModel.ytHomeFeed,
-                            isLoadingHomeFeed = viewModel.ytIsLoadingHomeFeed,
-                            homeFeedError = viewModel.ytHomeFeedError,
-                            onLoadHomeFeed = viewModel::loadYouTubeHomeFeedIfNeeded,
-                            cacheMaxMb = viewModel.cacheMaxMb,
-                            cacheUsedMb = viewModel.cacheUsedMb,
-                            offlineUsedMb = viewModel.offlineUsedMb,
-                            onSetCacheMaxMb = { viewModel.updateCacheMaxMb(it) },
-                            onClearCache = { viewModel.clearYouTubeCache() },
-                            onClearOfflineDownloads = { viewModel.clearAllOfflineDownloads() },
-                            onClearRecentSongs = { viewModel.clearRecentYouTubeSongs() },
-                            onOpenGlobalHistory = onOpenGlobalHistory,
-                            favoriteSongs = viewModel.favoriteSongs,
-                            playlists = viewModel.playlists,
-                            onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
-                            onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
-                            savedAlbumUrls = viewModel.savedAlbums.map { it.url }.toSet(),
-                            onToggleSaveAlbum = { album -> viewModel.toggleSaveAlbum(album, MusicSource.YOUTUBE) },
-                            onAddSongsToPlaylist = viewModel::addSongsToPlaylist,
-                            onCreatePlaylistAndAddSongs = viewModel::createPlaylistAndAddSongs,
-                            isTabVisible = isSelected,
-                            bottomContentPadding = bottomReservedPadding
-                        )
+                            YouTubeTabSlot(
+                                viewModel = viewModel,
+                                isSelected = isSelected,
+                                bottomReservedPadding = bottomReservedPadding,
+                                onOpenGlobalHistory = onOpenGlobalHistory
+                            )
                         }
 
                         2 -> if (YouTubeHelper.isYouTubeSupported) {
-                            SoundCloudSearchTab(
-                                scQuery = viewModel.scQuery,
-                                onScQueryChange = viewModel::updateScQuery,
-                                isSearching = viewModel.scIsSearching,
-                                isExtractingStream = viewModel.scIsExtractingStream,
-                                searchError = viewModel.scSearchError,
-                                onDismissSearchError = viewModel::dismissScSearchError,
-                                searchResults = viewModel.scSearchResults,
-                                foundArtist = viewModel.scFoundArtist,
-                                viewingArtist = viewModel.scViewingArtist,
-                                artistTracks = viewModel.scArtistTracks,
-                                artistAlbums = viewModel.scArtistAlbums,
-                                artistPlaylists = viewModel.scArtistPlaylists,
-                                artistRepostTracks = viewModel.scArtistRepostTracks,
-                                artistRepostPlaylists = viewModel.scArtistRepostPlaylists,
-                                artistRelatedArtists = viewModel.scArtistRelatedArtists,
-                                artistNewRelease = viewModel.scArtistNewRelease,
-                                hasMoreReposts = viewModel.scArtistRepostsNextHref != null,
-                                isLoadingMoreReposts = viewModel.scIsLoadingMoreReposts,
-                                onLoadMoreReposts = viewModel::loadMoreScArtistReposts,
-                                onSearchOnYouTube = viewModel::searchTrackOnYouTubeFromSoundCloud,
-                                isLoadingArtistDetails = viewModel.scIsLoadingArtistDetails,
-                                viewingAllArtistSongs = viewModel.scViewingAllArtistSongs,
-                                allArtistSongs = viewModel.scAllArtistSongs,
-                                isLoadingAllArtistSongs = viewModel.scIsLoadingAllArtistSongs,
-                                viewingAllArtistAlbums = viewModel.scViewingAllArtistAlbums,
-                                allArtistAlbums = viewModel.scAllArtistAlbums,
-                                isLoadingAllArtistAlbums = viewModel.scIsLoadingAllArtistAlbums,
-                                viewingAlbum = viewModel.scViewingAlbum,
-                                albumTracks = viewModel.scAlbumTracks,
-                                isLoadingAlbumTracks = viewModel.scIsLoadingAlbumTracks,
-                                onPerformSearchOrExtract = {
-                                    viewModel.submitSoundCloudSearchOrUrl { song, pending ->
-                                        viewModel.playYouTubeWithQueue(song, pending)
-                                        viewModel.updatePlayerSheetOpen(true)
-                                    }
-                                },
-                                canGoBackSearch = viewModel.canGoBackInSoundCloudSearch,
-                                onGoBackSearch = viewModel::goBackInSoundCloudSearch,
-                                onExtractItem = viewModel::launchSoundCloudItemExtraction,
-                                onOpenArtist = viewModel::openSoundCloudArtist,
-                                onCloseArtist = viewModel::closeSoundCloudArtist,
-                                onOpenAllArtistSongs = viewModel::openAllScArtistSongs,
-                                onCloseAllArtistSongs = viewModel::closeAllScArtistSongs,
-                                onOpenAllArtistAlbums = viewModel::openAllScArtistAlbums,
-                                onCloseAllArtistAlbums = viewModel::closeAllScArtistAlbums,
-                                onOpenAlbum = viewModel::openSoundCloudAlbum,
-                                onCloseAlbum = viewModel::closeSoundCloudAlbum,
-                                selectedThemeMode = selectedThemeMode,
-                                onSelectThemeMode = viewModel::updateSpatialThemeMode,
-                                onPlayWithQueue = { song, pending ->
-                                    val origin = when {
-                                        viewModel.scViewingAlbum != null -> PlaybackOrigin(
-                                            PlaybackOriginKind.SOUNDCLOUD_ALBUM,
-                                            viewModel.scViewingAlbum!!.title,
-                                            album = viewModel.scViewingAlbum
-                                        )
-                                        viewModel.scViewingArtist != null -> PlaybackOrigin(
-                                            PlaybackOriginKind.SOUNDCLOUD_ARTIST,
-                                            viewModel.scViewingArtist!!.name,
-                                            artist = viewModel.scViewingArtist
-                                        )
-                                        viewModel.scSearchResults.isNotEmpty() || viewModel.scQuery.isNotBlank() ->
-                                            PlaybackOrigin(PlaybackOriginKind.SOUNDCLOUD_SEARCH, "SoundCloud")
-                                        else -> PlaybackOrigin(PlaybackOriginKind.SOUNDCLOUD_HOME, "SoundCloud")
-                                    }
-                                    viewModel.updatePlaybackOrigin(origin)
-                                    viewModel.playYouTubeWithQueue(song, pending)
-                                    viewModel.updatePlayerSheetOpen(true)
-                                },
-                                onPlayAlbumTrackWithQueue = { song, nextTracks, previousTracks ->
-                                    val origin = when {
-                                        viewModel.scViewingAlbum != null -> PlaybackOrigin(
-                                            PlaybackOriginKind.SOUNDCLOUD_ALBUM,
-                                            viewModel.scViewingAlbum!!.title,
-                                            album = viewModel.scViewingAlbum
-                                        )
-                                        else -> PlaybackOrigin(PlaybackOriginKind.SOUNDCLOUD_SEARCH, "SoundCloud")
-                                    }
-                                    viewModel.updatePlaybackOrigin(origin)
-                                    viewModel.playYouTubeWithQueue(
-                                        firstSong = song,
-                                        pendingTracks = nextTracks,
-                                        previousTracks = previousTracks,
-                                        shuffleAlbum = viewModel.isShuffleEnabled
-                                    )
-                                    viewModel.updatePlayerSheetOpen(true)
-                                },
-                                isLoadingMoreSearch = viewModel.scIsLoadingMoreSearch,
-                                searchReachedEnd = viewModel.scSearchReachedEnd,
-                                onLoadMoreSearchResults = viewModel::loadMoreSoundCloudSearchResults,
-                                currentPlayingSongUrl = viewModel.currentSong?.sourceUrl,
-                                activePlaybackOrigin = viewModel.playbackOrigin,
-                                onPlayNext = { viewModel.playNextInQueue(it) },
-                                onAddToQueue = { viewModel.addToEndOfQueue(it) },
-                                recentSongs = viewModel.recentSoundCloudSongs,
-                                homeFeed = viewModel.scHomeFeed,
-                                isLoadingHomeFeed = viewModel.scIsLoadingHomeFeed,
-                                homeFeedError = viewModel.scHomeFeedError,
-                                onLoadHomeFeed = viewModel::loadSoundCloudHomeFeedIfNeeded,
-                                onClearRecentSongs = viewModel::clearRecentSoundCloudSongs,
-                                onOpenGlobalHistory = onOpenGlobalHistory,
-                                playlists = viewModel.playlists,
-                                onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
-                                onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
-                                savedAlbumUrls = viewModel.savedAlbums.map { it.url }.toSet(),
-                                onToggleSaveAlbum = { album -> viewModel.toggleSaveAlbum(album, MusicSource.SOUNDCLOUD) },
-                                onAddSongsToPlaylist = viewModel::addSongsToPlaylist,
-                                onCreatePlaylistAndAddSongs = viewModel::createPlaylistAndAddSongs,
-                                isTabVisible = isSelected,
-                                bottomContentPadding = bottomReservedPadding
+                            SoundCloudTabSlot(
+                                viewModel = viewModel,
+                                isSelected = isSelected,
+                                bottomReservedPadding = bottomReservedPadding,
+                                onOpenGlobalHistory = onOpenGlobalHistory
                             )
                         }
 
-                        3 -> {
-                            val resolvePlaylistOrigin: (List<Song>) -> PlaybackOrigin = { queue ->
-                                val selId = viewModel.selectedPlaylistId
-                                val matched = when {
-                                    selId == FAVORITES_PLAYLIST_ID -> null
-                                    selId != null -> viewModel.playlists.firstOrNull { it.id == selId }
-                                    else -> viewModel.playlists.firstOrNull { it.songs == queue }
-                                }
-                                when {
-                                    selId == FAVORITES_PLAYLIST_ID || (selId == null && matched == null && queue == viewModel.favoriteSongs) ->
-                                        PlaybackOrigin(PlaybackOriginKind.FAVORITES, "Favoritos", playlistId = FAVORITES_PLAYLIST_ID)
-                                    matched != null ->
-                                        PlaybackOrigin(PlaybackOriginKind.PLAYLIST, matched.name, playlistId = matched.id)
-                                    else ->
-                                        PlaybackOrigin(PlaybackOriginKind.PLAYLIST, "Playlists")
-                                }
-                            }
-                            PlaylistTabScreen(
-                                playlists = viewModel.playlists,
-                                savedAlbums = viewModel.savedAlbums,
-                                favoriteSongs = viewModel.favoriteSongs,
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onRemoveFavoriteWithUndo = viewModel::removeFavoriteWithUndo,
-                                currentPlayingSongId = currentPlayingId,
-                                activePlaybackOrigin = viewModel.playbackOrigin,
-                                onSongSelected = { song, activeQueue ->
-                                    viewModel.updatePlaybackOrigin(resolvePlaylistOrigin(activeQueue))
-                                    openLocalSong(song, activeQueue)
-                                },
-                                onShufflePlayAll = { activeQueue ->
-                                    viewModel.updatePlaybackOrigin(resolvePlaylistOrigin(activeQueue))
-                                    shufflePlayList(activeQueue)
-                                },
-                                onPlayNext = { viewModel.playNextInQueue(it) },
-                                onAddToQueue = { viewModel.addToEndOfQueue(it) },
-                                onCreatePlaylist = { viewModel.createPlaylist(it) },
-                                onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
-                                onDeletePlaylist = { viewModel.deletePlaylist(it) },
-                                onTogglePinPlaylist = viewModel::togglePinPlaylist,
-                                onSortPlaylist = viewModel::sortPlaylist,
-                                onRestorePlaylistOrder = viewModel::restorePlaylistOrder,
-                                onSetPlaylistCustomArtwork = viewModel::setPlaylistCustomArtwork,
-                                onClearPlaylistCustomArtwork = viewModel::clearPlaylistCustomArtwork,
-                                onOpenSavedAlbum = viewModel::openSavedAlbum,
-                                onTogglePinSavedAlbum = viewModel::togglePinSavedAlbum,
-                                onRemoveSavedAlbum = viewModel::removeSavedAlbum,
-                                onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
-                                onMovePlaylistSong = viewModel::movePlaylistSong,
-                                onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },
-                                syncingPlaylistIds = viewModel.syncingPlaylistIds,
-                                pendingNewCounts = viewModel.playlistPendingNewCounts,
-                                onCheckLinkedPlaylistUpdates = { id -> viewModel.checkLinkedPlaylistForNewTracks(id) },
-                                onSyncYouTubePlaylist = { id, url, silent, cb ->
-                                    viewModel.syncYouTubePlaylist(id, url, silent, cb)
-                                },
-                                downloadState = viewModel.downloadState,
-                                onDownloadPlaylist = { viewModel.downloadPlaylistOffline(it) },
-                                onCancelDownload = { viewModel.cancelPlaylistDownload(it) },
-                                onRemoveOfflineDownload = { viewModel.removePlaylistOfflineDownload(it) },
-                                selectedPlaylistId = viewModel.selectedPlaylistId,
-                                onSelectPlaylistId = viewModel::updateSelectedPlaylistId,
-                                selectedThemeMode = selectedThemeMode,
-                                onSelectThemeMode = viewModel::updateSpatialThemeMode,
-                                onOpenGlobalHistory = onOpenGlobalHistory,
-                                isTabVisible = isSelected,
-                                bottomContentPadding = bottomReservedPadding
-                            )
-                        }
-
-                        else -> SongListScreen(
-                            songs = allSongs,
-                            favoriteSongs = viewModel.favoriteSongs,
-                            isFavoritesMode = false,
-                            currentPlayingSongId = currentPlayingId,
-                            playlists = viewModel.playlists,
-                            selectedThemeMode = selectedThemeMode,
-                            onSelectThemeMode = viewModel::updateSpatialThemeMode,
+                        3 -> PlaylistsTabSlot(
+                            viewModel = viewModel,
+                            isSelected = isSelected,
+                            bottomReservedPadding = bottomReservedPadding,
                             onOpenGlobalHistory = onOpenGlobalHistory,
-                            onNavigateToLocal = { viewModel.updateSelectedTab(0) },
-                            bottomContentPadding = bottomReservedPadding,
-                            onSongSelected = { song, activeQueue ->
-                                viewModel.updatePlaybackOrigin(PlaybackOrigin(PlaybackOriginKind.LOCAL, "Música local"))
-                                openLocalSong(song, activeQueue)
-                            },
-                            onShufflePlayAll = { activeQueue ->
-                                viewModel.updatePlaybackOrigin(PlaybackOrigin(PlaybackOriginKind.LOCAL, "Música local"))
-                                shufflePlayList(activeQueue)
-                            },
-                            onPlayNext = { viewModel.playNextInQueue(it) },
-                            onAddToQueue = { viewModel.addToEndOfQueue(it) },
-                            onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
-                            onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) }
+                            openLocalSong = openLocalSong,
+                            shufflePlayList = shufflePlayList
+                        )
+
+                        else -> LocalMusicTabSlot(
+                            allSongs = allSongs,
+                            viewModel = viewModel,
+                            bottomReservedPadding = bottomReservedPadding,
+                            onOpenGlobalHistory = onOpenGlobalHistory,
+                            openLocalSong = openLocalSong,
+                            shufflePlayList = shufflePlayList
                         )
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun LocalMusicTabSlot(
+    allSongs: List<Song>,
+    viewModel: PlayerViewModel,
+    bottomReservedPadding: androidx.compose.ui.unit.Dp,
+    onOpenGlobalHistory: () -> Unit,
+    openLocalSong: (Song, List<Song>) -> Unit,
+    shufflePlayList: (List<Song>) -> Unit
+) {
+    SongListScreen(
+        songs = allSongs,
+        favoriteSongs = viewModel.favoriteSongs,
+        isFavoritesMode = false,
+        currentPlayingSongId = viewModel.currentSong?.id,
+        playlists = viewModel.playlists,
+        selectedThemeMode = viewModel.selectedThemeMode,
+        onSelectThemeMode = viewModel::updateSpatialThemeMode,
+        onOpenGlobalHistory = onOpenGlobalHistory,
+        onNavigateToLocal = { viewModel.updateSelectedTab(0) },
+        bottomContentPadding = bottomReservedPadding,
+        onSongSelected = { song, activeQueue ->
+            viewModel.updatePlaybackOrigin(PlaybackOrigin(PlaybackOriginKind.LOCAL, "Música local"))
+            openLocalSong(song, activeQueue)
+        },
+        onShufflePlayAll = { activeQueue ->
+            viewModel.updatePlaybackOrigin(PlaybackOrigin(PlaybackOriginKind.LOCAL, "Música local"))
+            shufflePlayList(activeQueue)
+        },
+        onPlayNext = { viewModel.playNextInQueue(it) },
+        onAddToQueue = { viewModel.addToEndOfQueue(it) },
+        onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
+        onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) }
+    )
+}
+
+@Composable
+private fun YouTubeTabSlot(
+    viewModel: PlayerViewModel,
+    isSelected: Boolean,
+    bottomReservedPadding: androidx.compose.ui.unit.Dp,
+    onOpenGlobalHistory: () -> Unit
+) {
+    val savedAlbumUrls by remember(viewModel) {
+        derivedStateOf { viewModel.savedAlbums.mapTo(HashSet()) { it.url } }
+    }
+    YouTubeSearchTab(
+        ytQuery = viewModel.ytQuery,
+        onYtQueryChange = viewModel::updateYtQuery,
+        isSearching = viewModel.ytIsSearching,
+        isExtractingStream = viewModel.ytIsExtractingStream,
+        searchError = viewModel.ytSearchError,
+        onDismissSearchError = viewModel::dismissYtSearchError,
+        searchResults = viewModel.ytSearchResults,
+        foundArtist = viewModel.ytFoundArtist,
+        viewingArtist = viewModel.ytViewingArtist,
+        artistTracks = viewModel.ytArtistTracks,
+        artistAlbums = viewModel.ytArtistAlbums,
+        artistSingles = viewModel.ytArtistSingles,
+        artistNewRelease = viewModel.ytArtistNewRelease,
+        isLoadingArtistDetails = viewModel.ytIsLoadingArtistDetails,
+        viewingAllArtistSongs = viewModel.ytViewingAllArtistSongs,
+        allArtistSongs = viewModel.ytAllArtistSongs,
+        isLoadingAllArtistSongs = viewModel.ytIsLoadingAllArtistSongs,
+        viewingAllArtistAlbums = viewModel.ytViewingAllArtistAlbums,
+        allArtistAlbums = viewModel.ytAllArtistAlbums,
+        isLoadingAllArtistAlbums = viewModel.ytIsLoadingAllArtistAlbums,
+        viewingAlbum = viewModel.ytViewingAlbum,
+        albumTracks = viewModel.ytAlbumTracks,
+        isLoadingAlbumTracks = viewModel.ytIsLoadingAlbumTracks,
+        onPerformSearchOrExtract = {
+            viewModel.submitYouTubeSearchOrUrl { song, pending ->
+                viewModel.playYouTubeWithQueue(song, pending)
+                viewModel.updatePlayerSheetOpen(true)
+            }
+        },
+        canGoBackSearch = viewModel.canGoBackInYouTubeSearch,
+        onGoBackSearch = viewModel::goBackInYouTubeSearch,
+        onExtractItem = viewModel::launchYouTubeItemExtraction,
+        onOpenArtist = viewModel::openYouTubeArtist,
+        onCloseArtist = viewModel::closeYouTubeArtist,
+        onOpenAllArtistSongs = viewModel::openAllArtistSongs,
+        onCloseAllArtistSongs = viewModel::closeAllArtistSongs,
+        onOpenAllArtistAlbums = viewModel::openAllArtistAlbums,
+        onCloseAllArtistAlbums = viewModel::closeAllArtistAlbums,
+        onOpenAlbum = viewModel::openYouTubeAlbum,
+        onCloseAlbum = viewModel::closeYouTubeAlbum,
+        selectedThemeMode = viewModel.selectedThemeMode,
+        onSelectThemeMode = viewModel::updateSpatialThemeMode,
+        onPlayYouTubeWithQueue = { song, pending ->
+            val origin = when {
+                viewModel.ytViewingAlbum != null -> PlaybackOrigin(
+                    PlaybackOriginKind.YOUTUBE_ALBUM,
+                    viewModel.ytViewingAlbum!!.title,
+                    album = viewModel.ytViewingAlbum
+                )
+                viewModel.ytViewingArtist != null -> PlaybackOrigin(
+                    PlaybackOriginKind.YOUTUBE_ARTIST,
+                    viewModel.ytViewingArtist!!.name,
+                    artist = viewModel.ytViewingArtist
+                )
+                viewModel.ytSearchResults.isNotEmpty() || viewModel.ytQuery.isNotBlank() ->
+                    PlaybackOrigin(PlaybackOriginKind.YOUTUBE_SEARCH, "YouTube")
+                else -> PlaybackOrigin(PlaybackOriginKind.YOUTUBE_HOME, "YouTube Music")
+            }
+            viewModel.updatePlaybackOrigin(origin)
+            viewModel.playYouTubeWithQueue(song, pending)
+            viewModel.updatePlayerSheetOpen(true)
+        },
+        onPlayAlbumTrackWithQueue = { song, nextTracks, previousTracks ->
+            val origin = when {
+                viewModel.ytViewingAlbum != null -> PlaybackOrigin(
+                    PlaybackOriginKind.YOUTUBE_ALBUM,
+                    viewModel.ytViewingAlbum!!.title,
+                    album = viewModel.ytViewingAlbum
+                )
+                else -> PlaybackOrigin(PlaybackOriginKind.YOUTUBE_SEARCH, "YouTube")
+            }
+            viewModel.updatePlaybackOrigin(origin)
+            viewModel.playYouTubeWithQueue(
+                firstSong = song,
+                pendingTracks = nextTracks,
+                previousTracks = previousTracks,
+                shuffleAlbum = viewModel.isShuffleEnabled
+            )
+            viewModel.updatePlayerSheetOpen(true)
+        },
+        isLoadingMoreSearch = viewModel.ytIsLoadingMoreSearch,
+        searchReachedEnd = viewModel.ytSearchReachedEnd,
+        onLoadMoreSearchResults = viewModel::loadMoreYouTubeSearchResults,
+        currentPlayingSongUrl = viewModel.currentSong?.sourceUrl,
+        activePlaybackOrigin = viewModel.playbackOrigin,
+        onPlayNext = { viewModel.playNextInQueue(it) },
+        onAddToQueue = { viewModel.addToEndOfQueue(it) },
+        recentSongs = viewModel.recentYouTubeSongs,
+        homeFeed = viewModel.ytHomeFeed,
+        isLoadingHomeFeed = viewModel.ytIsLoadingHomeFeed,
+        homeFeedError = viewModel.ytHomeFeedError,
+        onLoadHomeFeed = viewModel::loadYouTubeHomeFeedIfNeeded,
+        cacheMaxMb = viewModel.cacheMaxMb,
+        cacheUsedMb = viewModel.cacheUsedMb,
+        offlineUsedMb = viewModel.offlineUsedMb,
+        onSetCacheMaxMb = { viewModel.updateCacheMaxMb(it) },
+        onClearCache = { viewModel.clearYouTubeCache() },
+        onClearOfflineDownloads = { viewModel.clearAllOfflineDownloads() },
+        onClearRecentSongs = { viewModel.clearRecentYouTubeSongs() },
+        onOpenGlobalHistory = onOpenGlobalHistory,
+        favoriteSongs = viewModel.favoriteSongs,
+        playlists = viewModel.playlists,
+        onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
+        onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
+        savedAlbumUrls = savedAlbumUrls,
+        onToggleSaveAlbum = { album -> viewModel.toggleSaveAlbum(album, MusicSource.YOUTUBE) },
+        onAddSongsToPlaylist = viewModel::addSongsToPlaylist,
+        onCreatePlaylistAndAddSongs = viewModel::createPlaylistAndAddSongs,
+        isTabVisible = isSelected,
+        bottomContentPadding = bottomReservedPadding
+    )
+}
+
+@Composable
+private fun SoundCloudTabSlot(
+    viewModel: PlayerViewModel,
+    isSelected: Boolean,
+    bottomReservedPadding: androidx.compose.ui.unit.Dp,
+    onOpenGlobalHistory: () -> Unit
+) {
+    val savedAlbumUrls by remember(viewModel) {
+        derivedStateOf { viewModel.savedAlbums.mapTo(HashSet()) { it.url } }
+    }
+    SoundCloudSearchTab(
+        scQuery = viewModel.scQuery,
+        onScQueryChange = viewModel::updateScQuery,
+        isSearching = viewModel.scIsSearching,
+        isExtractingStream = viewModel.scIsExtractingStream,
+        searchError = viewModel.scSearchError,
+        onDismissSearchError = viewModel::dismissScSearchError,
+        searchResults = viewModel.scSearchResults,
+        foundArtist = viewModel.scFoundArtist,
+        viewingArtist = viewModel.scViewingArtist,
+        artistTracks = viewModel.scArtistTracks,
+        artistAlbums = viewModel.scArtistAlbums,
+        artistPlaylists = viewModel.scArtistPlaylists,
+        artistRepostTracks = viewModel.scArtistRepostTracks,
+        artistRepostPlaylists = viewModel.scArtistRepostPlaylists,
+        artistRelatedArtists = viewModel.scArtistRelatedArtists,
+        artistNewRelease = viewModel.scArtistNewRelease,
+        hasMoreReposts = viewModel.scArtistRepostsNextHref != null,
+        isLoadingMoreReposts = viewModel.scIsLoadingMoreReposts,
+        onLoadMoreReposts = viewModel::loadMoreScArtistReposts,
+        onSearchOnYouTube = viewModel::searchTrackOnYouTubeFromSoundCloud,
+        isLoadingArtistDetails = viewModel.scIsLoadingArtistDetails,
+        viewingAllArtistSongs = viewModel.scViewingAllArtistSongs,
+        allArtistSongs = viewModel.scAllArtistSongs,
+        isLoadingAllArtistSongs = viewModel.scIsLoadingAllArtistSongs,
+        viewingAllArtistAlbums = viewModel.scViewingAllArtistAlbums,
+        allArtistAlbums = viewModel.scAllArtistAlbums,
+        isLoadingAllArtistAlbums = viewModel.scIsLoadingAllArtistAlbums,
+        viewingAlbum = viewModel.scViewingAlbum,
+        albumTracks = viewModel.scAlbumTracks,
+        isLoadingAlbumTracks = viewModel.scIsLoadingAlbumTracks,
+        onPerformSearchOrExtract = {
+            viewModel.submitSoundCloudSearchOrUrl { song, pending ->
+                viewModel.playYouTubeWithQueue(song, pending)
+                viewModel.updatePlayerSheetOpen(true)
+            }
+        },
+        canGoBackSearch = viewModel.canGoBackInSoundCloudSearch,
+        onGoBackSearch = viewModel::goBackInSoundCloudSearch,
+        onExtractItem = viewModel::launchSoundCloudItemExtraction,
+        onOpenArtist = viewModel::openSoundCloudArtist,
+        onCloseArtist = viewModel::closeSoundCloudArtist,
+        onOpenAllArtistSongs = viewModel::openAllScArtistSongs,
+        onCloseAllArtistSongs = viewModel::closeAllScArtistSongs,
+        onOpenAllArtistAlbums = viewModel::openAllScArtistAlbums,
+        onCloseAllArtistAlbums = viewModel::closeAllScArtistAlbums,
+        onOpenAlbum = viewModel::openSoundCloudAlbum,
+        onCloseAlbum = viewModel::closeSoundCloudAlbum,
+        selectedThemeMode = viewModel.selectedThemeMode,
+        onSelectThemeMode = viewModel::updateSpatialThemeMode,
+        onPlayWithQueue = { song, pending ->
+            val origin = when {
+                viewModel.scViewingAlbum != null -> PlaybackOrigin(
+                    PlaybackOriginKind.SOUNDCLOUD_ALBUM,
+                    viewModel.scViewingAlbum!!.title,
+                    album = viewModel.scViewingAlbum
+                )
+                viewModel.scViewingArtist != null -> PlaybackOrigin(
+                    PlaybackOriginKind.SOUNDCLOUD_ARTIST,
+                    viewModel.scViewingArtist!!.name,
+                    artist = viewModel.scViewingArtist
+                )
+                viewModel.scSearchResults.isNotEmpty() || viewModel.scQuery.isNotBlank() ->
+                    PlaybackOrigin(PlaybackOriginKind.SOUNDCLOUD_SEARCH, "SoundCloud")
+                else -> PlaybackOrigin(PlaybackOriginKind.SOUNDCLOUD_HOME, "SoundCloud")
+            }
+            viewModel.updatePlaybackOrigin(origin)
+            viewModel.playYouTubeWithQueue(song, pending)
+            viewModel.updatePlayerSheetOpen(true)
+        },
+        onPlayAlbumTrackWithQueue = { song, nextTracks, previousTracks ->
+            val origin = when {
+                viewModel.scViewingAlbum != null -> PlaybackOrigin(
+                    PlaybackOriginKind.SOUNDCLOUD_ALBUM,
+                    viewModel.scViewingAlbum!!.title,
+                    album = viewModel.scViewingAlbum
+                )
+                else -> PlaybackOrigin(PlaybackOriginKind.SOUNDCLOUD_SEARCH, "SoundCloud")
+            }
+            viewModel.updatePlaybackOrigin(origin)
+            viewModel.playYouTubeWithQueue(
+                firstSong = song,
+                pendingTracks = nextTracks,
+                previousTracks = previousTracks,
+                shuffleAlbum = viewModel.isShuffleEnabled
+            )
+            viewModel.updatePlayerSheetOpen(true)
+        },
+        isLoadingMoreSearch = viewModel.scIsLoadingMoreSearch,
+        searchReachedEnd = viewModel.scSearchReachedEnd,
+        onLoadMoreSearchResults = viewModel::loadMoreSoundCloudSearchResults,
+        currentPlayingSongUrl = viewModel.currentSong?.sourceUrl,
+        activePlaybackOrigin = viewModel.playbackOrigin,
+        onPlayNext = { viewModel.playNextInQueue(it) },
+        onAddToQueue = { viewModel.addToEndOfQueue(it) },
+        recentSongs = viewModel.recentSoundCloudSongs,
+        homeFeed = viewModel.scHomeFeed,
+        isLoadingHomeFeed = viewModel.scIsLoadingHomeFeed,
+        homeFeedError = viewModel.scHomeFeedError,
+        onLoadHomeFeed = viewModel::loadSoundCloudHomeFeedIfNeeded,
+        onClearRecentSongs = viewModel::clearRecentSoundCloudSongs,
+        onOpenGlobalHistory = onOpenGlobalHistory,
+        playlists = viewModel.playlists,
+        onAddSongToPlaylist = { id, song -> viewModel.addSongToPlaylist(id, song) },
+        onCreatePlaylistAndAdd = { name, song -> viewModel.createPlaylistAndAddSong(name, song) },
+        savedAlbumUrls = savedAlbumUrls,
+        onToggleSaveAlbum = { album -> viewModel.toggleSaveAlbum(album, MusicSource.SOUNDCLOUD) },
+        onAddSongsToPlaylist = viewModel::addSongsToPlaylist,
+        onCreatePlaylistAndAddSongs = viewModel::createPlaylistAndAddSongs,
+        isTabVisible = isSelected,
+        bottomContentPadding = bottomReservedPadding
+    )
+}
+
+@Composable
+private fun PlaylistsTabSlot(
+    viewModel: PlayerViewModel,
+    isSelected: Boolean,
+    bottomReservedPadding: androidx.compose.ui.unit.Dp,
+    onOpenGlobalHistory: () -> Unit,
+    openLocalSong: (Song, List<Song>) -> Unit,
+    shufflePlayList: (List<Song>) -> Unit
+) {
+    val resolvePlaylistOrigin: (List<Song>) -> PlaybackOrigin = { queue ->
+        val selId = viewModel.selectedPlaylistId
+        val matched = when {
+            selId == FAVORITES_PLAYLIST_ID -> null
+            selId != null -> viewModel.playlists.firstOrNull { it.id == selId }
+            else -> viewModel.playlists.firstOrNull { it.songs == queue }
+        }
+        when {
+            selId == FAVORITES_PLAYLIST_ID || (selId == null && matched == null && queue == viewModel.favoriteSongs) ->
+                PlaybackOrigin(PlaybackOriginKind.FAVORITES, "Favoritos", playlistId = FAVORITES_PLAYLIST_ID)
+            matched != null ->
+                PlaybackOrigin(PlaybackOriginKind.PLAYLIST, matched.name, playlistId = matched.id)
+            else ->
+                PlaybackOrigin(PlaybackOriginKind.PLAYLIST, "Playlists")
+        }
+    }
+    PlaylistTabScreen(
+        playlists = viewModel.playlists,
+        savedAlbums = viewModel.savedAlbums,
+        favoriteSongs = viewModel.favoriteSongs,
+        onToggleFavorite = viewModel::toggleFavorite,
+        onRemoveFavoriteWithUndo = viewModel::removeFavoriteWithUndo,
+        currentPlayingSongId = viewModel.currentSong?.id,
+        activePlaybackOrigin = viewModel.playbackOrigin,
+        onSongSelected = { song, activeQueue ->
+            viewModel.updatePlaybackOrigin(resolvePlaylistOrigin(activeQueue))
+            openLocalSong(song, activeQueue)
+        },
+        onShufflePlayAll = { activeQueue ->
+            viewModel.updatePlaybackOrigin(resolvePlaylistOrigin(activeQueue))
+            shufflePlayList(activeQueue)
+        },
+        onPlayNext = { viewModel.playNextInQueue(it) },
+        onAddToQueue = { viewModel.addToEndOfQueue(it) },
+        onCreatePlaylist = { viewModel.createPlaylist(it) },
+        onRenamePlaylist = { id, name -> viewModel.renamePlaylist(id, name) },
+        onDeletePlaylist = { viewModel.deletePlaylist(it) },
+        onTogglePinPlaylist = viewModel::togglePinPlaylist,
+        onSortPlaylist = viewModel::sortPlaylist,
+        onRestorePlaylistOrder = viewModel::restorePlaylistOrder,
+        onSetPlaylistCustomArtwork = viewModel::setPlaylistCustomArtwork,
+        onClearPlaylistCustomArtwork = viewModel::clearPlaylistCustomArtwork,
+        onOpenSavedAlbum = viewModel::openSavedAlbum,
+        onTogglePinSavedAlbum = viewModel::togglePinSavedAlbum,
+        onRemoveSavedAlbum = viewModel::removeSavedAlbum,
+        onRemoveSongFromPlaylist = { id, songId -> viewModel.removeSongFromPlaylist(id, songId) },
+        onMovePlaylistSong = viewModel::movePlaylistSong,
+        onImportYouTubePlaylist = { url, cb -> viewModel.importYouTubePlaylist(url, cb) },
+        syncingPlaylistIds = viewModel.syncingPlaylistIds,
+        pendingNewCounts = viewModel.playlistPendingNewCounts,
+        onCheckLinkedPlaylistUpdates = { id -> viewModel.checkLinkedPlaylistForNewTracks(id) },
+        onSyncYouTubePlaylist = { id, url, silent, cb ->
+            viewModel.syncYouTubePlaylist(id, url, silent, cb)
+        },
+        downloadState = viewModel.downloadState,
+        onDownloadPlaylist = { viewModel.downloadPlaylistOffline(it) },
+        onCancelDownload = { viewModel.cancelPlaylistDownload(it) },
+        onRemoveOfflineDownload = { viewModel.removePlaylistOfflineDownload(it) },
+        selectedPlaylistId = viewModel.selectedPlaylistId,
+        onSelectPlaylistId = viewModel::updateSelectedPlaylistId,
+        selectedThemeMode = viewModel.selectedThemeMode,
+        onSelectThemeMode = viewModel::updateSpatialThemeMode,
+        onOpenGlobalHistory = onOpenGlobalHistory,
+        isTabVisible = isSelected,
+        bottomContentPadding = bottomReservedPadding
+    )
 }
 
 @Composable
@@ -997,10 +1080,18 @@ private fun LiveMiniPlayerDockSlot(
     dominantColor: Color
 ) {
     val song = viewModel.currentSong ?: return
-    val miniCanNext = viewModel.currentQueueIndex + 1 in viewModel.queueList.indices ||
-        viewModel.pendingYouTubeQueue.isNotEmpty() ||
-        (viewModel.repeatMode == Player.REPEAT_MODE_ALL && viewModel.queueList.size > 1)
-    val miniCanPrev = viewModel.currentQueueIndex > 0 || viewModel.hasPendingPreviousRemote
+    val miniCanNext by remember(viewModel) {
+        derivedStateOf {
+            viewModel.currentQueueIndex + 1 in viewModel.queueList.indices ||
+                viewModel.pendingYouTubeQueue.isNotEmpty() ||
+                (viewModel.repeatMode == Player.REPEAT_MODE_ALL && viewModel.queueList.size > 1)
+        }
+    }
+    val miniCanPrev by remember(viewModel) {
+        derivedStateOf {
+            viewModel.currentQueueIndex > 0 || viewModel.hasPendingPreviousRemote
+        }
+    }
     MiniPlayerBar(
         song = song,
         isPlaying = viewModel.isPlaying,
@@ -1023,6 +1114,7 @@ private fun LivePlayerSheetOverlay(
     viewModel: PlayerViewModel,
     isVisible: Boolean,
     lastDisplayedPlayerSong: Song?,
+    extractedPrimaryColor: Color,
     onOpenSleepTimer: () -> Unit,
     onOpenEqualizer: () -> Unit
 ) {
@@ -1210,7 +1302,7 @@ private fun LivePlayerSheetOverlay(
                         onSelectThemeMode = viewModel::updateSpatialThemeMode,
                         queueList = viewModel.queueList,
                         currentQueueIndex = viewModel.currentQueueIndex,
-                        paletteCache = viewModel.paletteCache,
+                        extractedPrimaryColor = extractedPrimaryColor,
                         onSpeedChange = { viewModel.updateSpeed(it) },
                         onPitchChange = { viewModel.updatePitch(it) },
                         onReverbChange = { viewModel.updateReverb(it) },
@@ -1272,7 +1364,7 @@ private fun LivePlayerSheetOverlay(
                         onArtistClick = viewModel::openArtistFromPlayer,
                         playbackOrigin = viewModel.playbackOrigin,
                         onOpenPlaybackOrigin = viewModel::openPlaybackOrigin,
-                        realWaveformBars = viewModel.currentWaveformBars
+                        realWaveform = viewModel.currentWaveform
                     )
                 }
             }

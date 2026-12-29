@@ -29,10 +29,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,19 +57,21 @@ import com.example.musiczui.ui.theme.SpatialTextSecondary
 @Composable
 fun LyricsDeck(
     song: Song,
-    currentPosition: Long,
-    totalDuration: Long,
+    positionProvider: () -> Long,
+    durationProvider: () -> Long,
     dominantColor: Color,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val positionProviderState by rememberUpdatedState(positionProvider)
+    val durationProviderState by rememberUpdatedState(durationProvider)
     var lyricsResult by remember { mutableStateOf<LyricsResult?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var retryTrigger by remember(song.id) { mutableIntStateOf(0) }
 
     LaunchedEffect(song.id, song.title, song.artist, retryTrigger) {
         isLoading = true
-        val durationSec = (totalDuration / 1000L).toInt()
+        val durationSec = (durationProviderState() / 1000L).toInt()
         val result = LyricsHelper.getLyrics(
             title = song.title,
             artist = song.artist,
@@ -138,8 +142,11 @@ fun LyricsDeck(
 
                 lyricsResult?.syncedLyrics?.isNotEmpty() == true -> {
                     val synced = lyricsResult!!.syncedLyrics
-                    val activeIndex = remember(currentPosition, synced) {
-                        synced.indexOfLast { it.timeMs <= currentPosition + 250L }
+                    val activeIndex by remember(synced) {
+                        derivedStateOf {
+                            val pos = positionProviderState()
+                            synced.indexOfLast { it.timeMs <= pos + 250L }
+                        }
                     }
 
                     val listState = rememberLazyListState()

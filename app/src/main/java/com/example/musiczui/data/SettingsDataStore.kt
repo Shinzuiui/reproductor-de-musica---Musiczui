@@ -2,6 +2,7 @@ package com.example.musiczui.data
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.musiczui.model.ArtistListeningStat
@@ -29,6 +30,7 @@ import org.json.JSONObject
 
 private val Context.dataStore by preferencesDataStore(name = "user_settings")
 
+@Immutable
 data class DspSettings(
     val speed: Float = 1.0f,
     val pitchSemiTones: Float = 0.0f,
@@ -45,6 +47,7 @@ data class DspSettings(
     val normalizationEnabled: Boolean = true
 )
 
+@Immutable
 data class RouteDspProfile(
     val dsp: DspSettings,
     val preAmpGainDb: Float = 0.0f,
@@ -53,6 +56,7 @@ data class RouteDspProfile(
     val bassBoost: Float = 0.0f
 )
 
+@Immutable
 data class CustomDspPreset(
     val id: String,
     val name: String,
@@ -60,6 +64,7 @@ data class CustomDspPreset(
     val preAmpGainDb: Float = 0.0f
 )
 
+@Immutable
 data class LastPlayedTrack(
     val id: Long,
     val title: String,

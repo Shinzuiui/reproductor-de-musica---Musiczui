@@ -1,6 +1,7 @@
 package com.example.musiczui.data
 
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,11 +13,13 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+@Immutable
 data class LyricLine(
     val timeMs: Long,
     val text: String
 )
 
+@Immutable
 data class LyricsResult(
     val plainLyrics: String? = null,
     val syncedLyrics: List<LyricLine> = emptyList(),

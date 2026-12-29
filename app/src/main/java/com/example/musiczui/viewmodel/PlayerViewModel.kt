@@ -44,6 +44,7 @@ import com.example.musiczui.model.PlaylistDownloadState
 import com.example.musiczui.model.PlaylistSortMode
 import com.example.musiczui.model.SavedAlbum
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.WaveformData
 import com.example.musiczui.model.playlistOrderKey
 import com.example.musiczui.model.YouTubeAlbumResult
 import com.example.musiczui.model.YouTubeArtistResult
@@ -327,7 +328,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var ytHomeFeedJob: Job? = null
 
     // --- FORMA DE ONDA REAL (SOUNDCLOUD) ---
-    var currentWaveformBars by mutableStateOf<FloatArray?>(null)
+    var currentWaveform by mutableStateOf<WaveformData?>(null)
         private set
     private var waveformLoadJob: Job? = null
 
@@ -2205,7 +2206,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun loadWaveformForSong(song: Song?) {
         waveformLoadJob?.cancel()
         if (song == null) {
-            currentWaveformBars = null
+            currentWaveform = null
             return
         }
         val url = song.sourceUrl
@@ -2214,7 +2215,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val isLocal = url.isNullOrBlank() && (uriScheme == "content" || uriScheme == "file")
 
         if (!isSoundCloud && !isLocal) {
-            currentWaveformBars = null
+            currentWaveform = null
             return
         }
 
@@ -2225,12 +2226,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             LocalWaveformExtractor.getCachedInMemory(song.id, WAVEFORM_BAR_COUNT)
         }
         if (cachedNow != null) {
-            currentWaveformBars = cachedNow
+            currentWaveform = WaveformData(song.id, cachedNow)
             preWarmNextTrackWaveform()
             return
         }
 
-        currentWaveformBars = null
+        currentWaveform = null
         val targetId = song.id
         waveformLoadJob = viewModelScope.launch {
             val peaks = if (isSoundCloud) {
@@ -2239,7 +2240,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 LocalWaveformExtractor.extractWaveform(context, targetId, song.uri, WAVEFORM_BAR_COUNT)
             }
             if (currentSong?.id == targetId && peaks != null) {
-                currentWaveformBars = peaks
+                currentWaveform = WaveformData(targetId, peaks)
             }
             preWarmNextTrackWaveform()
         }

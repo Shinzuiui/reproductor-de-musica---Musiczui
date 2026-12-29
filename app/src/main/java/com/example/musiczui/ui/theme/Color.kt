@@ -1,6 +1,7 @@
 package com.example.musiczui.ui.theme
 
 import android.graphics.Color as AndroidColor
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
@@ -121,6 +122,7 @@ enum class SpatialThemeMode(
     }
 }
 
+@Immutable
 data class SpatialResolvedStyle(
     val mode: SpatialThemeMode,
     val topGlow: Color,

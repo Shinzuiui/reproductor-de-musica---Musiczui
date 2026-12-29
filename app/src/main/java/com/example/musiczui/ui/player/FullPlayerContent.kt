@@ -67,13 +67,13 @@ import com.example.musiczui.model.AudioOutputRoute
 import com.example.musiczui.model.PlaybackOrigin
 import com.example.musiczui.model.Playlist
 import com.example.musiczui.model.Song
+import com.example.musiczui.model.WaveformData
 import com.example.musiczui.model.YouTubeSearchResult
 import com.example.musiczui.ui.components.SpatialAmbientBackdrop
 import com.example.musiczui.ui.components.SpatialGlassIconButton
 import com.example.musiczui.ui.components.SpatialGlassSurface
 import com.example.musiczui.ui.components.SpatialPillChip
 import com.example.musiczui.ui.components.SpatialThemePickerButton
-import com.example.musiczui.ui.components.rememberArtworkPaletteColors
 import com.example.musiczui.ui.player.components.ArtworkDeck
 import com.example.musiczui.ui.player.components.DspStudioRack
 import com.example.musiczui.ui.player.components.LyricsDeck
@@ -126,7 +126,7 @@ fun FullPlayerContent(
     queueList: List<Song>,
     currentQueueIndex: Int,
     pendingYouTubeQueue: List<YouTubeSearchResult> = emptyList(),
-    paletteCache: MutableMap<Long, Color>,
+    extractedPrimaryColor: Color,
     onSpeedChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onReverbChange: (Float) -> Unit,
@@ -185,18 +185,13 @@ fun FullPlayerContent(
     onArtistClick: ((String) -> Unit)? = null,
     playbackOrigin: PlaybackOrigin? = null,
     onOpenPlaybackOrigin: () -> Unit = {},
-    realWaveformBars: FloatArray? = null
+    realWaveform: WaveformData? = null
 ) {
     var selectedTab by remember { mutableStateOf(PlayerViewTab.NOW_PLAYING) }
     var songPendingPlaylistAdd by remember { mutableStateOf<Song?>(null) }
     val style = LocalSpatialStyle.current
 
-    val (extractedPrimary, _) = rememberArtworkPaletteColors(
-        songId = song.id,
-        albumArtUri = song.albumArtUri,
-        paletteCache = paletteCache
-    )
-    val effectiveGlowColor = if (style.usesArtworkBlend) extractedPrimary else style.topGlow
+    val effectiveGlowColor = if (style.usesArtworkBlend) extractedPrimaryColor else style.topGlow
 
     val hasQueueNext = currentQueueIndex + 1 in queueList.indices ||
         pendingYouTubeQueue.isNotEmpty() ||
@@ -221,7 +216,7 @@ fun FullPlayerContent(
     val transportBar: @Composable (Boolean) -> Unit = { showWaveform ->
         PlayerTransportBar(
             songId = song.id,
-            realWaveformBars = realWaveformBars,
+            realWaveform = realWaveform,
             preferRealWaveformStyle = preferRealWaveformStyle,
             isPlaying = isPlaying,
             isLoading = isLoading,
@@ -426,8 +421,8 @@ fun FullPlayerContent(
                         ) {
                             LyricsDeck(
                                 song = song,
-                                currentPosition = positionProvider(),
-                                totalDuration = durationProvider(),
+                                positionProvider = positionProvider,
+                                durationProvider = durationProvider,
                                 dominantColor = effectiveGlowColor,
                                 onSeek = onSeek,
                                 modifier = Modifier

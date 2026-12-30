@@ -41,10 +41,10 @@ import com.example.musiczui.ui.theme.SpatialThemeMode
 
 @Composable
 fun DiscoveryAllArtistAlbumsView(
-    artistKey: String,
     artistName: String,
     allArtistAlbums: List<YouTubeAlbumResult>,
     isLoadingAllArtistAlbums: Boolean,
+    listState: LazyListState,
     activePlaybackOrigin: PlaybackOrigin?,
     albumOriginKind: PlaybackOriginKind,
     selectedThemeMode: SpatialThemeMode,
@@ -60,7 +60,6 @@ fun DiscoveryAllArtistAlbumsView(
     onOpenAlbum: (YouTubeAlbumResult) -> Unit
 ) {
     val style = LocalSpatialStyle.current
-    val listState = remember(artistKey) { LazyListState() }
     val singleOrEpRegex = remember { Regex("""\b(sencillo|single|ep)\b""", RegexOption.IGNORE_CASE) }
     val fullAlbumsSection = remember(allArtistAlbums, splitSinglesAndEps) {
         if (splitSinglesAndEps) allArtistAlbums.filterNot { singleOrEpRegex.containsMatchIn(it.trackCountText) }

@@ -34,7 +34,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +73,7 @@ import com.example.musiczui.ui.theme.SpatialThemeMode
 @Composable
 internal fun SoundCloudArtistView(
     viewingArtist: YouTubeArtistResult,
+    listState: LazyListState,
     artistTracks: List<YouTubeSearchResult>,
     artistAlbums: List<YouTubeAlbumResult>,
     artistPlaylists: List<YouTubeAlbumResult>,
@@ -102,7 +102,6 @@ internal fun SoundCloudArtistView(
     onAddToPlaylist: (YouTubeSearchResult) -> Unit
 ) {
     val style = LocalSpatialStyle.current
-    val listState = remember(viewingArtist.url) { LazyListState() }
 
     Row(
         modifier = Modifier

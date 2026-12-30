@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -41,7 +43,6 @@ import com.example.musiczui.ui.screens.AddToPlaylistDialog
 import com.example.musiczui.ui.screens.discovery.DiscoveryAlbumDetailView
 import com.example.musiczui.ui.screens.discovery.DiscoveryAllArtistAlbumsView
 import com.example.musiczui.ui.screens.discovery.DiscoveryAllArtistSongsView
-import com.example.musiczui.ui.screens.discovery.DiscoveryHistoryDialog
 import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.SpatialFrostWhite
 import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
@@ -66,7 +67,6 @@ fun SoundCloudSearchTab(
     bottomContentPadding: Dp = 156.dp
 ) {
     val style = LocalSpatialStyle.current
-    var showHistoryDialog by remember { mutableStateOf(false) }
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
     var showAddAlbumToPlaylist by remember { mutableStateOf(false) }
 
@@ -77,6 +77,19 @@ fun SoundCloudSearchTab(
     val albumTracks = soundcloud.scAlbumTracks
     val recentSongs = soundcloud.recentSoundCloudSongs
     val isExtractingStream = soundcloud.scIsExtractingStream
+
+    val searchListState = rememberLazyListState()
+    val artistProfileListState = remember(viewingArtist?.url) { LazyListState() }
+    val allArtistAlbumsListState = remember(viewingArtist?.url) { LazyListState() }
+    val allArtistSongsListState = remember(viewingArtist?.url) { LazyListState() }
+    var allArtistSongsFilter by remember(viewingArtist?.url, viewingAllArtistSongs) { mutableStateOf("") }
+
+    val firstSearchResultUrl = soundcloud.scSearchResults.firstOrNull()?.url
+    LaunchedEffect(soundcloud.scFoundArtist?.url, firstSearchResultUrl) {
+        if (firstSearchResultUrl != null || soundcloud.scFoundArtist != null) {
+            searchListState.scrollToItem(0)
+        }
+    }
 
     val savedAlbumUrls by remember(library) {
         derivedStateOf { library.savedAlbums.mapTo(HashSet()) { it.url } }
@@ -197,10 +210,10 @@ fun SoundCloudSearchTab(
         // --- MODO 2B: TODOS LOS SETS Y ÁLBUMES DEL ARTISTA ---
         else if (viewingArtist != null && viewingAllArtistAlbums) {
             DiscoveryAllArtistAlbumsView(
-                artistKey = viewingArtist.url,
                 artistName = viewingArtist.name,
                 allArtistAlbums = soundcloud.scAllArtistAlbums,
                 isLoadingAllArtistAlbums = soundcloud.scIsLoadingAllArtistAlbums,
+                listState = allArtistAlbumsListState,
                 activePlaybackOrigin = playback.playbackOrigin,
                 albumOriginKind = PlaybackOriginKind.SOUNDCLOUD_ALBUM,
                 selectedThemeMode = maintenance.selectedThemeMode,
@@ -218,11 +231,13 @@ fun SoundCloudSearchTab(
         // --- MODO 2C: TODAS LAS CANCIONES DEL ARTISTA ---
         else if (viewingArtist != null && viewingAllArtistSongs) {
             DiscoveryAllArtistSongsView(
-                artistKey = viewingArtist.url,
                 artistName = viewingArtist.name,
                 allArtistSongs = soundcloud.scAllArtistSongs,
                 isLoadingAllArtistSongs = soundcloud.scIsLoadingAllArtistSongs,
                 isExtractingStream = isExtractingStream,
+                filterQuery = allArtistSongsFilter,
+                onFilterQueryChange = { allArtistSongsFilter = it },
+                listState = allArtistSongsListState,
                 selectedThemeMode = maintenance.selectedThemeMode,
                 bottomContentPadding = bottomContentPadding,
                 title = "Todas las pistas",
@@ -245,6 +260,7 @@ fun SoundCloudSearchTab(
         else if (viewingArtist != null) {
             SoundCloudArtistView(
                 viewingArtist = viewingArtist,
+                listState = artistProfileListState,
                 artistTracks = soundcloud.scArtistTracks,
                 artistAlbums = soundcloud.scArtistAlbums,
                 artistPlaylists = soundcloud.scArtistPlaylists,
@@ -379,6 +395,7 @@ fun SoundCloudSearchTab(
                 )
             } else {
                 SoundCloudSearchResultsSection(
+                    searchListState = searchListState,
                     searchResults = searchResults,
                     foundArtist = foundArtist,
                     isExtractingStream = isExtractingStream,
@@ -396,24 +413,6 @@ fun SoundCloudSearchTab(
                 )
             }
         }
-    }
-
-    if (showHistoryDialog) {
-        DiscoveryHistoryDialog(
-            title = "Historial de SoundCloud",
-            countLabel = { "$it pistas escuchadas" },
-            emptyDescription = "Las pistas que escuches en SoundCloud aparecerán aquí para volver a reproducirlas rápido.",
-            keyPrefix = "sc_dlg_hist",
-            recentSongs = recentSongs,
-            isExtractingStream = isExtractingStream,
-            onDismiss = { showHistoryDialog = false },
-            onClearRecentSongs = soundcloud::clearRecentSoundCloudSongs,
-            onExtractItem = soundcloud::launchSoundCloudItemExtraction,
-            onPlayWithQueue = playWithQueue,
-            onPlayNext = onPlayNextItem,
-            onAddToQueue = onAddToQueueItem,
-            onAddToPlaylist = onAddToPlaylistItem
-        )
     }
 
     songToAddToPlaylist?.let { pendingSong ->

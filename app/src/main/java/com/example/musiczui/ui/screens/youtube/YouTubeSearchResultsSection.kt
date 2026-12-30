@@ -14,8 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,6 +68,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun YouTubeSearchResultsSection(
+    searchListState: LazyListState,
     searchResults: List<YouTubeSearchResult>,
     foundArtist: YouTubeArtistResult?,
     isExtractingStream: Boolean,
@@ -84,15 +85,7 @@ internal fun YouTubeSearchResultsSection(
     onAddToPlaylist: (YouTubeSearchResult) -> Unit
 ) {
     val style = LocalSpatialStyle.current
-    val searchListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-
-    val firstSearchResultUrl = searchResults.firstOrNull()?.url
-    LaunchedEffect(foundArtist?.url, firstSearchResultUrl) {
-        if (firstSearchResultUrl != null || foundArtist != null) {
-            searchListState.scrollToItem(0)
-        }
-    }
 
     val shouldLoadMoreYt by remember(searchListState, searchResults.size) {
         derivedStateOf {

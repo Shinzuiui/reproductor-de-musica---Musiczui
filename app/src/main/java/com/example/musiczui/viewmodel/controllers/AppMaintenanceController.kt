@@ -292,6 +292,9 @@ class AppMaintenanceController(
                 globalHistory.clear()
                 globalHistory.addAll(updatedHistory)
                 listeningStats = updatedStats
+                parsed.themeId?.let { selectedThemeMode = SpatialThemeMode.fromId(it) }
+                parsed.artworkEffectId?.let { artworkEffect = ArtworkEffect.fromId(it) }
+                parsed.waveformZoomLevel?.let { waveformZoomLevel = it.coerceIn(0f, 1f) }
 
                 SpatialToastManager.show("Backup restaurado: +$mergedPlaylists playlists, +$mergedFavs favoritos, +$mergedPresets presets")
             }

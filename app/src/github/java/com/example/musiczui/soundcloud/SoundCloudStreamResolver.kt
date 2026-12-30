@@ -1,10 +1,10 @@
 package com.example.musiczui.soundcloud
 
 import com.example.musiczui.data.NetworkClient
+import com.example.musiczui.util.BoundedLruCache
 import com.example.musiczui.util.WAVEFORM_BAR_COUNT
 import com.example.musiczui.util.shapeWaveformPeaks
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -15,11 +15,11 @@ import org.json.JSONObject
 internal object SoundCloudStreamResolver {
     private data class CachedStream(val url: String, val expiresAtMs: Long)
 
-    private val trackIdByUrl = ConcurrentHashMap<String, Long>()
-    private val userIdByUrl = ConcurrentHashMap<String, Long>()
-    private val waveformUrlByKey = ConcurrentHashMap<String, String>()
-    private val waveformPeaksByKey = ConcurrentHashMap<String, FloatArray>()
-    private val streamCacheByKey = ConcurrentHashMap<String, CachedStream>()
+    private val trackIdByUrl = BoundedLruCache<String, Long>(500)
+    private val userIdByUrl = BoundedLruCache<String, Long>(300)
+    private val waveformUrlByKey = BoundedLruCache<String, String>(500)
+    private val waveformPeaksByKey = BoundedLruCache<String, FloatArray>(150)
+    private val streamCacheByKey = BoundedLruCache<String, CachedStream>(200)
 
     fun rememberTrackMetadata(track: JSONObject) {
         val id = track.optLong("id", 0L)

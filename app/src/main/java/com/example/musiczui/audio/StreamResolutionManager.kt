@@ -13,6 +13,7 @@ import androidx.media3.datasource.cache.CacheWriter
 import com.example.musiczui.SoundCloudClient
 import com.example.musiczui.YouTubeHelper
 import com.example.musiczui.data.NetworkClient
+import com.example.musiczui.util.BoundedLruCache
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -22,10 +23,10 @@ import kotlinx.coroutines.launch
 object StreamResolutionManager {
     private data class ResolvedStream(val url: String, val expireAtSec: Long)
 
-    private val resolvedStreamCache = ConcurrentHashMap<String, ResolvedStream>()
-    private val sourceUrlByCacheKey = ConcurrentHashMap<String, String>()
+    private val resolvedStreamCache = BoundedLruCache<String, ResolvedStream>(250)
+    private val sourceUrlByCacheKey = BoundedLruCache<String, String>(500)
     private val forceResolveKeys = ConcurrentHashMap.newKeySet<String>()
-    private val resolveLocks = ConcurrentHashMap<String, Any>()
+    private val resolveLocks = BoundedLruCache<String, Any>(250)
 
     @Volatile
     private var appContext: Context? = null
@@ -157,7 +158,7 @@ object StreamResolutionManager {
         }
 
         val lockKey = cacheKey ?: fallbackUri.toString()
-        val lockObj = resolveLocks.computeIfAbsent(lockKey) { Any() }
+        val lockObj = resolveLocks.getOrPut(lockKey) { Any() }
         synchronized(lockObj) {
             val stillBypass = cacheKey != null && forceResolveKeys.contains(cacheKey)
             val nowSec = System.currentTimeMillis() / 1000L

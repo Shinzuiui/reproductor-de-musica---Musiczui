@@ -4,10 +4,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -71,12 +73,16 @@ fun PlaylistTabScreen(
     var showImportDialog by remember { mutableStateOf(false) }
     var playlistToLinkUrl by remember { mutableStateOf<Playlist?>(null) }
     var playlistToRemoveOffline by remember { mutableStateOf<Playlist?>(null) }
+    var playlistSearchQuery by remember { mutableStateOf("") }
+    val overviewGridState = rememberLazyGridState()
+    var pendingCoverPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Launcher registrado incondicionalmente para cumplir con el ciclo de vida de ActivityResult
     val coverPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        val plId = activePlaylist?.id
+        val plId = pendingCoverPlaylistId ?: activePlaylist?.id
+        pendingCoverPlaylistId = null
         if (uri != null && plId != null && plId != FAVORITES_PLAYLIST_ID) {
             library.setPlaylistCustomArtwork(plId, uri)
         }
@@ -174,6 +180,7 @@ fun PlaylistTabScreen(
                 isEditMode = false
             },
             onPickCustomCover = {
+                pendingCoverPlaylistId = activePlaylist.id
                 coverPickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
@@ -198,6 +205,9 @@ fun PlaylistTabScreen(
             playlists = playlists,
             savedAlbums = library.savedAlbums,
             favoriteSongs = favoriteSongs,
+            playlistSearchQuery = playlistSearchQuery,
+            onPlaylistSearchQueryChange = { playlistSearchQuery = it },
+            gridState = overviewGridState,
             activePlaybackOrigin = playback.playbackOrigin,
             syncingPlaylistIds = library.syncingPlaylistIds,
             pendingNewCounts = library.playlistPendingNewCounts,

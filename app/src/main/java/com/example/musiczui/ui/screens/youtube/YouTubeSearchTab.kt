@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -43,7 +45,6 @@ import com.example.musiczui.ui.screens.CacheSettingsDialog
 import com.example.musiczui.ui.screens.discovery.DiscoveryAlbumDetailView
 import com.example.musiczui.ui.screens.discovery.DiscoveryAllArtistAlbumsView
 import com.example.musiczui.ui.screens.discovery.DiscoveryAllArtistSongsView
-import com.example.musiczui.ui.screens.discovery.DiscoveryHistoryDialog
 import com.example.musiczui.ui.theme.LocalSpatialStyle
 import com.example.musiczui.ui.theme.SpatialFrostWhite
 import com.example.musiczui.ui.theme.SpatialGlassSurfaceRaised
@@ -68,7 +69,6 @@ fun YouTubeSearchTab(
 ) {
     val style = LocalSpatialStyle.current
     var showCacheDialog by remember { mutableStateOf(false) }
-    var showHistoryDialog by remember { mutableStateOf(false) }
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
     var showAddAlbumToPlaylist by remember { mutableStateOf(false) }
 
@@ -79,6 +79,19 @@ fun YouTubeSearchTab(
     val albumTracks = youtube.ytAlbumTracks
     val recentSongs = youtube.recentYouTubeSongs
     val isExtractingStream = youtube.ytIsExtractingStream
+
+    val searchListState = rememberLazyListState()
+    val artistProfileListState = remember(viewingArtist?.url) { LazyListState() }
+    val allArtistAlbumsListState = remember(viewingArtist?.url) { LazyListState() }
+    val allArtistSongsListState = remember(viewingArtist?.url) { LazyListState() }
+    var allArtistSongsFilter by remember(viewingArtist?.url, viewingAllArtistSongs) { mutableStateOf("") }
+
+    val firstSearchResultUrl = youtube.ytSearchResults.firstOrNull()?.url
+    LaunchedEffect(youtube.ytFoundArtist?.url, firstSearchResultUrl) {
+        if (firstSearchResultUrl != null || youtube.ytFoundArtist != null) {
+            searchListState.scrollToItem(0)
+        }
+    }
 
     val savedAlbumUrls by remember(library) {
         derivedStateOf { library.savedAlbums.mapTo(HashSet()) { it.url } }
@@ -197,10 +210,10 @@ fun YouTubeSearchTab(
         // --- MODO 2B: DISCOGRAFÍA COMPLETA DEL ARTISTA (ÁLBUMES, EPs Y SENCILLOS) ---
         else if (viewingArtist != null && viewingAllArtistAlbums) {
             DiscoveryAllArtistAlbumsView(
-                artistKey = viewingArtist.url,
                 artistName = viewingArtist.name,
                 allArtistAlbums = youtube.ytAllArtistAlbums,
                 isLoadingAllArtistAlbums = youtube.ytIsLoadingAllArtistAlbums,
+                listState = allArtistAlbumsListState,
                 activePlaybackOrigin = playback.playbackOrigin,
                 albumOriginKind = PlaybackOriginKind.YOUTUBE_ALBUM,
                 selectedThemeMode = maintenance.selectedThemeMode,
@@ -219,11 +232,13 @@ fun YouTubeSearchTab(
         // --- MODO 2C: TODAS LAS CANCIONES OFICIALES DEL ARTISTA ---
         else if (viewingArtist != null && viewingAllArtistSongs) {
             DiscoveryAllArtistSongsView(
-                artistKey = viewingArtist.url,
                 artistName = viewingArtist.name,
                 allArtistSongs = youtube.ytAllArtistSongs,
                 isLoadingAllArtistSongs = youtube.ytIsLoadingAllArtistSongs,
                 isExtractingStream = isExtractingStream,
+                filterQuery = allArtistSongsFilter,
+                onFilterQueryChange = { allArtistSongsFilter = it },
+                listState = allArtistSongsListState,
                 selectedThemeMode = maintenance.selectedThemeMode,
                 bottomContentPadding = bottomContentPadding,
                 title = "Todas las canciones",
@@ -246,6 +261,7 @@ fun YouTubeSearchTab(
         else if (viewingArtist != null) {
             YouTubeArtistView(
                 viewingArtist = viewingArtist,
+                listState = artistProfileListState,
                 artistTracks = youtube.ytArtistTracks,
                 artistAlbums = youtube.ytArtistAlbums,
                 artistSingles = youtube.ytArtistSingles,
@@ -381,6 +397,7 @@ fun YouTubeSearchTab(
                 )
             } else {
                 YouTubeSearchResultsSection(
+                    searchListState = searchListState,
                     searchResults = searchResults,
                     foundArtist = foundArtist,
                     isExtractingStream = isExtractingStream,
@@ -398,24 +415,6 @@ fun YouTubeSearchTab(
                 )
             }
         }
-    }
-
-    if (showHistoryDialog) {
-        DiscoveryHistoryDialog(
-            title = "Historial de YouTube",
-            countLabel = { "$it canciones escuchadas" },
-            emptyDescription = "Las canciones que escuches en YouTube aparecerán aquí para volver a reproducirlas rápido.",
-            keyPrefix = "dlg_hist",
-            recentSongs = recentSongs,
-            isExtractingStream = isExtractingStream,
-            onDismiss = { showHistoryDialog = false },
-            onClearRecentSongs = youtube::clearRecentYouTubeSongs,
-            onExtractItem = youtube::launchYouTubeItemExtraction,
-            onPlayWithQueue = playYouTubeWithQueue,
-            onPlayNext = onPlayNextItem,
-            onAddToQueue = onAddToQueueItem,
-            onAddToPlaylist = onAddToPlaylistItem
-        )
     }
 
     if (showCacheDialog) {

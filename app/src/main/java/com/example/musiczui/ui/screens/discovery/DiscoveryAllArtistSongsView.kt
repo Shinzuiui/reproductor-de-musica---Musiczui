@@ -22,10 +22,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,11 +43,13 @@ import com.example.musiczui.ui.theme.SpatialThemeMode
 
 @Composable
 fun DiscoveryAllArtistSongsView(
-    artistKey: String,
     artistName: String,
     allArtistSongs: List<YouTubeSearchResult>,
     isLoadingAllArtistSongs: Boolean,
     isExtractingStream: Boolean,
+    filterQuery: String,
+    onFilterQueryChange: (String) -> Unit,
+    listState: LazyListState,
     selectedThemeMode: SpatialThemeMode,
     bottomContentPadding: Dp,
     title: String,
@@ -69,8 +68,6 @@ fun DiscoveryAllArtistSongsView(
     onAddToPlaylist: (YouTubeSearchResult) -> Unit
 ) {
     val style = LocalSpatialStyle.current
-    var allArtistSongsFilter by remember(artistKey) { mutableStateOf("") }
-    val listState = remember(artistKey) { LazyListState() }
 
     Row(
         modifier = Modifier
@@ -91,8 +88,8 @@ fun DiscoveryAllArtistSongsView(
         )
     }
 
-    val filteredAllSongs = remember(allArtistSongs, allArtistSongsFilter) {
-        val q = allArtistSongsFilter.trim()
+    val filteredAllSongs = remember(allArtistSongs, filterQuery) {
+        val q = filterQuery.trim()
         if (q.isEmpty()) allArtistSongs
         else allArtistSongs.filter {
             it.title.contains(q, ignoreCase = true) ||
@@ -120,7 +117,7 @@ fun DiscoveryAllArtistSongsView(
                 Text(
                     text = if (isLoadingAllArtistSongs) {
                         loadingSubtitle
-                    } else if (allArtistSongsFilter.isNotBlank()) {
+                    } else if (filterQuery.isNotBlank()) {
                         filteredSubtitle(filteredAllSongs.size, allArtistSongs.size)
                     } else {
                         loadedSubtitle(allArtistSongs.size)
@@ -130,8 +127,8 @@ fun DiscoveryAllArtistSongsView(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 SpatialSearchBar(
-                    query = allArtistSongsFilter,
-                    onQueryChange = { allArtistSongsFilter = it },
+                    query = filterQuery,
+                    onQueryChange = onFilterQueryChange,
                     placeholder = "Filtrar en $artistName...",
                     leadingIcon = Icons.Rounded.Search,
                     onSearchAction = {}
@@ -192,8 +189,8 @@ fun DiscoveryAllArtistSongsView(
         if (!isLoadingAllArtistSongs && filteredAllSongs.isEmpty()) {
             item {
                 Text(
-                    text = if (allArtistSongsFilter.isNotBlank()) {
-                        "Sin coincidencias para \"$allArtistSongsFilter\"."
+                    text = if (filterQuery.isNotBlank()) {
+                        "Sin coincidencias para \"$filterQuery\"."
                     } else {
                         emptyCatalogMessage
                     },

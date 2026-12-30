@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
@@ -99,6 +100,9 @@ internal fun PlaylistsOverviewGrid(
     playlists: List<Playlist>,
     savedAlbums: List<SavedAlbum>,
     favoriteSongs: List<Song>,
+    playlistSearchQuery: String,
+    onPlaylistSearchQueryChange: (String) -> Unit,
+    gridState: LazyGridState,
     activePlaybackOrigin: PlaybackOrigin?,
     syncingPlaylistIds: Set<String>,
     pendingNewCounts: Map<String, Int>,
@@ -126,7 +130,6 @@ internal fun PlaylistsOverviewGrid(
     onRemoveSavedAlbum: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var playlistSearchQuery by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize()) {
         SpatialSectionHeader(
@@ -165,7 +168,7 @@ internal fun PlaylistsOverviewGrid(
         if (playlists.isNotEmpty() || savedAlbums.isNotEmpty()) {
             SpatialSearchBar(
                 query = playlistSearchQuery,
-                onQueryChange = { playlistSearchQuery = it },
+                onQueryChange = onPlaylistSearchQueryChange,
                 placeholder = "Buscar en biblioteca...",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             )
@@ -196,6 +199,7 @@ internal fun PlaylistsOverviewGrid(
             "favoritos".contains(playlistSearchQuery.trim(), ignoreCase = true)
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(2),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(

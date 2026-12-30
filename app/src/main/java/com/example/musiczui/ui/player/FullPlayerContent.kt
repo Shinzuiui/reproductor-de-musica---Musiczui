@@ -516,22 +516,39 @@ private fun NowPlayingArtworkSlot(
     onOpenDspStudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val queueList = playback.queueList
-    val currentQueueIndex = playback.currentQueueIndex
-    val pendingYouTubeQueue = playback.pendingYouTubeQueue
-    val repeatMode = playback.repeatMode
-    val hasQueueNext = currentQueueIndex + 1 in queueList.indices ||
-        pendingYouTubeQueue.isNotEmpty() ||
-        (repeatMode == Player.REPEAT_MODE_ALL && queueList.size > 1)
-    val hasQueuePrevious = currentQueueIndex > 0 || playback.hasPendingPreviousRemote
-
-    val nextArtworkUri: Uri? = remember(queueList.size, currentQueueIndex, pendingYouTubeQueue.size, repeatMode) {
-        queueList.getOrNull(currentQueueIndex + 1)?.albumArtUri
-            ?: pendingYouTubeQueue.firstOrNull()?.thumbnailUrl?.let { Uri.parse(it) }
-            ?: if (repeatMode == Player.REPEAT_MODE_ALL && queueList.size > 1) queueList.firstOrNull()?.albumArtUri else null
+    val hasQueueNext by remember(playback) {
+        derivedStateOf {
+            val queueList = playback.queueList
+            playback.currentQueueIndex + 1 in queueList.indices ||
+                playback.pendingYouTubeQueue.isNotEmpty() ||
+                (playback.repeatMode == Player.REPEAT_MODE_ALL && queueList.size > 1)
+        }
     }
-    val previousArtworkUri: Uri? = remember(queueList.size, currentQueueIndex) {
-        if (currentQueueIndex > 0) queueList.getOrNull(currentQueueIndex - 1)?.albumArtUri else null
+    val hasQueuePrevious by remember(playback) {
+        derivedStateOf {
+            playback.currentQueueIndex > 0 || playback.hasPendingPreviousRemote
+        }
+    }
+
+    val nextArtworkUri: Uri? by remember(playback) {
+        derivedStateOf {
+            val queueList = playback.queueList
+            val currentQueueIndex = playback.currentQueueIndex
+            val pendingYouTubeQueue = playback.pendingYouTubeQueue
+            queueList.getOrNull(currentQueueIndex + 1)?.albumArtUri
+                ?: pendingYouTubeQueue.firstOrNull()?.thumbnailUrl?.let { Uri.parse(it) }
+                ?: if (playback.repeatMode == Player.REPEAT_MODE_ALL && queueList.size > 1) {
+                    queueList.firstOrNull()?.albumArtUri
+                } else {
+                    null
+                }
+        }
+    }
+    val previousArtworkUri: Uri? by remember(playback) {
+        derivedStateOf {
+            val currentQueueIndex = playback.currentQueueIndex
+            if (currentQueueIndex > 0) playback.queueList.getOrNull(currentQueueIndex - 1)?.albumArtUri else null
+        }
     }
 
     ArtworkDeck(

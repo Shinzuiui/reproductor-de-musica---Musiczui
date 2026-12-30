@@ -73,6 +73,7 @@ import com.example.musiczui.ui.theme.SpatialThemeMode
 @Composable
 internal fun YouTubeArtistView(
     viewingArtist: YouTubeArtistResult,
+    listState: LazyListState,
     artistTracks: List<YouTubeSearchResult>,
     artistAlbums: List<YouTubeAlbumResult>,
     artistSingles: List<YouTubeAlbumResult>,
@@ -94,7 +95,6 @@ internal fun YouTubeArtistView(
     onAddToPlaylist: (YouTubeSearchResult) -> Unit
 ) {
     val style = LocalSpatialStyle.current
-    val listState = remember(viewingArtist.url) { LazyListState() }
     val previewReleases = remember(artistAlbums, artistSingles) {
         (artistAlbums + artistSingles).distinctBy { it.url }.take(12)
     }

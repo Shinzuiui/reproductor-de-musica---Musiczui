@@ -78,6 +78,7 @@ enum class SearchScope(val label: String) {
     ARTIST("Artista")
 }
 
+@Immutable
 data class YouTubeSearchResult(
     val title: String,
     val uploader: String,
@@ -87,12 +88,14 @@ data class YouTubeSearchResult(
     val unavailableReason: String? = null
 )
 
+@Immutable
 data class YouTubeArtistResult(
     val name: String,
     val url: String,
     val thumbnailUrl: String?
 )
 
+@Immutable
 data class YouTubeAlbumResult(
     val title: String,
     val artist: String,
@@ -101,11 +104,13 @@ data class YouTubeAlbumResult(
     val trackCountText: String
 )
 
+@Immutable
 data class YouTubeBrowseEndpoint(
     val browseId: String,
     val params: String? = null
 )
 
+@Immutable
 data class ArtistNewRelease(
     val badgeTitle: String,
     val title: String,
@@ -138,6 +143,7 @@ data class PlaybackOrigin(
     val album: YouTubeAlbumResult? = null
 )
 
+@Immutable
 data class YouTubeArtistDetails(
     val songs: List<YouTubeSearchResult>,
     val albums: List<YouTubeAlbumResult>,
@@ -153,12 +159,14 @@ data class YouTubeArtistDetails(
     val newRelease: ArtistNewRelease? = null
 )
 
+@Immutable
 data class YouTubeSearchResponse(
     val artist: YouTubeArtistResult?,
     val songs: List<YouTubeSearchResult>,
     val nextContinuation: String? = null
 )
 
+@Immutable
 data class YouTubePlaylistResult(
     val title: String,
     val uploader: String,
@@ -242,3 +250,17 @@ data class PlaylistDownloadState(
     val failedTracks: Int = 0,
     val offlineVersion: Int = 0
 )
+
+@Immutable
+data class WaveformData(
+    val songId: Long,
+    val bars: FloatArray
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is WaveformData) return false
+        return songId == other.songId && bars === other.bars
+    }
+
+    override fun hashCode(): Int = 31 * songId.hashCode() + System.identityHashCode(bars)
+}

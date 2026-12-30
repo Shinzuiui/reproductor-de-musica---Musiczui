@@ -12,6 +12,7 @@ import com.example.musiczui.model.YouTubeHomeFeed
 import com.example.musiczui.model.YouTubePlaylistResult
 import com.example.musiczui.model.YouTubeSearchResponse
 import com.example.musiczui.model.YouTubeSearchResult
+import com.example.musiczui.remote.FeedVarietyHelper
 import com.example.musiczui.util.cleanArtistDisplayName
 import com.example.musiczui.util.formatDurationSec
 import kotlinx.coroutines.CancellationException
@@ -744,63 +745,6 @@ object YouTubeHelper {
         }
     }
 
-    private fun normalizeArtistText(raw: String): String {
-        return raw
-            .replace(Regex("(?i)\\s*-\\s*topic$"), "")
-            .replace(Regex("(?i)\\s*vevo$"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .lowercase()
-    }
-
-    private fun matchesExcludedArtist(text: String, excludedSeedNorm: String): Boolean {
-        if (excludedSeedNorm.length < 2) return false
-        val normalized = normalizeArtistText(text)
-        if (normalized.isBlank()) return false
-        if (normalized == excludedSeedNorm) return true
-        val boundaryRegex = Regex("""(?:^|[^\p{L}\p{N}])${Regex.escape(excludedSeedNorm)}(?:$|[^\p{L}\p{N}])""")
-        return boundaryRegex.containsMatchIn(normalized)
-    }
-
-    private fun primaryArtistKey(uploader: String): String {
-        return normalizeArtistText(uploader)
-            .split(Regex("""\s*(?:,|&|\by\b|\band\b|\bfeat\.?\b|\bft\.?\b|\bx\b)\s*"""))
-            .firstOrNull()
-            ?.trim()
-            .orEmpty()
-            .ifBlank { normalizeArtistText(uploader) }
-    }
-
-    private fun appendWithVariety(
-        source: List<YouTubeSearchResult>,
-        target: MutableList<YouTubeSearchResult>,
-        seenVideoIds: MutableSet<String>,
-        artistCounts: MutableMap<String, Int>,
-        maxTotal: Int,
-        maxPerArtist: Int,
-        excludedArtistNorm: String? = null
-    ) {
-        for (song in source) {
-            if (target.size >= maxTotal) break
-            val key = extractVideoId(song.url) ?: song.url
-            if (key in seenVideoIds) continue
-            if (excludedArtistNorm != null &&
-                (matchesExcludedArtist(song.uploader, excludedArtistNorm) ||
-                    matchesExcludedArtist(song.title, excludedArtistNorm))
-            ) {
-                continue
-            }
-            val aKey = primaryArtistKey(song.uploader)
-            val currentCount = artistCounts[aKey] ?: 0
-            if (currentCount >= maxPerArtist) continue
-
-            if (seenVideoIds.add(key)) {
-                artistCounts[aKey] = currentCount + 1
-                target.add(song)
-            }
-        }
-    }
-
     suspend fun buildPersonalizedHomeFeed(
         seedVideoIds: List<String>,
         discoveryArtistCandidates: List<String>,
@@ -810,6 +754,7 @@ object YouTubeHelper {
         try {
             withTimeout(28_000L) {
                 supervisorScope {
+                    val keySelector: (YouTubeSearchResult) -> String = { extractVideoId(it.url) ?: it.url }
                     val globalExcluded = HashSet<String>(recentlyExcludedVideoIds.size + favoriteVideoIds.size + seedVideoIds.size)
                     globalExcluded.addAll(recentlyExcludedVideoIds)
                     globalExcluded.addAll(favoriteVideoIds)
@@ -834,9 +779,9 @@ object YouTubeHelper {
                             }.getOrNull() ?: continue
 
                             val (officialName, relatedArtists) = bundle
-                            val excludedNorm = normalizeArtistText(officialName)
+                            val excludedNorm = FeedVarietyHelper.normalizeArtistText(officialName)
                             val filteredRelated = relatedArtists.filterNot { rel ->
-                                matchesExcludedArtist(rel.name, excludedNorm)
+                                FeedVarietyHelper.matchesExcludedArtist(rel.name, excludedNorm)
                             }
                             if (filteredRelated.isEmpty()) continue
 
@@ -852,25 +797,20 @@ object YouTubeHelper {
                             }.map { it.await() }
 
                             // Intercala 1ª canción de cada artista, luego 2ª, para máxima variedad
-                            val interleaved = mutableListOf<YouTubeSearchResult>()
-                            val maxLen = topSongsPerArtist.maxOfOrNull { it.size } ?: 0
-                            for (round in 0 until maxLen) {
-                                for (list in topSongsPerArtist) {
-                                    if (round < list.size) interleaved.add(list[round])
-                                }
-                            }
+                            val interleaved = FeedVarietyHelper.interleavePools(topSongsPerArtist)
 
                             val discoverySongs = mutableListOf<YouTubeSearchResult>()
                             val discSeen = globalExcluded.toMutableSet()
                             val discArtistCounts = mutableMapOf<String, Int>()
-                            appendWithVariety(
+                            FeedVarietyHelper.appendWithVariety(
                                 source = interleaved,
                                 target = discoverySongs,
-                                seenVideoIds = discSeen,
+                                seenKeys = discSeen,
                                 artistCounts = discArtistCounts,
                                 maxTotal = 12,
                                 maxPerArtist = 2,
-                                excludedArtistNorm = excludedNorm
+                                excludedArtistNorm = excludedNorm,
+                                keySelector = keySelector
                             )
 
                             if (discoverySongs.isNotEmpty() || filteredRelated.isNotEmpty()) {
@@ -896,45 +836,40 @@ object YouTubeHelper {
                     val quickPicks = mutableListOf<YouTubeSearchResult>()
                     val quickArtistCounts = mutableMapOf<String, Int>()
                     val primaryRadioPool = radioResults.firstOrNull().orEmpty()
-                    appendWithVariety(
+                    FeedVarietyHelper.appendWithVariety(
                         source = primaryRadioPool,
                         target = quickPicks,
-                        seenVideoIds = feedSeen,
+                        seenKeys = feedSeen,
                         artistCounts = quickArtistCounts,
                         maxTotal = 12,
-                        maxPerArtist = 2
+                        maxPerArtist = 2,
+                        keySelector = keySelector
                     )
                     // Completa Selección rápida con la 2ª semilla si la 1ª devolvió pocas pistas
                     if (quickPicks.size < 8 && radioResults.size > 1) {
-                        appendWithVariety(
+                        FeedVarietyHelper.appendWithVariety(
                             source = radioResults[1],
                             target = quickPicks,
-                            seenVideoIds = feedSeen,
+                            seenKeys = feedSeen,
                             artistCounts = quickArtistCounts,
                             maxTotal = 12,
-                            maxPerArtist = 2
+                            maxPerArtist = 2,
+                            keySelector = keySelector
                         )
                     }
 
-                    val morePool = mutableListOf<YouTubeSearchResult>()
-                    val restRadios = radioResults.drop(1)
-                    val maxRadioLen = restRadios.maxOfOrNull { it.size } ?: 0
-                    for (idx in 0 until maxRadioLen) {
-                        for (list in restRadios) {
-                            if (idx < list.size) morePool.add(list[idx])
-                        }
-                    }
-                    morePool.addAll(primaryRadioPool)
+                    val morePool = FeedVarietyHelper.interleavePools(radioResults.drop(1)) + primaryRadioPool
 
                     val moreForYou = mutableListOf<YouTubeSearchResult>()
                     val moreArtistCounts = mutableMapOf<String, Int>()
-                    appendWithVariety(
+                    FeedVarietyHelper.appendWithVariety(
                         source = morePool,
                         target = moreForYou,
-                        seenVideoIds = feedSeen,
+                        seenKeys = feedSeen,
                         artistCounts = moreArtistCounts,
                         maxTotal = 14,
-                        maxPerArtist = 2
+                        maxPerArtist = 2,
+                        keySelector = keySelector
                     )
 
                     // Si aún faltan resultados para un usuario nuevo que solo tenía artista en favoritos

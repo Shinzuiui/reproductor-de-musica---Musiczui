@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+@Immutable
 data class GitHubReleaseInfo(
     val tagName: String,
     val title: String,
